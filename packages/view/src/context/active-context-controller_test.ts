@@ -217,6 +217,89 @@ Deno.test("invalid projection becomes visible error without mutating ACK state",
   assertEquals(c.getSnapshot().error?.code, "invalid-snapshot");
   assertEquals(c.getSnapshot().selections.length, 1);
 });
+Deno.test("empty scope changes and disposal preserve the host without a pending update", async () => {
+  const h = host();
+  const policy = createActiveContextPolicy(config);
+  const neighbour = createActiveContextController(h.app, "revenue", policy);
+  await neighbour.actionsForScope("revenue").activate(item("october"));
+  const c = createActiveContextController(h.app, "October", policy);
+  const stale = c.actionsForScope("October");
+  const notifications: boolean[] = [];
+  c.subscribe((s) => notifications.push(s.pending));
+
+  c.setScope("November");
+  assertEquals(await c.clearPreviousScope(), "cleared");
+  assertEquals(await stale.activate(item("obsolete")), "superseded");
+  assertEquals(await c.dispose(), "cleared");
+  assertEquals(await c.dispose(), "superseded");
+  assertEquals(notifications, []);
+  assertEquals(h.calls.length, 1);
+});
+
+Deno.test("an acknowledged empty snapshot need not be cleared again by a root change", async () => {
+  const h = host();
+  const c = createActiveContextController(h.app, "one", createActiveContextPolicy(config));
+  const actions = c.actionsForScope("one");
+  await actions.activate(item("a"));
+  assertEquals(await actions.clear(), "cleared");
+  c.setScope("two");
+  assertEquals(await c.clearPreviousScope(), "cleared");
+  assertEquals(h.calls.length, 2);
+  // Explicit clear remains a request to replace whatever the host holds.
+  assertEquals(await c.actionsForScope("two").clear(), "cleared");
+  assertEquals(h.calls.length, 3);
+});
+
+Deno.test("scope cleanup retries an uncertain empty snapshot even after the error is dismissed", async () => {
+  for (const dispose of [false, true]) {
+    const h = host();
+    let accepted = false;
+    h.app.updateModelContext = (payload) => {
+      h.calls.push(payload);
+      return accepted ? Promise.resolve({}) : Promise.reject(new Error("no ACK"));
+    };
+    const c = createActiveContextController(h.app, "one", createActiveContextPolicy(config));
+    const actions = c.actionsForScope("one");
+    assertEquals(await actions.activate(item("a")), "none");
+    assertEquals(await actions.clear(), "error");
+    assertEquals(c.getSnapshot().desiredSelections, []);
+    assertEquals(c.getSnapshot().selections, []);
+    c.dismissFailure();
+    accepted = true;
+    if (dispose) assertEquals(await c.dispose(), "cleared");
+    else {
+      c.setScope("two");
+      assertEquals(await c.clearPreviousScope(), "cleared");
+    }
+    assertEquals(h.calls.length, 3);
+  }
+});
+
+Deno.test("disposal waits for the last pin and then for the host to acknowledge its removal", async () => {
+  const h = host();
+  const first = deferred<unknown>();
+  const last = deferred<unknown>();
+  h.app.updateModelContext = (payload) => {
+    h.calls.push(payload);
+    return h.calls.length === 1 ? first.promise : last.promise;
+  };
+  const c = createActiveContextController(h.app, "October", createActiveContextPolicy(config));
+  const pin = c.actionsForScope("October").activate(item("margin"));
+  await tick();
+  const close = c.dispose();
+  assertEquals(h.calls.length, 1);
+  first.resolve({});
+  await pin;
+  await tick();
+  assertEquals(h.calls.length, 2);
+  assertEquals(c.getSnapshot().selections.map((s) => s.item.id), ["margin"]);
+  assertEquals(c.getSnapshot().pending, true);
+  last.resolve({});
+  assertEquals(await close, "cleared");
+  assertEquals(c.getSnapshot().selections, []);
+  assertEquals(c.getSnapshot().pending, false);
+});
+
 Deno.test("explicit teardown clears once; stale handles and disposed controller cannot write", async () => {
   const h = host();
   const c = createActiveContextController(h.app, "root", createActiveContextPolicy(config));
