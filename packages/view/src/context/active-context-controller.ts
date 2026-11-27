@@ -91,6 +91,8 @@ export function createActiveContextController(
   let generation = 0;
   let disposed = false;
   let pendingCount = 0;
+  // Dismissing a transport failure does not establish what the host received.
+  let hostWriteUnconfirmed = false;
   let base: ActiveContextSelection[] = [];
   let journal: JournalMutation[] = [];
   let mutationId = 0;
@@ -209,11 +211,13 @@ export function createActiveContextController(
     const operation = queue.run(async (): Promise<ActiveContextResult> => {
       try {
         if (actionGeneration !== generation) return "superseded";
+        hostWriteUnconfirmed = true;
         const result = await policy.writeActiveContext(
           app,
           target.map((selection) => selection.item),
         );
         if (result.result === "shared" || result.result === "cleared") {
+          hostWriteUnconfirmed = false;
           // Once sent, an ACK remains host truth even if a root changed while
           // awaiting it. The queued new-root clear has not landed yet.
           const status = presentation >= lastPresentation
@@ -279,6 +283,21 @@ export function createActiveContextController(
     } catch (cause) {
       return Promise.resolve(failure(cause));
     }
+  }
+  function clearInactiveScope(): Promise<ActiveContextResult> {
+    if (
+      state.pending || state.failed || hostWriteUnconfirmed ||
+      state.selections.length || state.desiredSelections.length
+    ) return clear();
+    // The scope is fenced. Its local undo history can be discarded without
+    // replacing an already-empty basket (or another view's shared context).
+    base = [];
+    journal = [];
+    const supported = policy.canReplaceActiveContext(app.getHostCapabilities());
+    if (state.supported !== supported || state.evictedLabel !== null) {
+      publish({ supported, evictedLabel: null });
+    }
+    return Promise.resolve(supported ? "cleared" : "unsupported");
   }
   function actionsForScope(actionScope: string): ActiveContextActions {
     const actionGeneration = generation;
@@ -623,7 +642,7 @@ export function createActiveContextController(
       generation++;
       // Root intent is cleared immediately. Confirmed old chips remain until
       // the clear ACK, including when the clear fails and can be retried.
-      scopeClear = clear();
+      scopeClear = clearInactiveScope();
     },
     scopeVersion: () => generation,
     clearPreviousScope: () => scopeClear,
@@ -640,7 +659,7 @@ export function createActiveContextController(
     },
     async dispose() {
       if (disposed) return "superseded";
-      const result = clear();
+      const result = clearInactiveScope();
       disposed = true;
       return await result;
     },
