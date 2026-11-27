@@ -1,7 +1,9 @@
 /** @jsxImportSource preact */
 /** Shared Preact presentation primitives for composable MCP Apps. */
 
+import { eventStartedInInteractiveChild } from "./interactive-child.ts";
 import { createElement, render } from "preact";
+import { DisclosureChevron } from "./interaction-controls.tsx";
 import type { ComponentChildren, JSX } from "preact";
 
 export type PresentationTone =
@@ -226,6 +228,15 @@ export interface DataTableColumn<TRow> {
   readonly render: (row: TRow) => ComponentChildren;
 }
 
+export interface DataTableDisclosure {
+  /** Localized accessible action, including the row identity. */
+  readonly label: string;
+  /** Supply only for locally expandable details. */
+  readonly expanded?: boolean;
+  readonly controls?: string;
+  readonly onOpen: () => void;
+}
+
 export interface DataTableProps<TRow> {
   readonly label: string;
   readonly rows: readonly TRow[];
@@ -233,6 +244,8 @@ export interface DataTableProps<TRow> {
   readonly rowKey: (row: TRow) => string | number;
   readonly selected?: (row: TRow) => boolean;
   readonly onSelect?: (row: TRow) => void;
+  /** A row with a disclosure opens on activation. Other rows keep their optional selection action. */
+  readonly getDisclosure?: (row: TRow) => DataTableDisclosure | undefined;
   readonly emptyLabel?: string;
   readonly className?: string;
 }
@@ -245,6 +258,7 @@ export function DataTable<TRow>({
   rowKey,
   selected,
   onSelect,
+  getDisclosure,
   emptyLabel = "No matching data",
   className,
 }: DataTableProps<TRow>): JSX.Element {
@@ -277,16 +291,17 @@ export function DataTable<TRow>({
         </thead>
         <tbody>
           {rows.map((row) => {
-            const interactive = onSelect !== undefined;
+            const disclosure = getDisclosure?.(row);
+            const interactive = disclosure !== undefined || onSelect !== undefined;
             const isSelected = selected?.(row);
-            const choose = () => onSelect?.(row);
+            const choose = disclosure ? disclosure.onOpen : () => onSelect?.(row);
             return (
               <tr
                 aria-selected={selected ? isSelected : undefined}
                 class={isSelected ? "mcp-view-selected" : undefined}
                 data-interactive={interactive ? "true" : undefined}
                 key={rowKey(row)}
-                tabIndex={interactive ? 0 : undefined}
+                tabIndex={interactive && !disclosure ? 0 : undefined}
                 onClick={interactive
                   ? (event) => {
                     if (eventStartedInInteractiveChild(event.currentTarget, event.target)) return;
@@ -302,8 +317,23 @@ export function DataTable<TRow>({
                   }
                   : undefined}
               >
-                {columns.map((column) => (
+                {columns.map((column, index) => (
                   <td key={column.id} data-align={column.align ?? "left"}>
+                    {index === 0 && disclosure && (
+                      <button
+                        type="button"
+                        class="mcp-view-table-disclosure"
+                        aria-label={disclosure.label}
+                        aria-expanded={disclosure.expanded}
+                        aria-controls={disclosure.controls}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          disclosure.onOpen();
+                        }}
+                      >
+                        <DisclosureChevron expanded={disclosure.expanded === true} />
+                      </button>
+                    )}
                     {column.render(row)}
                   </td>
                 ))}
@@ -652,26 +682,6 @@ export function StateMessage({
       {children && <div class="mcp-view-state-detail">{children}</div>}
     </div>
   );
-}
-
-const INTERACTIVE_CHILD_SELECTOR = [
-  "a[href]",
-  "button",
-  "input",
-  "select",
-  "textarea",
-  "[role='button']",
-  "[role='link']",
-].join(",");
-
-function eventStartedInInteractiveChild(
-  row: HTMLTableRowElement,
-  target: EventTarget | null,
-): boolean {
-  const candidate = target as (Element & { closest?: (selector: string) => Element | null }) | null;
-  if (!candidate || typeof candidate.closest !== "function") return false;
-  const interactive = candidate.closest(INTERACTIVE_CHILD_SELECTOR);
-  return interactive !== null && interactive !== row && row.contains(interactive);
 }
 
 function classes(...values: Array<string | undefined>): string {

@@ -604,6 +604,37 @@ The npm package contains only the runtime and presentation entry points. It does
 `@mcpview/components/scaffold`; Node ESM imports and CommonJS requires of that subpath are expected
 to fail with `ERR_PACKAGE_PATH_NOT_EXPORTED` rather than loading a Deno-only module.
 
+## Opening details and pinning context
+
+Import the two controlled Preact controls from `@mcpview/components/preact/controls`. A standalone
+viewer can call `installMcpViewInteractionStyles()` once in its document, or include
+`MCP_VIEW_INTERACTION_CSS` in its own stylesheet. The full MCPView theme already includes these
+styles.
+
+Place `DisclosureChevron` before the identity inside the button that opens a detail. Place
+`ContextPinButton` beside that button, at the end of the row. The pin accepts a localized `label`, a
+controlled `pressed` state, and `onToggle(shiftKey)`. Use `group` for a collection, with
+`pressed="mixed"` when part of it is pinned. Show the pin when the host accepts context. The viewer
+owns the item identity, the pin state and the operation sent to the host.
+
+```tsx
+<div class="mcp-view-disclosure-row">
+  <button type="button" aria-expanded={open} onClick={openInvoice}>
+    <DisclosureChevron expanded={open} /> {invoice.name}
+  </button>
+  <ContextPinButton label={pinLabel} pressed={pinned} onToggle={toggleInvoicePin} />
+</div>;
+```
+
+For tables, `getDisclosure(row)` returns `{ label, onOpen, expanded?, controls? }` on rows with a
+detail. Clicking the row or its leading chevron opens it. A separate final column can render the
+pin. Rows without a disclosure retain their optional `onSelect` action. A `TreeList` branch expands
+from its row when there is no selection action. When `onSelect` is supplied, the branch keeps its
+leading disclosure and the label performs the selection.
+
+On a KPI chart, clicking a month explores it and can update a linked panel. The pin beside the
+active reading adds the month to context. A single scalar KPI has no automatic pin.
+
 ## Active context
 
 `@mcpview/components/preact/context` exports `ActiveContextChip`, `useActiveContext`,
