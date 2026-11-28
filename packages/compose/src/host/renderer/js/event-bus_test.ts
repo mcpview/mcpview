@@ -40,6 +40,7 @@ function createHarness(
 ): {
   emit(source: FakeChildWindow, data: unknown, origin?: string): void;
   resizePanel(child: FakeChildWindow): void;
+  readonly warnings: unknown[][];
 } {
   const listeners: MessageListener[] = [];
   const observed = new Map<FakeIframe, () => void>();
@@ -62,7 +63,12 @@ function createHarness(
       return selector === "iframe[data-slot]" ? iframes : [];
     },
   };
-  const silentConsole = { debug: () => {}, log: () => {}, warn: () => {} };
+  const warnings: unknown[][] = [];
+  const silentConsole = {
+    debug: () => {},
+    log: () => {},
+    warn: (...args: unknown[]) => warnings.push(args),
+  };
 
   const run = new Function("window", "document", "fetch", "console", script) as (
     window: typeof fakeWindow,
@@ -73,6 +79,7 @@ function createHarness(
   run(fakeWindow, fakeDocument, fetchFn, silentConsole);
 
   return {
+    warnings,
     emit(source, data, origin = "http://legacy-slot.test") {
       for (const listener of listeners) listener({ source, data, origin });
     },
@@ -125,7 +132,7 @@ Deno.test("a mounted viewer supplies its natural height at each width", () => {
   const initial = child.posts[0].message as {
     result: { hostContext: { containerDimensions: unknown } };
   };
-  assertEquals(initial.result.hostContext.containerDimensions, { width: 380 });
+  assertEquals(initial.result.hostContext.containerDimensions, { width: 380, maxHeight: 2400 });
   for (const height of [274.6, -1, "auto"]) {
     harness.emit(child, {
       jsonrpc: "2.0",
@@ -137,7 +144,154 @@ Deno.test("a mounted viewer supplies its natural height at each width", () => {
   width = 640;
   harness.resizePanel(child);
   const update = child.posts.at(-1)?.message as { params: { containerDimensions: unknown } };
-  assertEquals(update.params.containerDimensions, { width: 640 });
+  assertEquals(update.params.containerDimensions, { width: 640, maxHeight: 2400 });
+});
+
+interface FakeViewer {
+  readonly classList: { contains(name: string): boolean };
+  readonly style: {
+    getPropertyValue(name: string): string;
+    setProperty(name: string, value: string): void;
+  };
+  readonly parentElement: FakeBoard;
+  readonly properties: Map<string, string>;
+  getBoundingClientRect(): { width: number; height: number };
+}
+
+interface FakeBoard {
+  children: FakeViewer[];
+  readonly attributes: Set<string>;
+  hasAttribute(name: string): boolean;
+  setAttribute(name: string, value: string): void;
+}
+
+/** A board whose viewers fill template tracks of the given heights. */
+function mountBoard(trackHeights: readonly number[]) {
+  const attributes = new Set<string>();
+  const board: FakeBoard = {
+    children: [],
+    attributes,
+    hasAttribute: (name) => attributes.has(name),
+    setAttribute: (name) => void attributes.add(name),
+  };
+  board.children = trackHeights.map((trackHeight) => {
+    const properties = new Map<string, string>();
+    return {
+      classList: { contains: (name: string) => name === "compose-viewer" },
+      style: {
+        getPropertyValue: (name: string) => properties.get(name) ?? "",
+        setProperty: (name: string, value: string) => void properties.set(name, value),
+      },
+      parentElement: board,
+      properties,
+      getBoundingClientRect: () => ({ width: 380, height: trackHeight }),
+    };
+  });
+  const children = board.children.map(() => new FakeChildWindow());
+  const descriptor = buildCompositeUi(
+    trackHeights.map((_, slot) => ({ source: `v${slot}`, resourceUri: `ui://v${slot}`, slot })),
+  );
+  const harness = createHarness(
+    generateEventBusScript(descriptor),
+    board.children.map((viewer, slot) => ({
+      dataset: { slot: String(slot) },
+      contentWindow: children[slot],
+      getBoundingClientRect: () => ({ width: 380, height: 450 }),
+      closest: () => viewer,
+    })),
+    () => Promise.reject(new Error("not used")),
+  );
+  for (const child of children) {
+    harness.emit(child, { jsonrpc: "2.0", id: "init", method: "ui/initialize", params: {} });
+  }
+  return {
+    board,
+    harness,
+    report(slot: number, height: unknown) {
+      harness.emit(children[slot], {
+        jsonrpc: "2.0",
+        method: "ui/notifications/size-changed",
+        params: { height },
+      });
+      return board.children[slot].properties.get("--compose-native-height");
+    },
+    reinitialize(slot: number) {
+      harness.emit(children[slot], {
+        jsonrpc: "2.0",
+        id: "reinit",
+        method: "ui/initialize",
+        params: {},
+      });
+    },
+    codes: () =>
+      harness.warnings.map(([, detail]) => (detail as { code?: string } | undefined)?.code),
+  };
+}
+
+Deno.test("a viewer cannot claim more than the advertised maximum height", () => {
+  const { report, harness } = mountBoard([450]);
+  assertEquals(report(0, Infinity), undefined);
+  assertEquals(report(0, 1e12), "2400px");
+  assertEquals(report(0, 1e12), "2400px");
+  assertEquals(harness.warnings, [[
+    "[mcp-compose] Viewer height capped",
+    { code: "VIEWER_HEIGHT_CAPPED", slot: 0, reported: 1e12, max: 2400 },
+  ]]);
+  assertEquals(report(0, 640), "640px");
+});
+
+Deno.test("a viewer that grows with its own frame returns to its height before the loop", () => {
+  const { report, reinitialize, harness, codes } = mountBoard([450]);
+  // min-height: 100vh plus 32 px of padding: each report is the frame plus 32.
+  assertEquals([824, 856, 888, 920].map((height) => report(0, height)), [
+    "824px",
+    "856px",
+    "888px",
+    "824px",
+  ]);
+  assertEquals(harness.warnings.at(-1), [
+    "[mcp-compose] Viewer height feedback loop stopped",
+    { code: "VIEWER_HEIGHT_LOOP", slot: 0, height: 824, growth: 32 },
+  ]);
+  // The loop's echo is ignored; growth of another size is content again.
+  assertEquals(report(0, 856), "824px");
+  assertEquals(report(0, 857), "824px");
+  assertEquals(report(0, 1100), "1100px");
+  assertEquals(report(0, 600), "600px");
+  assertEquals(codes(), ["VIEWER_HEIGHT_LOOP"]);
+
+  // A reloaded viewer is a new document with no loop history.
+  report(0, 632);
+  report(0, 664);
+  reinitialize(0);
+  assertEquals(report(0, 696), "696px");
+  assertEquals(report(0, 728), "728px");
+  assertEquals(codes(), ["VIEWER_HEIGHT_LOOP"]);
+});
+
+Deno.test("content that grows by different amounts is never treated as a loop", () => {
+  const { report, codes } = mountBoard([450]);
+  assertEquals([300, 340, 420, 430, 431].map((height) => report(0, height)), [
+    "300px",
+    "340px",
+    "420px",
+    "430px",
+    "431px",
+  ]);
+  assertEquals(codes(), []);
+});
+
+Deno.test("viewers that never report keep their template height in an intrinsic board", () => {
+  const { board, report } = mountBoard([450, 520, 150]);
+  assertEquals(board.attributes.has("data-compose-intrinsic"), false);
+  assertEquals(report(0, 300), "300px");
+  assertEquals(board.attributes.has("data-compose-intrinsic"), true);
+  const pinned = board.children.map((viewer) => viewer.properties.get("--compose-template-height"));
+  // A track at or below the 200 px fallback keeps the fallback.
+  assertEquals(pinned, ["450px", "520px", undefined]);
+  // A viewer that reports later uses its own height; the pin stays a fallback.
+  assertEquals(report(1, 380), "380px");
+  assertEquals(board.children[1].properties.get("--compose-template-height"), "520px");
 });
 
 Deno.test("generated event bus rejects unsupported ui/message requests without false success", () => {

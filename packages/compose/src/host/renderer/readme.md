@@ -40,7 +40,18 @@ The generated browser code implements JSON-RPC 2.0 over `postMessage` and:
 - routes declared `ui/compose/event` traffic between panels, including `to:
   "*"` broadcasts;
 - verifies both the source iframe window and configured origin when a runtime supplies an expected
-  origin.
+  origin;
+- sizes a viewer from its `ui/notifications/size-changed` reports, capped at `MAX_VIEWER_HEIGHT`
+  (2400 px, advertised as `containerDimensions.maxHeight`). Taller content scrolls inside the
+  iframe. After `VIEWER_HEIGHT_LOOP_STEPS` (3) consecutive growths of the same size, the viewer is
+  taken to measure its own frame and returns to its height before the loop; it logs
+  `VIEWER_HEIGHT_CAPPED` or `VIEWER_HEIGHT_LOOP`;
+- switches the board to intrinsic rows on the first report. A viewer that never reports keeps the
+  height of its template track at that moment, and never less than 200 px.
+
+Embedded as an App, the board fills its frame until the enclosing host accepts `ui/initialize` with
+the same protocol version (or offers ChatGPT's `notifyIntrinsicHeight`). A refused reply is logged
+as `CARD_HANDSHAKE_FAILED` with the expected and received versions.
 
 It never itself chooses an MCP server, tool, or resource. User-controlled content is HTML-escaped
 and inline configuration is safely serialized.

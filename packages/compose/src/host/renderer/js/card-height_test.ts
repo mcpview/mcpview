@@ -20,8 +20,12 @@ function fixture(options: { chatgpt?: boolean; standalone?: boolean } = {}) {
       ? { notifyIntrinsicHeight: (height: number) => nativeHeights.push(height) }
       : undefined,
   });
+  const attributes = new Set<string>();
+  const warnings: unknown[][] = [];
   const board = {
-    setAttribute() {},
+    children: [],
+    hasAttribute: (name: string) => attributes.has(name),
+    setAttribute: (name: string) => void attributes.add(name),
     getBoundingClientRect: () => ({ height: boardHeight }),
   };
   class TestObserver {
@@ -37,10 +41,11 @@ function fixture(options: { chatgpt?: boolean; standalone?: boolean } = {}) {
       active = false;
     }
   }
-  new Function("window", "document", "ResizeObserver", generateCardHeightScript())(
+  new Function("window", "document", "ResizeObserver", "console", generateCardHeightScript())(
     win,
     { querySelector: () => board },
     TestObserver,
+    { warn: (...args: unknown[]) => warnings.push(args) },
   );
   function receive(payload: object, source: object = host, origin = "https://chat.example") {
     events.dispatchEvent(Object.assign(new Event("message"), {
@@ -51,6 +56,8 @@ function fixture(options: { chatgpt?: boolean; standalone?: boolean } = {}) {
   }
   return {
     host,
+    intrinsic: () => attributes.has("data-compose-intrinsic"),
+    warnings,
     nativeHeights,
     sent,
     receive,
@@ -71,8 +78,15 @@ Deno.test("the card reports the grid's growth and shrinkage to its initialized p
   f.receive({ ...reply, id: "unrelated" });
   f.receive({ id: init.id, result: { protocolVersion: "unknown" } });
   assertEquals(f.sent.length, 1);
+  // Nothing sizes the card yet, so the board keeps filling its frame.
+  assertEquals(f.intrinsic(), false);
+  assertEquals(f.warnings, [[
+    "[mcp-compose] Card height handshake failed",
+    { code: "CARD_HANDSHAKE_FAILED", expected: MCP_APPS_PROTOCOL_VERSION, received: "unknown" },
+  ]]);
 
   f.receive(reply);
+  assertEquals(f.intrinsic(), true);
   f.resize(318);
   f.resize(645.1);
   f.resize(317.5);
@@ -93,7 +107,9 @@ Deno.test("the card reports the grid's growth and shrinkage to its initialized p
 
 Deno.test("ChatGPT's height bridge works before an MCP Apps handshake", () => {
   const f = fixture({ chatgpt: true });
+  assertEquals(f.intrinsic(), false);
   f.resize(300);
+  assertEquals(f.intrinsic(), true);
   f.resize(490);
   f.resize(490);
   f.resize(300);
@@ -108,4 +124,18 @@ Deno.test("a standalone dashboard has no enclosing app to notify", () => {
   const f = fixture({ standalone: true });
   f.resize(333);
   assertEquals(f.sent, []);
+  assertEquals(f.intrinsic(), false);
+});
+
+Deno.test("a host that rejects the handshake leaves the board filling its frame", () => {
+  const f = fixture();
+  const error = { code: -32601, message: "Method not found" };
+  f.receive({ id: f.sent[0].message.id, error });
+  f.resize(480);
+  assertEquals(f.sent.length, 1);
+  assertEquals(f.intrinsic(), false);
+  assertEquals(f.warnings, [[
+    "[mcp-compose] Card height handshake failed",
+    { code: "CARD_HANDSHAKE_FAILED", expected: MCP_APPS_PROTOCOL_VERSION, received: null, error },
+  ]]);
 });

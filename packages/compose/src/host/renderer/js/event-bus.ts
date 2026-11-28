@@ -19,6 +19,23 @@ import {
   CASYS_COMPONENT_CATALOG_CAPABILITY_KEY,
   CASYS_SURFACE_CONTEXT_KEY,
 } from "../../components-contract.ts";
+import { generateIntrinsicLayoutFunction } from "./intrinsic-layout.ts";
+
+/**
+ * Tallest height, in CSS pixels, a viewer can claim with
+ * `ui/notifications/size-changed`. Taller content scrolls inside the viewer's
+ * iframe. Advertised to each viewer as `containerDimensions.maxHeight`.
+ */
+export const MAX_VIEWER_HEIGHT = 2_400;
+
+/**
+ * Number of consecutive growth steps of the same size (±1 px) after which a
+ * viewer's height is treated as a feedback loop. A viewer whose content
+ * follows its own iframe (`min-height: 100vh` plus padding) reports the
+ * height it was just given plus a constant: the bus then returns it to the
+ * height it had before the loop began.
+ */
+export const VIEWER_HEIGHT_LOOP_STEPS = 3;
 
 /**
  * Generate the event bus JavaScript for a composite UI.
@@ -80,6 +97,48 @@ export function generateEventBusScript(
     const lastHostContexts = new Map();
     const COMPONENT_CAPABILITY = '${CASYS_COMPONENT_CATALOG_CAPABILITY_KEY}';
     const SURFACE_CONTEXT = '${CASYS_SURFACE_CONTEXT_KEY}';
+    const MAX_VIEWER_HEIGHT = ${MAX_VIEWER_HEIGHT};
+    const VIEWER_HEIGHT_LOOP_STEPS = ${VIEWER_HEIGHT_LOOP_STEPS};
+    // slot -> { height, growth, steps, base, locked, capped }
+    const viewerHeights = new Map();
+    ${generateIntrinsicLayoutFunction()}
+
+    /**
+     * Height to apply for a viewer's report, or undefined to keep the current
+     * one. Growth by the same amount on consecutive reports is a viewer
+     * measuring its own iframe: return it to the height it had before.
+     */
+    function acceptViewerHeight(slot, reported) {
+      const wanted = Math.ceil(reported);
+      const height = Math.min(MAX_VIEWER_HEIGHT, wanted);
+      const last = viewerHeights.get(slot);
+      const capped = last?.capped === true || height < wanted;
+      if (height < wanted && !last?.capped) {
+        console.warn('[mcp-compose] Viewer height capped', {
+          code: 'VIEWER_HEIGHT_CAPPED', slot, reported: wanted, max: MAX_VIEWER_HEIGHT
+        });
+      }
+      if (!last || height <= last.height) {
+        // A first report or a shrink is content: it also ends a loop lock.
+        viewerHeights.set(slot, { height, growth: 0, steps: 0, base: height, locked: false, capped });
+        return last?.height === height ? undefined : height;
+      }
+      const growth = height - last.height;
+      const same = last.growth > 0 && Math.abs(growth - last.growth) <= 1;
+      // While locked, the loop echoes the locked height plus its step.
+      if (last.locked && same) return undefined;
+      const steps = same ? last.steps + 1 : 1;
+      const base = steps > 1 ? last.base : last.height;
+      if (steps >= VIEWER_HEIGHT_LOOP_STEPS) {
+        console.warn('[mcp-compose] Viewer height feedback loop stopped', {
+          code: 'VIEWER_HEIGHT_LOOP', slot, height: base, growth
+        });
+        viewerHeights.set(slot, { height: base, growth, steps: 0, base, locked: true, capped });
+        return base;
+      }
+      viewerHeights.set(slot, { height, growth, steps, base, locked: false, capped });
+      return height;
+    }
 
     // Build slot -> iframe map + reverse lookup. The fallback lookup matters
     // when the iframe's WindowProxy becomes available after this script runs.
@@ -176,7 +235,7 @@ export function generateEventBusScript(
       const panel = iframe.closest?.('.compose-viewer');
       // A fixed height in the handshake makes responsive Apps stretch to the
       // track before they can report the height of their own content.
-      if (panel) return { width };
+      if (panel) return { width, maxHeight: MAX_VIEWER_HEIGHT };
       return { width, height };
     }
 
@@ -508,6 +567,8 @@ export function generateEventBusScript(
         ];
         const catalog = validComponentCatalog(advertisedCatalog);
         if (catalog) componentCatalogs.set(sourceSlot, catalog);
+        // A reloaded viewer starts a new document: forget its height history.
+        viewerHeights.delete(sourceSlot);
         const hostContext = hostContextForSlot(sourceSlot);
         lastHostContexts.set(sourceSlot, JSON.stringify(hostContext));
         respond(event.source, message.id, {
@@ -552,12 +613,16 @@ export function generateEventBusScript(
       }
 
       if (message.method === 'ui/notifications/size-changed') {
-        const height = message.params?.height;
-        if (initializationResponded.has(sourceSlot) && Number.isFinite(height) && height > 0) {
-          // Width belongs to the board. Only the child can measure its own document.
-          const panel = iframes.get(sourceSlot)?.closest?.('.compose-viewer');
-          panel?.style.setProperty('--compose-native-height', Math.ceil(height) + 'px');
-          panel?.parentElement?.setAttribute('data-compose-intrinsic', '');
+        const reported = message.params?.height;
+        // Width belongs to the board. Only the child can measure its own document.
+        const panel = iframes.get(sourceSlot)?.closest?.('.compose-viewer');
+        const height = panel && initializationResponded.has(sourceSlot) &&
+            Number.isFinite(reported) && reported > 0
+          ? acceptViewerHeight(sourceSlot, reported)
+          : undefined;
+        if (height !== undefined) {
+          enterIntrinsicLayout(panel.parentElement);
+          panel.style.setProperty('--compose-native-height', height + 'px');
         }
         ackIfRequested(event.source, message, targetOrigin);
         return;
