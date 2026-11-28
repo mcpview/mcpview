@@ -8,6 +8,13 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- A root scope change or disposal no longer sends a clear when the host already acknowledged an
+  empty basket, so it cannot replace context shared by another view. The controller still clears
+  when a selection, a pending write or an unconfirmed write remains, including after a dismissed
+  transport error.
+
 ## [0.11.1] - 2026-11-26
 
 ### Added
