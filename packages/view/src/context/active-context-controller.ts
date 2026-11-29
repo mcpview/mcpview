@@ -116,6 +116,21 @@ export function createActiveContextController(
   // While held, state still advances but subscribers hear about it afterwards.
   let holding = false;
   let heldDirty = false;
+  // Runs a whole transition with subscribers muted, then notifies exactly once.
+  // Reentrant calls from those subscribers therefore see the final state.
+  function transaction<T>(run: () => T): T {
+    if (holding) return run();
+    holding = true;
+    try {
+      return run();
+    } finally {
+      holding = false;
+      if (heldDirty) {
+        heldDirty = false;
+        notify();
+      }
+    }
+  }
   function publish(patch: Partial<ActiveContextState>) {
     state = { ...state, ...patch };
     if (holding) {
@@ -313,13 +328,15 @@ export function createActiveContextController(
   }
   function clear(): Promise<ActiveContextResult> {
     if (disposed) return Promise.resolve("superseded");
-    cancelPreviews();
-    try {
-      record(() => []);
-      return write([], generation, null);
-    } catch (cause) {
-      return Promise.resolve(failure(cause));
-    }
+    return transaction(() => {
+      cancelPreviews();
+      try {
+        record(() => []);
+        return write([], generation, null);
+      } catch (cause) {
+        return Promise.resolve(failure(cause));
+      }
+    });
   }
   function hostMayHoldContext() {
     return state.selections.length > 0 || hostWriteUnconfirmed;
@@ -328,7 +345,16 @@ export function createActiveContextController(
   // The host is only cleared if this controller's own acknowledged or possibly
   // delivered writes may still be there; that is decided when the clear reaches
   // the shared transport queue, so it never erases another view's selection.
+  // Callers run it inside transaction() so subscribers only ever observe the
+  // finished transition, with the cleanup already holding its queue position.
   function clearInactiveScope(): Promise<ActiveContextResult> {
+    try {
+      return clearInactiveScopeNow();
+    } catch (cause) {
+      return Promise.resolve(failure(cause));
+    }
+  }
+  function clearInactiveScopeNow(): Promise<ActiveContextResult> {
     if (journal.some((entry) => entry.provisional)) cancelPreviews();
     if (!hostMayHoldContext() && pendingCount === 0) {
       base = [];
@@ -340,21 +366,8 @@ export function createActiveContextController(
       }
       return Promise.resolve(supported ? "cleared" : "unsupported");
     }
-    // Subscribers are told only after the cleanup holds its place in the shared
-    // queue, so a write they make for the new root can never land before it.
-    holding = true;
-    try {
-      record(() => []);
-      return write([], generation, null, true);
-    } catch (cause) {
-      return Promise.resolve(failure(cause));
-    } finally {
-      holding = false;
-      if (heldDirty) {
-        heldDirty = false;
-        notify();
-      }
-    }
+    record(() => []);
+    return write([], generation, null, true);
   }
   function actionsForScope(actionScope: string): ActiveContextActions {
     const actionGeneration = generation;
@@ -699,7 +712,9 @@ export function createActiveContextController(
       generation++;
       // Root intent is cleared immediately. Confirmed old chips remain until
       // the clear ACK, including when the clear fails and can be retried.
-      scopeClear = clearInactiveScope();
+      transaction(() => {
+        scopeClear = clearInactiveScope();
+      });
     },
     scopeVersion: () => generation,
     clearPreviousScope: () => scopeClear,
@@ -716,9 +731,15 @@ export function createActiveContextController(
     },
     async dispose() {
       if (disposed) return "superseded";
-      // Revoke public actions before cleanup publishes any state.
-      disposed = true;
-      return await clearInactiveScope();
+      // Revoke public actions and invalidate queued ones (the generation bump
+      // makes them skip dispatch) before any subscriber hears about cleanup,
+      // which is built on the new generation and so stays eligible.
+      const cleanup = transaction(() => {
+        disposed = true;
+        generation++;
+        return scopeClear = clearInactiveScope();
+      });
+      return await cleanup;
     },
     actionsForScope,
     reconcileHostRemoval: (ids) => {

@@ -511,3 +511,105 @@ Deno.test("a subscriber pinning in the new root during a scope change is queued 
   const last = h.calls[h.calls.length - 1] as { structuredContent?: unknown };
   assertEquals(JSON.stringify(last).includes("fresh"), true);
 });
+
+Deno.test("disposal invalidates the view's queued pin so it cannot overwrite another view's pin", async () => {
+  const h = sharedHost();
+  const { c, a } = await emptyAcknowledged(h);
+  const other = createActiveContextController(h.app, "other", createActiveContextPolicy(config));
+  const gate = h.gate(3);
+  const theirs = other.actionsForScope("other").activate(item("theirs"));
+  const mine = a.activate(item("mine"));
+  const close = c.dispose();
+  gate.resolve({});
+  assertEquals(await theirs, "context");
+  assertEquals(await mine, "superseded");
+  assertEquals(await close, "cleared");
+  // Neither the queued pin nor a replacement clear reached the host.
+  assertEquals(h.calls.length, 3);
+});
+
+Deno.test("disposal still clears a pin already sent when the view closes", async () => {
+  const h = sharedHost();
+  const c = createActiveContextController(h.app, "one", createActiveContextPolicy(config));
+  const gate = h.gate(1);
+  const pin = c.actionsForScope("one").activate(item("a"));
+  await tick();
+  const close = c.dispose();
+  gate.resolve({});
+  assertEquals(await pin, "superseded");
+  assertEquals(await close, "cleared");
+  assertEquals(h.calls.length, 2);
+  assertEquals(c.getSnapshot().selections, []);
+});
+
+Deno.test("a subscriber restoring a pin while a preview is cancelled by a root change keeps it", async () => {
+  const h = sharedHost();
+  const { c, a } = await emptyAcknowledged(h);
+  const other = createActiveContextController(h.app, "other", createActiveContextPolicy(config));
+  assertEquals(await other.actionsForScope("other").activate(item("theirs")), "context");
+  a.previewToggle(item("p"));
+  let pinned: Promise<unknown> | undefined;
+  c.subscribe(() => {
+    if (!pinned && c.scopeVersion() === 1) {
+      pinned = c.actionsForScope("two").activate(item("fresh"));
+    }
+  });
+  c.setScope("two");
+  assertEquals(await c.clearPreviousScope(), "cleared");
+  await pinned;
+  assertEquals(c.getSnapshot().selections.map((s) => s.item.id), ["fresh"]);
+  assertEquals(c.getSnapshot().desiredSelections.map((s) => s.item.id), ["fresh"]);
+  const last = h.calls[h.calls.length - 1] as { structuredContent?: unknown };
+  assertEquals(JSON.stringify(last).includes("fresh"), true);
+});
+
+Deno.test("a subscriber's new-root validation error survives the old root's cleanup", async () => {
+  const h = sharedHost();
+  const c = createActiveContextController(
+    h.app,
+    "one",
+    createActiveContextPolicy({ ...config, maxSnapshotBytes: 200 }),
+  );
+  // Too large for one snapshot: rejected before any request, yet kept as intent.
+  assertEquals(await c.actionsForScope("one").select([item("a"), item("b"), item("c")]), "error");
+  assertEquals(c.getSnapshot().desiredSelections.length, 3);
+  assertEquals(h.calls.length, 0);
+  const resource = { uri: "local:x", mimeType: "text/plain", bytes: new Uint8Array(21) };
+  let attempt: Promise<unknown> | undefined;
+  let tried = false;
+  c.subscribe(() => {
+    if (!tried && c.scopeVersion() === 1 && c.getSnapshot().desiredSelections.length === 0) {
+      tried = true;
+      attempt = c.actionsForScope("two").activate({ ...item("big2"), resource });
+    }
+  });
+  c.setScope("two");
+  await c.clearPreviousScope();
+  assertEquals(await attempt, "none");
+  assertEquals(c.getSnapshot().error?.code, "resource-too-large");
+  assertEquals(c.getSnapshot().failed, true);
+});
+
+Deno.test("a nested root change keeps the latest cleanup promise pending until its ACK", async () => {
+  const h = sharedHost();
+  const c = createActiveContextController(h.app, "one", createActiveContextPolicy(config));
+  assertEquals(await c.actionsForScope("one").activate(item("a")), "context");
+  const gate = h.gate(2);
+  let redirected = false;
+  c.subscribe(() => {
+    if (!redirected && c.scopeVersion() === 1) {
+      redirected = true;
+      c.setScope("fallback");
+    }
+  });
+  c.setScope("two");
+  const cleanup = c.clearPreviousScope()!;
+  let settled = false;
+  cleanup.then(() => settled = true);
+  await tick();
+  assertEquals(settled, false);
+  assertEquals(c.getSnapshot().selections.map((s) => s.item.id), ["a"]);
+  gate.resolve({});
+  assertEquals(await cleanup, "cleared");
+  assertEquals(c.getSnapshot().selections, []);
+});

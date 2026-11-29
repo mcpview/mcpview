@@ -19,7 +19,13 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   publishing teardown state, so a subscriber cannot pin during `dispose()`. A skipped clear also
   drops the previous root's visible failure, so Retry cannot erase another view's selection, and
   subscribers are notified of a scope change only after the cleanup holds its place in the shared
-  queue, so a pin they make for the new root cannot be cleared by it.
+  queue, so a pin they make for the new root cannot be cleared by it. The whole scope transition
+  (`setScope` and `dispose`) is now atomic for subscribers: previews, failure state and local intent
+  are reset and the cleanup is queued before anyone is notified, so reentrant calls see the final
+  state, `clearPreviousScope()` returns the latest cleanup, and a new-root validation error is not
+  erased by the old root's cleanup. Disposal also invalidates the view's queued, not yet sent
+  actions (they resolve `"superseded"`) while its own cleanup stays eligible, so a closing view
+  cannot overwrite another view's pin.
 
 ## [0.11.1] - 2026-11-26
 
