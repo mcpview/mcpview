@@ -34,9 +34,11 @@ agent cannot act on.
 4. **Limits.** `CODE_MODE_LIMITS`: 2 s of guest CPU (time spent waiting for the host excluded), 30 s
    of wall time, 12 MiB of memory, 192 KiB of stack, 16 provider calls and 48 board operations per
    program, and 128 KiB of JSON per value crossing the boundary. Hosts may override them.
-5. **Explicit operations.** Each api call is a lazy thenable: it reaches the host only when awaited,
-   in the order the program awaits it. A call that is never awaited never runs, and the program
-   fails with `UNAWAITED_OPERATION`. Budgets are counted when the call is made.
+5. **Explicit operations.** Each api call is a lazy thenable: it reaches the host when the program
+   starts it (awaits it or attaches a handler), in the order calls were started. A started call is
+   committed, like an in-flight promise: it runs before the program completes, even if
+   `Promise.race` or a failed `Promise.all` moved on. A call that was never started never runs, and
+   the program fails with `UNAWAITED_OPERATION`. Budgets are counted when the call is made.
 6. **Errors.** Every failure is a `CodeModeError` with a stable code, a recovery hint and context,
    rendered as `[execute] CODE: detail. Recovery: hint.` Inside the program, failed calls throw an
    `Error` carrying the same fields. Errors the program throws itself map back to host records by an
@@ -47,8 +49,14 @@ agent cannot act on.
 
 - Starting a worker adds about 17 ms (Deno) to 30 ms (Node) per program, and each running program
   holds about 14 MB. Host request concurrency limits bound that memory.
-- The npm package ships the worker as `@mcpview/compose/code-mode/guest-worker`. Bundles that do not
-  carry that module must use `isolation: "inline"`.
-- A Deno worker inherits the host's permissions. The worker protects liveness; the security boundary
-  remains QuickJS without host bindings.
+- The npm package ships the worker as an internal file next to the other modules, resolved by
+  relative URL, and not as a public export (a public subpath would break `@casys/mcp-compose` export
+  parity). Bundles that do not carry that file must use `isolation: "inline"`.
+- A Node worker repeats only `--conditions` and `--enable-source-maps` from the host's options:
+  process-wide flags such as `--max-old-space-size` are invalid in a worker, and `--input-type`
+  breaks it.
+- A Deno worker inherits the host's permissions. It needs read access to the `code-mode` directory
+  and to the QuickJS WASM file. Configuration checks only the worker module, so it does not verify
+  the whole setup; a missing grant surfaces as `SANDBOX_FAILED` on the first run.
+- The worker protects liveness; the security boundary remains QuickJS without host bindings.
 - Error codes are API: they may be added, never renamed.

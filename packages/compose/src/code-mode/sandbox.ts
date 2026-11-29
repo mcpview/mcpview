@@ -50,6 +50,12 @@ export function resolveSandboxLimits(overrides: Partial<SandboxLimits> = {}): Sa
       throw new RangeError(`Code Mode limit ${name} must be a positive integer.`);
     }
   }
+  for (const name of ["memoryBytes", "stackBytes"] as const) {
+    // The QuickJS WASM setters take an i32: a larger value wraps, and 0 disables the limit.
+    if (limits[name] > MAX_WASM_BYTES) {
+      throw new RangeError(`Code Mode limit ${name} must be at most ${MAX_WASM_BYTES} bytes.`);
+    }
+  }
   for (const name of ["cpuMs", "wallMs"] as const) {
     // Timers clamp longer delays to about 1 ms.
     if (limits[name] > MAX_TIMER_DELAY_MS) {
@@ -60,10 +66,16 @@ export function resolveSandboxLimits(overrides: Partial<SandboxLimits> = {}): Sa
 }
 
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
+const MAX_WASM_BYTES = 2_147_483_647;
 
 /**
  * Throw `SANDBOX_UNAVAILABLE` when the isolation cannot run in this runtime.
  * Call it at configuration time to fail before the first program.
+ *
+ * This is a partial check. Under Deno it only verifies the permission for the
+ * worker module itself; the worker also needs read access to the `code-mode`
+ * directory and to the QuickJS WASM file, which surface as `SANDBOX_FAILED` on
+ * the first run.
  *
  * @example
  * ```ts
@@ -106,16 +118,20 @@ function jsonParams(params: unknown, limit: number): Record<string, unknown> {
 }
 
 /** Wait for host I/O without allowing a provider that ignores cancellation to hold the VM open. */
-function waitForOperation(
+export function waitForOperation(
   invoke: () => Promise<unknown>,
   signal: AbortSignal,
+  /** True once the caller aborted or the wall deadline passed, even if its timer could not run. */
+  stopped: () => boolean = () => signal.aborted,
 ): Promise<unknown> {
   signal.throwIfAborted();
   return new Promise((resolve, reject) => {
     const abort = () => reject(signal.reason);
     signal.addEventListener("abort", abort, { once: true });
     Promise.resolve().then(() => {
-      signal.throwIfAborted();
+      // Host work may have held the event loop since admission: check the clock
+      // right before any provider work starts.
+      if (stopped()) throw signal.reason;
       return invoke();
     }).then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
   });
@@ -182,7 +198,7 @@ export async function runProgram(
   };
   const call = async (operation: string, args: unknown[]) => {
     try {
-      return await waitForOperation(() => invoke(operation, args, signal), signal);
+      return await waitForOperation(() => invoke(operation, args, signal), signal, stopped);
     } catch (error) {
       if (error instanceof CodeModeError) throw error;
       if (signal.aborted) {
@@ -220,7 +236,7 @@ export async function runProgram(
     if (stopped()) throw signal.reason;
     return value;
   } catch (error) {
-    if (signal.aborted) throw signal.reason;
+    if (stopped()) throw signal.reason;
     if (error instanceof CodeModeError) throw error;
     throw new CodeModeError(
       "SANDBOX_FAILED",

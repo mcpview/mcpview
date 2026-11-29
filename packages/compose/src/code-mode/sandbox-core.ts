@@ -51,6 +51,29 @@ export function encodeValue(value: unknown, limit = CODE_MODE_LIMITS.valueLength
   return text;
 }
 
+/** The error for a host result that exceeds the JSON limit of the boundary. */
+export function receiptTooLarge(limit: number): CodeModeError {
+  return new CodeModeError(
+    "RECEIPT_TOO_LARGE",
+    `The operation returned more than ${limit} characters of JSON`,
+    "Select a smaller result",
+    { context: { limit } },
+  );
+}
+
+/** Constant text: the message is the engine's, but a program could forge it. */
+function resourceLimitFor(limits: SandboxLimits, limit: string): CodeModeError {
+  const memory = limit === "memory";
+  return new CodeModeError(
+    "RESOURCE_LIMIT",
+    memory
+      ? `The program used more than ${limits.memoryBytes} bytes of memory`
+      : `The program used more than ${limits.stackBytes} bytes of stack`,
+    memory ? "Process less data per run" : "Avoid deep recursion",
+    { context: { limit, bytes: memory ? limits.memoryBytes : limits.stackBytes } },
+  );
+}
+
 /** Inputs of {@link runVm}. */
 export interface RunVmOptions {
   readonly quickjs: QuickJSWASMModule;
@@ -212,20 +235,22 @@ export function runVm(options: RunVmOptions): Promise<unknown> {
 
     function toGuest(value: unknown): QuickJSHandle {
       const text = JSON.stringify(value ?? null);
-      if (text.length > limits.valueLength) {
-        throw new CodeModeError(
-          "RECEIPT_TOO_LARGE",
-          `The operation returned more than ${limits.valueLength} characters of JSON`,
-          "Select a smaller result",
-          { context: { limit: limits.valueLength } },
-        );
-      }
+      if (text.length > limits.valueLength) throw receiptTooLarge(limits.valueLength);
       const encoded = vm.newString(text);
+      let result: ReturnType<typeof vm.callFunction>;
       try {
-        return keep(vm.unwrapResult(vm.callFunction(parse, vm.undefined, encoded)));
+        result = vm.callFunction(parse, vm.undefined, encoded);
       } finally {
         encoded.dispose();
       }
+      if (result.error) {
+        // Decoding can exhaust the engine's own memory or stack: that is the
+        // program's resource limit, not a failure of the host operation.
+        const failure = fromGuest(keep(result.error));
+        if (failure.code !== "GUEST_ERROR") throw failure;
+        throw new Error("The host value could not be decoded");
+      }
+      return keep(result.value);
     }
 
     /**
@@ -290,22 +315,7 @@ export function runVm(options: RunVmOptions): Promise<unknown> {
         message = vm.getString(handle);
       }
       const limit = name === "InternalError" ? ENGINE_LIMITS.get(message) : undefined;
-      if (limit) {
-        // Constant text: the message is the engine's, but a program could forge it.
-        return new CodeModeError(
-          "RESOURCE_LIMIT",
-          limit === "memory"
-            ? `The program used more than ${limits.memoryBytes} bytes of memory`
-            : `The program used more than ${limits.stackBytes} bytes of stack`,
-          limit === "memory" ? "Process less data per run" : "Avoid deep recursion",
-          {
-            context: {
-              limit,
-              bytes: limit === "memory" ? limits.memoryBytes : limits.stackBytes,
-            },
-          },
-        );
-      }
+      if (limit) return resourceLimitFor(limits, limit);
       // The guest can only see values the model may also see (it can return
       // them), so its own error text is safe to report, capped.
       return new CodeModeError(
@@ -426,10 +436,24 @@ export function runVm(options: RunVmOptions): Promise<unknown> {
       const stop = halted();
       if (stop) throw stop;
       const state = vm.getPromiseState(promise);
-      if (state.type === "fulfilled") {
-        const value = keep(state.value);
-        // Calls the program created but never awaited. Started calls that never got
-        // their turn (for example after Promise.race settled) are simply dropped.
+      if (state.type !== "pending") {
+        const settled = state.type === "fulfilled" ? state.value : state.error;
+        // A call the program started (its `then` ran) is committed, like an
+        // in-flight promise: it runs before the program completes, even when
+        // Promise.race or a failed Promise.all moved on, or the program returned
+        // without awaiting it. Their handlers run too.
+        if (vm.runtime.hasPendingJob() || pending.length) {
+          settled.dispose();
+          if (vm.runtime.hasPendingJob()) {
+            const job = vm.runtime.executePendingJobs(1);
+            if (job.error) job.error.dispose();
+          } else await pending.shift()!();
+          continue;
+        }
+        keep(settled);
+        if (state.type === "rejected") throw fromGuest(settled);
+        const value = settled;
+        // Only calls that were never started are left: nothing triggered them.
         const unawaited = declared.size;
         if (unawaited) {
           throw new CodeModeError(
@@ -450,7 +474,6 @@ export function runVm(options: RunVmOptions): Promise<unknown> {
             { context: { limit: limits.valueLength } },
           ));
       }
-      if (state.type === "rejected") throw fromGuest(keep(state.error));
       if (vm.runtime.hasPendingJob()) {
         const job = vm.runtime.executePendingJobs(1);
         if (job.error) throw fromGuest(keep(job.error));

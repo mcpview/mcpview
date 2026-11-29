@@ -10,7 +10,7 @@
  */
 
 import { CodeModeError, codeModeErrorFromFields } from "./errors.ts";
-import type { SandboxLimits } from "./sandbox-core.ts";
+import { receiptTooLarge, type SandboxLimits } from "./sandbox-core.ts";
 import type { GuestMessage, HostMessage } from "./worker-protocol.ts";
 
 /** Time a stopped guest has to report before the host gives up on it. */
@@ -35,7 +35,10 @@ export function workerIsolationUnavailable(): string | undefined {
   return denoWorkerPermission();
 }
 
-/** A Deno worker inherits the host's permissions and must be able to load its module. */
+/**
+ * A Deno worker inherits the host's permissions and must be able to load its module.
+ * Only the module itself is checked: its siblings and the QuickJS WASM file are not.
+ */
 function denoWorkerPermission(): string | undefined {
   const deno = (globalThis as {
     Deno?: {
@@ -64,22 +67,27 @@ function denoWorkerPermission(): string | undefined {
   }
 }
 
-/** Node options that only make sense for the main entry point and break a file worker. */
-const ENTRY_POINT_FLAGS = new Set(["-e", "--eval", "-p", "--print", "--input-type"]);
-const ENTRY_POINT_SWITCHES = new Set(["-i", "--interactive", "-c", "--check", "--test", "--watch"]);
+/**
+ * Node options a file worker may repeat. Node rejects process-wide options such
+ * as `--max-old-space-size` in a worker's `execArgv` (`ERR_WORKER_INVALID_EXEC_ARGV`),
+ * and entry-point options such as `--input-type` or `-e` break it. Inheriting
+ * the parent's list is no better: it carries the same flags. So only these
+ * resolution and diagnostics options are forwarded.
+ */
+const WORKER_FLAGS_WITH_VALUE = new Set(["--conditions", "-C"]);
+const WORKER_SWITCHES = new Set(["--enable-source-maps"]);
 
-/** The host's Node options without entry-point-only flags such as `--input-type` or `-e`. */
+/** The part of the host's Node options that a Code Mode worker can start with. */
 export function nodeWorkerExecArgv(execArgv: readonly string[]): string[] {
   const kept: string[] = [];
   for (let index = 0; index < execArgv.length; index++) {
     const arg = execArgv[index];
     const name = arg.split("=", 1)[0];
-    if (ENTRY_POINT_FLAGS.has(name)) {
-      if (!arg.includes("=")) index++;
-      continue;
+    if (WORKER_SWITCHES.has(arg)) kept.push(arg);
+    else if (WORKER_FLAGS_WITH_VALUE.has(name)) {
+      kept.push(arg);
+      if (!arg.includes("=") && index + 1 < execArgv.length) kept.push(execArgv[++index]);
     }
-    if (ENTRY_POINT_SWITCHES.has(arg)) continue;
-    kept.push(arg);
   }
   return kept;
 }
@@ -125,6 +133,42 @@ async function spawn(
   };
   worker.onmessageerror = () => onFailure();
   return { post: (message) => worker.postMessage(message), terminate: () => worker.terminate() };
+}
+
+/**
+ * The reply for one host operation. The JSON text is bounded here, before it is
+ * posted, so an oversized result never crosses the worker boundary (no parse and
+ * no structured clone). The guest decodes the text.
+ */
+export function encodeReply(
+  id: number,
+  operation: string,
+  value: unknown,
+  valueLength: number,
+): HostMessage {
+  let json: string | undefined;
+  try {
+    // Like the inline path, drop what JSON drops (functions, undefined).
+    json = JSON.stringify(value ?? null);
+  } catch {
+    json = undefined;
+  }
+  if (json === undefined) {
+    return {
+      type: "reply",
+      id,
+      ok: false,
+      error: new CodeModeError(
+        "OPERATION_FAILED",
+        `api.${operation} returned a value that is not JSON`,
+        "Return plain JSON from the host operation",
+      ).toJSON(),
+    };
+  }
+  if (json.length > valueLength) {
+    return { type: "reply", id, ok: false, error: receiptTooLarge(valueLength).toJSON() };
+  }
+  return { type: "reply", id, ok: true, json };
 }
 
 /** Inputs of {@link runInWorker}. */
@@ -225,24 +269,7 @@ export function runInWorker(input: WorkerRunInput): Promise<unknown> {
           input.call(message.operation, message.args).then(
             (value) => {
               if (settled) return;
-              let json: unknown;
-              try {
-                // Structured clone rejects functions; keep the inline JSON semantics.
-                json = JSON.parse(JSON.stringify(value ?? null));
-              } catch {
-                send({
-                  type: "reply",
-                  id,
-                  ok: false,
-                  error: new CodeModeError(
-                    "OPERATION_FAILED",
-                    `api.${message.operation} returned a value that is not JSON`,
-                    "Return plain JSON from the host operation",
-                  ).toJSON(),
-                });
-                return;
-              }
-              send({ type: "reply", id, ok: true, value: json });
+              send(encodeReply(id, message.operation, value, input.limits.valueLength));
             },
             (error) => {
               if (settled) return;

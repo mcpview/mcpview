@@ -59,7 +59,7 @@ void connect().then((port) => {
       const waiter = waiting.get(message.id);
       if (!waiter) return;
       waiting.delete(message.id);
-      if (message.ok) waiter.resolve(message.value);
+      if (message.ok) waiter.resolve(JSON.parse(message.json));
       else {
         waiter.reject(
           codeModeErrorFromFields(message.error) ??

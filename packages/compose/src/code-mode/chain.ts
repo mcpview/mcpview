@@ -153,6 +153,15 @@ async function fromCatalog<T>(work: Promise<T>): Promise<T> {
   }
 }
 
+/** The store may have written the chain even though the write was not confirmed. */
+function saveFailed(): CodeModeError {
+  return new CodeModeError(
+    "SAVE_FAILED",
+    "Failed to confirm that the chain was saved",
+    "Call listSaved before saving again",
+  );
+}
+
 function output(
   value: unknown,
   panels: SnippetPanelReceipt[] = [],
@@ -279,6 +288,9 @@ export function createSnippetChain(
           tool: "list_snippets" | "run_snippet",
           args: RecordValue,
         ): Promise<CallToolResult> => {
+          // Any provider call may have effects, and its text may echo into guest
+          // errors: redact from here on, not only after runSnippet.
+          status.dispatched = true;
           try {
             return await provider.call(tool, args, signal, context);
           } catch {
@@ -326,7 +338,6 @@ export function createSnippetChain(
             { context: { provider: alias, allowed: [...provider.names] } },
           );
         }
-        status.dispatched = true;
         const result = await callProvider("run_snippet", { name: second, input });
         signal.throwIfAborted();
         if (result.isError) throw providerError(alias, second, result);
@@ -535,6 +546,10 @@ export function createSnippetChain(
     } catch (error) {
       if (!status.dispatched) {
         if (error instanceof CodeModeError || error instanceof DOMException) throw error;
+        // The write was attempted, so say to look before retrying (not "Retry once").
+        if (status.saving) throw saveFailed();
+        // The caller's own reason, whatever its type.
+        if (context.signal?.aborted) throw context.signal.reason;
         throw new CodeModeError(
           "EXECUTION_FAILED",
           "The chain failed before calling any provider",
@@ -551,15 +566,7 @@ export function createSnippetChain(
           name,
         );
       }
-      if (status.saving) {
-        throw withPossibleEffects(
-          new CodeModeError(
-            "SAVE_FAILED",
-            "Failed to confirm that the chain was saved",
-            "Call listSaved before saving again",
-          ),
-        );
-      }
+      if (status.saving) throw withPossibleEffects(saveFailed());
       if (error instanceof CodeModeError) {
         // After a dispatch, guest text might echo upstream values: keep only the kind.
         throw withPossibleEffects(

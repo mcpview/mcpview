@@ -6,6 +6,7 @@ import {
   runProgram,
   type SandboxIsolation,
   type SandboxOptions,
+  waitForOperation,
 } from "./sandbox.ts";
 
 type Invoke = (operation: string, args: unknown[], signal: AbortSignal) => Promise<unknown>;
@@ -139,11 +140,14 @@ for (const isolation of ["worker", "inline"] as SandboxIsolation[]) {
     assertEquals(named.message.includes("SECRETNAME"), false);
   });
 
-  Deno.test(`${isolation}: calls dropped by Promise.race or a failed Promise.all are not reported as unawaited`, async () => {
-    const failing: Invoke = (_operation, args) =>
-      (args as string[])[1] === "boom"
+  Deno.test(`${isolation}: a started call is committed even when Promise.race or a failed Promise.all moved on`, async () => {
+    const calls: string[] = [];
+    const failing: Invoke = (_operation, args) => {
+      calls.push((args as string[])[1]);
+      return (args as string[])[1] === "boom"
         ? Promise.reject(new CodeModeError("PROVIDER_ERROR", "boom", "retry"))
         : Promise.resolve("ok");
+    };
     assertEquals(
       await run(
         "try { await Promise.all([api.runSnippet('p','boom',{}), api.runSnippet('p','two',{})]); } catch (e) { return e.code; }",
@@ -151,6 +155,18 @@ for (const isolation of ["worker", "inline"] as SandboxIsolation[]) {
       ),
       "PROVIDER_ERROR",
     );
+    // The losing call of a race ran, in the order it was started, before the next one.
+    calls.length = 0;
+    assertEquals(
+      await run(
+        "const first = await Promise.race([api.runSnippet('p','loser',{}), Promise.resolve('first')]); await api.runSnippet('p','next',{}); return first;",
+        failing,
+      ),
+      "first",
+    );
+    assertEquals(calls, ["loser", "next"]);
+    // A race the program returns from still runs the started call before completing.
+    calls.length = 0;
     assertEquals(
       await run(
         "return await Promise.race([api.runSnippet('p','two',{}), Promise.resolve('first')]);",
@@ -158,6 +174,52 @@ for (const isolation of ["worker", "inline"] as SandboxIsolation[]) {
       ),
       "first",
     );
+    assertEquals(calls, ["two"]);
+  });
+
+  Deno.test(`${isolation}: a call with a handler attached is started, so it runs before the program completes`, async () => {
+    const calls: string[] = [];
+    const invoke: Invoke = (_operation, args) => {
+      calls.push((args as string[])[1]);
+      return Promise.resolve(null);
+    };
+    assertEquals(
+      await run("api.runSnippet('p','detached',{}).then(() => {}); return 1;", invoke),
+      1,
+    );
+    assertEquals(calls, ["detached"]);
+    // A failing detached call does not change the completed program's result.
+    const failing: Invoke = () => Promise.reject(new CodeModeError("PROVIDER_ERROR", "x", "y"));
+    assertEquals(await run("api.runSnippet('p','d',{}).catch(() => {}); return 2;", failing), 2);
+    // A call that was never started still fails the program.
+    const error = await codeOf(run("api.runSnippet('p','idle',{}); return 3;", invoke));
+    assertEquals(error.code, "UNAWAITED_OPERATION");
+  });
+
+  Deno.test(`${isolation}: a reply that exceeds QuickJS memory reports RESOURCE_LIMIT, not a host failure`, async () => {
+    // Valid JSON within valueLength, but decoding it needs more than the VM may use.
+    const big: Invoke = () => Promise.resolve(Array.from({ length: 32_000 }, (_, i) => i % 10));
+    const error = await codeOf(run(
+      "await api.runSnippet('p','big',{}); return 1;",
+      big,
+      { limits: { memoryBytes: 128 * 1024 } },
+    ));
+    assertEquals([error.code, error.context.limit], ["RESOURCE_LIMIT", "memory"]);
+    assertEquals(
+      await run("const r = await api.runSnippet('p','big',{}); return r.length;", big, {
+        limits: { memoryBytes: 4 * 1024 * 1024 },
+      }),
+      32_000,
+    );
+  });
+
+  Deno.test(`${isolation}: a host result over the value limit is RECEIPT_TOO_LARGE`, async () => {
+    const error = await codeOf(run(
+      "await api.runSnippet('p','big',{}); return 1;",
+      () => Promise.resolve("x".repeat(2_000)),
+      { limits: { valueLength: 1_000 } },
+    ));
+    assertEquals([error.code, error.context.limit], ["RECEIPT_TOO_LARGE", 1_000]);
   });
 
   Deno.test(`${isolation}: host values and params cross as JSON`, async () => {
@@ -280,4 +342,29 @@ Deno.test("invalid code, limits and isolation fail before any program runs", asy
   assertThrows(() => assertSandboxIsolation("thread" as SandboxIsolation), RangeError);
   assertSandboxIsolation("worker");
   assertSandboxIsolation("inline");
+});
+
+Deno.test("memory and stack limits must fit the 32-bit WASM setters", () => {
+  assertThrows(() => resolveSandboxLimits({ stackBytes: 2 ** 32 }), RangeError, "stackBytes");
+  assertThrows(() => resolveSandboxLimits({ memoryBytes: 2 ** 31 }), RangeError, "memoryBytes");
+  assertEquals(resolveSandboxLimits({ memoryBytes: 2 ** 31 - 1 }).memoryBytes, 2 ** 31 - 1);
+});
+
+Deno.test("an operation is not invoked once the wall deadline passed, even if the timer could not run", async () => {
+  let invoked = false;
+  const controller = new AbortController();
+  const reason = new CodeModeError("TIME_LIMIT", "late", "split");
+  const error = await waitForOperation(
+    () => {
+      invoked = true;
+      return Promise.resolve(1);
+    },
+    controller.signal,
+    () => {
+      controller.abort(reason);
+      return true;
+    },
+  ).catch((e) => e);
+  assertEquals(error, reason);
+  assertEquals(invoked, false);
 });

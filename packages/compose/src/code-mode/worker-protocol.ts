@@ -18,7 +18,13 @@ export type HostMessage =
     /** Int32Array flag: 1 asks the guest to stop at its next interrupt check. */
     readonly cancel: SharedArrayBuffer;
   }
-  | { readonly type: "reply"; readonly id: number; readonly ok: true; readonly value: unknown }
+  | {
+    readonly type: "reply";
+    readonly id: number;
+    readonly ok: true;
+    /** The JSON text of the result, already within `limits.valueLength`. */
+    readonly json: string;
+  }
   | {
     readonly type: "reply";
     readonly id: number;

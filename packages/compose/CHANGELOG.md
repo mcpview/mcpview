@@ -11,18 +11,22 @@ documented in this file.
   the server's event loop for up to 2 s. A shared flag stops the guest within milliseconds on abort
   or timeout. `createSnippetChain` and `runProgram` accept `isolation: "worker" | "inline"`.
   Runtimes or bundles without workers must pass `"inline"` explicitly; otherwise configuration fails
-  with `SANDBOX_UNAVAILABLE`. Under Deno, the worker needs read (or, from JSR, import) access to its
-  module, which configuration also checks. The npm package ships the worker module as
-  `@mcpview/compose/code-mode/guest-worker`.
+  with `SANDBOX_UNAVAILABLE`. Under Deno the worker inherits the host's permissions and needs read
+  access to the whole `code-mode` directory (or import access from JSR) and to the QuickJS WASM file
+  of `quickjs-emscripten`. Configuration only checks the worker module, so a missing grant for the
+  other files shows up at the first run as `SANDBOX_FAILED`. The npm package ships the worker as an
+  internal file; it is not a public export. Node options such as `--max-old-space-size` and
+  `--input-type` no longer reach the worker.
 - Code Mode failures are `CodeModeError`s with a stable `code`, `recovery` and `context`, rendered
   as `[execute] CODE: detail. Recovery: hint.` instead of prose such as `JavaScript failed.` or
   `Chain execution failed.`. Inside a program, a failed api call throws an `Error` that carries the
   same fields, so `e.code` works in a `catch`. Once a provider call was dispatched, errors carry
   `effects: "possible"` and keep hiding guest, provider and transport text.
-- An api call reaches the host only when the program awaits it. A call that is never awaited no
-  longer runs in the background; the program fails with `UNAWAITED_OPERATION` and nothing was sent.
-  A call left behind by `Promise.race` or by a failed `Promise.all` is dropped without running.
-  Arguments are copied when the call is made.
+- An api call reaches the host once the program starts it (awaits it or attaches a handler). A call
+  that was started is committed, like an in-flight promise: it runs before the program completes,
+  even when `Promise.race` or a failed `Promise.all` moved on or the program returned without
+  waiting. A call that was never started no longer runs in the background; the program fails with
+  `UNAWAITED_OPERATION` and nothing was sent for it. Arguments are copied when the call is made.
 - `panel` and `sync` no longer consume the provider budget: a program can make 16 provider calls and
   48 board operations, so a board is no longer capped at 8 panels. `CODE_MODE_LIMITS` exports the
   defaults, and `limits` overrides them.
@@ -37,6 +41,18 @@ documented in this file.
 ### Fixed
 
 - A provider error with code `UNAVAILABLE` is reported as such instead of a generic execution error.
+- `listSnippets` counts as a provider dispatch: guest text is redacted and errors carry
+  `effects: "possible"` after a catalogue read, as after `runSnippet`.
+- The wall deadline is checked right before a provider call starts, so work queued behind a busy
+  event loop no longer begins after the deadline.
+- A host result that decodes past the VM's memory reports `RESOURCE_LIMIT` instead of
+  `OPERATION_FAILED`. The host also rejects a result over `valueLength` before posting it to the
+  worker.
+- A save whose acknowledgement is lost reports `SAVE_FAILED` (check `listSaved` before retrying)
+  even when the program called no provider. A caller's own abort reason is preserved before any
+  provider call.
+- `memoryBytes` and `stackBytes` above 2 GiB - 1 are rejected instead of wrapping at the WASM
+  boundary.
 
 ## [0.13.1] - 2026-11-27
 

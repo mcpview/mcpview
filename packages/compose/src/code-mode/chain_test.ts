@@ -466,3 +466,54 @@ const rule = {from: a.id, event: "invoice.selected", to: b.id, action: "invoice.
     await assertRejects(() => execute({ code: setup + invalid }), Error, "selected panel receipts");
   }
 });
+
+Deno.test("a catalogue read counts as a dispatch: guest text is redacted and effects are possible", async () => {
+  const execute = forTestAccount(
+    new Map([["cad", {
+      names: ["plate-stl"],
+      call: () =>
+        Promise.resolve({
+          content: [],
+          structuredContent: {
+            snippets: [{ name: "plate-stl", description: "PRIVATE-DESCRIPTION" }],
+          },
+        }),
+    }]]),
+  );
+  const error = await assertRejects(
+    () =>
+      execute({
+        code: 'const l = await api.listSnippets("cad"); throw new Error(l[0].description);',
+      }),
+    CodeModeError,
+  );
+  assertEquals(error.message.includes("PRIVATE-DESCRIPTION"), false);
+  assertEquals([error.code, error.effects], ["GUEST_ERROR", "possible"]);
+});
+
+Deno.test("a save whose acknowledgement is lost reports SAVE_FAILED even without a provider call", async () => {
+  const run = forTestAccount(new Map(), {
+    list: () => Promise.resolve([]),
+    get: () => Promise.resolve(undefined),
+    putIfAbsent: () => Promise.reject(new Error("private-store-diagnostic")),
+  });
+  const error = await assertRejects(
+    () => run({ code: "return 1;", saveAs: "plain" }),
+    CodeModeError,
+  );
+  assertEquals(error.code, "SAVE_FAILED");
+  assertEquals(error.recovery.includes("listSaved"), true);
+  assertEquals(error.message.includes("private-"), false);
+});
+
+Deno.test("a caller's own abort reason is preserved before any provider call", async () => {
+  const { execute, calls } = setup();
+  const reason = new Error("stop");
+  const error = await assertRejects(
+    () => execute({ code: "return 1;" }, AbortSignal.abort(reason)),
+    Error,
+    "stop",
+  );
+  assertEquals(error, reason);
+  assertEquals(calls, []);
+});
