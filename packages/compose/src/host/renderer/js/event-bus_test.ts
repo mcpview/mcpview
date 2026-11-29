@@ -152,6 +152,7 @@ interface FakeViewer {
   readonly style: {
     getPropertyValue(name: string): string;
     setProperty(name: string, value: string): void;
+    removeProperty(name: string): void;
   };
   readonly parentElement: FakeBoard;
   readonly properties: Map<string, string>;
@@ -163,23 +164,17 @@ interface FakeBoard {
   readonly attributes: Set<string>;
   hasAttribute(name: string): boolean;
   setAttribute(name: string, value: string): void;
-  addEventListener(type: string, listener: () => void, options?: unknown): void;
-  fire(type: string): void;
 }
 
 /** A board whose viewers fill template tracks of the given heights. */
-function mountBoard(trackHeights: readonly number[], options: { embedded?: boolean } = {}) {
+function mountBoard(trackHeights: readonly number[]) {
   let frameWidth = 380;
   const attributes = new Set<string>();
-  if (options.embedded) attributes.add("data-compose-card-pending");
-  const listeners = new Map<string, () => void>();
   const board: FakeBoard = {
     children: [],
     attributes,
     hasAttribute: (name) => attributes.has(name),
     setAttribute: (name) => void attributes.add(name),
-    addEventListener: (type, listener) => void listeners.set(type, listener),
-    fire: (type) => listeners.get(type)?.(),
   };
   board.children = trackHeights.map((trackHeight) => {
     const properties = new Map<string, string>();
@@ -188,6 +183,7 @@ function mountBoard(trackHeights: readonly number[], options: { embedded?: boole
       style: {
         getPropertyValue: (name: string) => properties.get(name) ?? "",
         setProperty: (name: string, value: string) => void properties.set(name, value),
+        removeProperty: (name: string) => void properties.delete(name),
       },
       parentElement: board,
       properties,
@@ -250,21 +246,27 @@ Deno.test("a viewer cannot claim more than the advertised maximum height", () =>
   assertEquals(report(0, 640), "640px");
 });
 
-Deno.test("an embedded board keeps its frame until the outer host accepts, then applies buffered heights", () => {
-  const { board, report, harness } = mountBoard([450, 520], { embedded: true });
-  assertEquals(report(0, 280), undefined);
-  assertEquals(report(0, 240), undefined);
-  assertEquals(report(1, 260), undefined);
-  assertEquals(board.attributes.has("data-compose-intrinsic"), false);
-  board.attributes.delete("data-compose-card-pending");
-  board.fire("compose-card-ready");
+Deno.test("viewer reports apply at once, with or without an enclosing handshake", () => {
+  const { board, report, harness } = mountBoard([450, 520]);
+  assertEquals(report(0, 280), "280px");
+  assertEquals(report(1, 260), "260px");
   assertEquals(board.attributes.has("data-compose-intrinsic"), true);
-  assertEquals(
-    board.children.map((viewer) => viewer.properties.get("--compose-native-height")),
-    ["240px", "260px"],
-  );
-  assertEquals(report(0, 300), "300px");
   assertEquals(harness.warnings, []);
+});
+
+Deno.test("a board whose host refused the card ignores viewer heights", () => {
+  const { board, report } = mountBoard([450]);
+  board.attributes.add("data-compose-card-refused");
+  assertEquals(report(0, 280), undefined);
+  assertEquals(board.attributes.has("data-compose-intrinsic"), false);
+});
+
+Deno.test("a silent viewer does not inherit the previous document's height", () => {
+  const { board, report, reinitialize } = mountBoard([450]);
+  assertEquals(report(0, 120), "120px");
+  reinitialize(0);
+  assertEquals(board.children[0].properties.get("--compose-native-height"), undefined);
+  assertEquals(board.children[0].properties.get("--compose-template-height"), "450px");
 });
 
 Deno.test("viewers that never report keep their template height in an intrinsic board", () => {

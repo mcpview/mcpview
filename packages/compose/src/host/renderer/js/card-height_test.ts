@@ -23,11 +23,17 @@ function fixture(options: { chatgpt?: boolean; standalone?: boolean } = {}) {
   const attributes = new Set<string>();
   const dispatched: string[] = [];
   const warnings: unknown[][] = [];
+  const viewerProps = new Map<string, string>([["--compose-native-height", "300px"]]);
+  const viewer = {
+    properties: viewerProps,
+    style: { removeProperty: (name: string) => void viewerProps.delete(name) },
+  };
   const board = {
-    children: [],
+    children: [viewer],
     hasAttribute: (name: string) => attributes.has(name),
     setAttribute: (name: string) => void attributes.add(name),
     removeAttribute: (name: string) => void attributes.delete(name),
+    viewer,
     dispatchEvent: (event: Event) => void dispatched.push(event.type),
     getBoundingClientRect: () => ({ height: boardHeight }),
   };
@@ -60,7 +66,9 @@ function fixture(options: { chatgpt?: boolean; standalone?: boolean } = {}) {
   return {
     host,
     intrinsic: () => attributes.has("data-compose-intrinsic"),
-    pending: () => attributes.has("data-compose-card-pending"),
+    refused: () => attributes.has("data-compose-card-refused"),
+    board,
+    viewerProps,
     dispatched,
     warnings,
     nativeHeights,
@@ -81,14 +89,8 @@ Deno.test("the card reports the grid's growth and shrinkage to its initialized p
   f.resize(317.5);
   f.receive(reply, {});
   f.receive({ ...reply, id: "unrelated" });
-  f.receive({ id: init.id, result: { protocolVersion: "unknown" } });
   assertEquals(f.sent.length, 1);
-  // Nothing sizes the card yet, so the board keeps filling its frame.
   assertEquals(f.intrinsic(), false);
-  assertEquals(f.warnings, [[
-    "[mcp-compose] Card height handshake failed",
-    { code: "CARD_HANDSHAKE_FAILED", expected: MCP_APPS_PROTOCOL_VERSION, received: "unknown" },
-  ]]);
 
   f.receive(reply);
   assertEquals(f.intrinsic(), true);
@@ -132,28 +134,43 @@ Deno.test("a standalone dashboard has no enclosing app to notify", () => {
   assertEquals(f.intrinsic(), false);
 });
 
-Deno.test("a host that rejects the handshake leaves the board filling its frame", () => {
+Deno.test("a host that rejects the handshake hands the board back to its frame", () => {
   const f = fixture();
+  // A viewer report already sized the board while the handshake was pending.
+  f.board.setAttribute("data-compose-intrinsic");
   const error = { code: -32601, message: "Method not found" };
   f.receive({ id: f.sent[0].message.id, error });
   f.resize(480);
   assertEquals(f.sent.length, 1);
   assertEquals(f.intrinsic(), false);
+  assertEquals(f.refused(), true);
+  assertEquals(f.viewerProps.size, 0);
+  assertEquals(f.dispatched.includes("compose-layout-intrinsic"), true);
   assertEquals(f.warnings, [[
     "[mcp-compose] Card height handshake failed",
     { code: "CARD_HANDSHAKE_FAILED", expected: MCP_APPS_PROTOCOL_VERSION, received: null, error },
   ]]);
 });
 
-Deno.test("the board is marked pending until an outer height channel exists, then signals the event bus", () => {
+Deno.test("a refused handshake keeps ChatGPT's height bridge sizing the card", () => {
+  const f = fixture({ chatgpt: true });
+  f.receive({ id: f.sent[0].message.id, error: { code: -32601, message: "no" } });
+  assertEquals(f.refused(), false);
+  f.resize(300);
+  assertEquals(f.nativeHeights, [300]);
+});
+
+Deno.test("a host answering with another protocol version is refused for good", () => {
   const f = fixture();
-  assertEquals(f.pending(), true);
   const init = f.sent[0].message;
+  f.board.setAttribute("data-compose-intrinsic");
   f.receive({ id: init.id, result: { protocolVersion: "unknown" } });
-  assertEquals(f.pending(), true);
-  assertEquals(f.dispatched, []);
   f.receive({ id: init.id, result: { protocolVersion: MCP_APPS_PROTOCOL_VERSION } });
-  assertEquals(f.pending(), false);
-  assertEquals(f.dispatched.includes("compose-card-ready"), true);
-  assertEquals(fixture({ chatgpt: true }).pending(), false);
+  assertEquals(f.sent.length, 1);
+  assertEquals(f.intrinsic(), false);
+  assertEquals(f.refused(), true);
+  assertEquals(f.warnings, [[
+    "[mcp-compose] Card height handshake failed",
+    { code: "CARD_HANDSHAKE_FAILED", expected: MCP_APPS_PROTOCOL_VERSION, received: "unknown" },
+  ]]);
 });

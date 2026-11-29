@@ -51,10 +51,11 @@ The generated browser code implements JSON-RPC 2.0 over `postMessage` and:
 Height sizing and the embedded handshake apply to split, grid, stack and areas layouts. A `tabs`
 layout fills its frame.
 
-Embedded as an App, the board fills its frame until the enclosing host accepts `ui/initialize` with
-the same protocol version (or offers ChatGPT's `notifyIntrinsicHeight`). A refused reply is logged
-as `CARD_HANDSHAKE_FAILED` with the expected and received versions. Viewer heights are buffered
-until then (`data-compose-card-pending` on the board, released by `compose-card-ready`).
+Embedded as an App, the board applies viewer heights at once and offers `ui/initialize` to the
+enclosing host. A host that refuses it (an error reply or another protocol version) is logged as
+`CARD_HANDSHAKE_FAILED`; the board then fills its frame again (`data-compose-card-refused`) and
+ignores later viewer reports for sizing. A plain iframe that never replies keeps resizing, and
+ChatGPT's `notifyIntrinsicHeight` keeps sizing the card.
 
 It never itself chooses an MCP server, tool, or resource. User-controlled content is HTML-escaped
 and inline configuration is safely serialized.

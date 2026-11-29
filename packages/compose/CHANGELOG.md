@@ -13,10 +13,14 @@ documented in this file.
   `VIEWER_HEIGHT_CAPPED` is logged once per viewer.
 - Keep the template height of a viewer that never reports its height once the board sizes its rows
   from content, instead of dropping it to 200 px.
-- Size an embedded board from its content only after the enclosing host accepts the MCP Apps
-  handshake. A refused reply is logged as `CARD_HANDSHAKE_FAILED` with the expected and received
-  protocol versions. Viewer heights reported before that point are buffered and applied once the
-  host accepts, and committed panel placements are recomputed when the board becomes intrinsic.
+- Apply viewer heights at once, as before, even while an embedded board's MCP Apps handshake is
+  pending, so plain iframe embeds keep resizing their viewers. Only an enclosing host that
+  explicitly refuses `ui/initialize` (an error reply or another protocol version) makes the board
+  fill its frame again, drop its native heights and ignore later viewer reports for sizing. The
+  refusal is logged as `CARD_HANDSHAKE_FAILED` with the expected and received protocol versions.
+  Committed panel placements are recomputed when the board changes layout mode.
+- A viewer document that initializes in an existing slot no longer inherits the height reported by
+  the previous document; it falls back to the captured template height.
 
 ## [0.13.1] - 2026-11-27
 

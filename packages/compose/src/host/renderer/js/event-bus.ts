@@ -96,38 +96,16 @@ export function generateEventBusScript(
     const MAX_VIEWER_HEIGHT = ${MAX_VIEWER_HEIGHT};
     // Viewers already warned about the cap.
     const cappedViewers = new Set();
-    // Heights reported while an enclosing host has not yet accepted the card.
-    const bufferedHeights = new Map();
-    let bufferedFlushArmed = false;
     ${generateIntrinsicLayoutFunction()}
 
-    function cardPending(board) {
-      return typeof board?.hasAttribute === 'function' &&
-        board.hasAttribute('data-compose-card-pending');
-    }
-
-    function flushBufferedHeights() {
-      bufferedFlushArmed = false;
-      const pending = Array.from(bufferedHeights);
-      bufferedHeights.clear();
-      for (const [slot, reported] of pending) handleViewerReport(slot, reported);
-    }
-
-    // An embedded board keeps filling its frame until the enclosing host
-    // accepts ui/initialize: switching earlier would shrink the card with no
-    // way to tell the host. Meanwhile only the latest report is kept.
+    // Viewer reports apply at once, as for any embed. Only an enclosing host
+    // that explicitly refused ui/initialize marks the board as refused: it
+    // fills its frame again and later reports no longer size it.
     function handleViewerReport(slot, reported) {
       const panel = iframes.get(slot)?.closest?.('.compose-viewer');
       if (!panel) return;
       const board = panel.parentElement;
-      if (cardPending(board)) {
-        bufferedHeights.set(slot, reported);
-        if (!bufferedFlushArmed && typeof board.addEventListener === 'function') {
-          bufferedFlushArmed = true;
-          board.addEventListener('compose-card-ready', flushBufferedHeights, { once: true });
-        }
-        return;
-      }
+      if (board?.hasAttribute?.('data-compose-card-refused')) return;
       const wanted = Math.ceil(reported);
       if (wanted > MAX_VIEWER_HEIGHT && !cappedViewers.has(slot)) {
         cappedViewers.add(slot);
@@ -568,9 +546,12 @@ export function generateEventBusScript(
         ];
         const catalog = validComponentCatalog(advertisedCatalog);
         if (catalog) componentCatalogs.set(sourceSlot, catalog);
-        // A reloaded viewer starts a new document: forget its height history.
+        // A reloaded viewer starts a new document: forget its height history,
+        // including the height the previous document reported. The captured
+        // template height stays as the fallback.
         cappedViewers.delete(sourceSlot);
-        bufferedHeights.delete(sourceSlot);
+        iframes.get(sourceSlot)?.closest?.('.compose-viewer')?.style
+          ?.removeProperty?.('--compose-native-height');
         const hostContext = hostContextForSlot(sourceSlot);
         lastHostContexts.set(sourceSlot, JSON.stringify(hostContext));
         respond(event.source, message.id, {
