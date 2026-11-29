@@ -130,7 +130,12 @@ checks the worker module itself; a missing grant for the other files fails the f
 `SANDBOX_FAILED`, so run one program at startup to verify the setup. `CODE_MODE_LIMITS` gives the
 defaults: 2 s of guest CPU (host calls excluded), 30 s of wall time, 12 MiB of memory, 16 provider
 calls (`listSnippets`, `runSnippet`) and 48 board operations (`panel`, `sync`) per program. Pass
-`limits` to override some of them.
+`limits` to override some of them (`memoryBytes` must be at least 64 KiB and `stackBytes` at least
+16 KiB, or configuration throws a `RangeError`). `valueLength` counts UTF-16 code units of the JSON
+text, not UTF-8 bytes. Under Node's permission model, workers need `--allow-worker`; without it
+configuration fails with `SANDBOX_UNAVAILABLE` (audit mode does not count). A browser-targeted
+bundle can use `isolation: "inline"`: the Node worker adapter is loaded at run time, so bundlers do
+not resolve `node:worker_threads`.
 
 Every api call is lazy: it reaches the host once the program starts it (awaits it or attaches a
 handler). A started call is committed like an in-flight promise and runs before the program
@@ -139,7 +144,15 @@ program fails with `UNAWAITED_OPERATION`. Failures are `CodeModeError`s whose me
 `[execute] CODE: detail. Recovery: hint.`, so a host that forwards `error.message` keeps the code.
 Inside the program, a failed api call throws an `Error` with `code`, `recovery` and `context`. Once
 a provider call was dispatched, errors carry `effects: "possible"` and never repeat guest, provider
-or transport text.
+or transport text. A program's result is serialized once at the end, and calls its `toJSON` starts
+are run before the program completes.
+
+A caller abort is not a `CodeModeError`: `execute` rejects with a `DOMException` (`AbortError`, or
+`TimeoutError` for a timeout) so a host can tell a cancelled task from a failed one. A
+`DOMException` has no `effects` field: after a provider call was dispatched, or after a chain was
+saved, its message reads `[execute] INTERRUPTED: ... Recovery: ...` and says to check the effects or
+call `listSaved`. A save the store confirmed after the caller aborted is still saved. A failure of
+the catalog write itself is `SAVE_FAILED`, whatever exception the store threw.
 
 In the board's MCP Apps tool-result handler, call `composeSnippetBoard(result, { layout: "split" })`
 from `@mcpview/compose/code-mode/board`. Each selected receipt has its own component ID, including

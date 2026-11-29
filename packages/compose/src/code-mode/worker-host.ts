@@ -31,8 +31,40 @@ function workerRuntime(): WorkerRuntime | undefined {
 /** Why worker isolation cannot run here, or undefined when it can. */
 export function workerIsolationUnavailable(): string | undefined {
   if (typeof SharedArrayBuffer !== "function") return "SharedArrayBuffer is not available";
-  if (!workerRuntime()) return "Workers are not available in this runtime";
+  const runtime = workerRuntime();
+  if (!runtime) return "Workers are not available in this runtime";
+  if (runtime === "node") {
+    return nodeWorkerPermission((globalThis as { process?: NodeProcessLike }).process);
+  }
   return denoWorkerPermission();
+}
+
+/** The part of `process` that tells whether Node's permission model allows workers. */
+export interface NodeProcessLike {
+  readonly permission?: { has?(scope: string): boolean };
+  readonly execArgv?: readonly string[];
+  readonly env?: Readonly<Record<string, string | undefined>>;
+}
+
+/**
+ * Why Node's enforced permission model forbids workers, or undefined. Audit mode
+ * (`--permission-audit`) reports a missing grant but still creates the worker, so it
+ * does not count.
+ */
+export function nodeWorkerPermission(process: NodeProcessLike | undefined): string | undefined {
+  const has = process?.permission?.has;
+  if (typeof has !== "function") return undefined;
+  const audit = [...(process?.execArgv ?? []), process?.env?.NODE_OPTIONS ?? ""].some((option) =>
+    option.includes("--permission-audit")
+  );
+  if (audit) return undefined;
+  try {
+    return has.call(process?.permission, "worker") === false
+      ? "Node's permission model does not allow worker threads (--allow-worker)"
+      : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -104,12 +136,23 @@ function guestUrl(): URL {
   return new URL(`./guest-worker${extension}`, import.meta.url);
 }
 
+/**
+ * Load a Node builtin. The specifier is built at run time so that a bundler
+ * targeting the browser or another runtime does not resolve it: `inline`
+ * isolation must stay usable there.
+ */
+function importNodeBuiltin<T>(name: string): Promise<T> {
+  return import(`node:${name}`);
+}
+
 async function spawn(
   onMessage: (message: GuestMessage) => void,
   onFailure: () => void,
 ): Promise<GuestPort> {
   if (workerRuntime() === "node") {
-    const { Worker } = await import("node:worker_threads");
+    const { Worker } = await importNodeBuiltin<typeof import("node:worker_threads")>(
+      "worker_threads",
+    );
     const process = (globalThis as { process?: { execArgv?: string[] } }).process;
     const worker = new Worker(guestUrl(), {
       execArgv: nodeWorkerExecArgv(process?.execArgv ?? []),
@@ -180,6 +223,20 @@ export interface WorkerRunInput {
   call(operation: string, args: unknown[]): Promise<unknown>;
   /** Aborting stops the guest at its next interrupt check. */
   readonly signal: AbortSignal;
+}
+
+/** The error for a worker that could not be created at all. */
+export function workerSpawnFailure(error: unknown): CodeModeError {
+  if ((error as { code?: unknown } | null)?.code === "ERR_ACCESS_DENIED") {
+    // Node refused the Worker constructor under its permission model.
+    return new CodeModeError(
+      "SANDBOX_UNAVAILABLE",
+      "Worker isolation is unavailable: Node's permission model does not allow worker threads",
+      'Start Node with --allow-worker, or configure isolation: "inline"',
+      { context: { isolation: "worker" } },
+    );
+  }
+  return sandboxFailed();
 }
 
 function sandboxFailed(): CodeModeError {
@@ -305,7 +362,7 @@ export function runInWorker(input: WorkerRunInput): Promise<unknown> {
         port = spawned;
         for (const message of early.splice(0)) onMessage(message);
       },
-      () => finish(() => reject(sandboxFailed())),
+      (error) => finish(() => reject(workerSpawnFailure(error))),
     );
   });
 }

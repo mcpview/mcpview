@@ -306,6 +306,46 @@ for (const isolation of ["worker", "inline"] as SandboxIsolation[]) {
     assertEquals(await pending.catch((error) => error), reason);
     await assertRejects(() => run("return 1;", echo, {}, AbortSignal.abort()), DOMException);
   });
+
+  Deno.test(`${isolation}: a call started while the result is serialized still runs`, async () => {
+    const calls: string[] = [];
+    const record: Invoke = (_operation, args) => {
+      calls.push((args as string[])[1]);
+      return Promise.resolve(null);
+    };
+    const value = await run(
+      "return { toJSON() { api.runSnippet('p', 'save', {}).then(() => {}); return { ok: true }; } };",
+      record,
+    );
+    assertEquals(value, { ok: true });
+    assertEquals(calls, ["save"]);
+    // A call that serialization declared but never started is still reported.
+    calls.length = 0;
+    const error = await codeOf(run(
+      "return { toJSON() { api.runSnippet('p', 'lost', {}); return 1; } };",
+      record,
+    ));
+    assertEquals([error.code, error.context.count], ["UNAWAITED_OPERATION", 1]);
+    assertEquals(calls, []);
+  });
+
+  Deno.test(`${isolation}: a stack overflow while serializing a result or an argument keeps RESOURCE_LIMIT`, async () => {
+    const recursive = await codeOf(run(
+      "const o = { toJSON() { return o.toJSON(); } }; return o;",
+    ));
+    assertEquals([recursive.code, recursive.context.limit], ["RESOURCE_LIMIT", "stack"]);
+    const argument = await codeOf(run(
+      "const o = { toJSON() { return o.toJSON(); } }; await api.runSnippet('p', 's', o);",
+    ));
+    assertEquals([argument.code, argument.context.limit], ["RESOURCE_LIMIT", "stack"]);
+  });
+
+  Deno.test(`${isolation}: the JSON limit counts UTF-16 code units, as documented`, async () => {
+    // 50,000 CJK characters are 150,002 UTF-8 bytes but only 50,002 code units.
+    assertEquals((await run("return '\\u6f22'.repeat(50000);") as string).length, 50_000);
+    const error = await codeOf(run("return 'x'.repeat(131080);"));
+    assertEquals(error.code, "RESULT_INVALID");
+  });
 }
 
 Deno.test("worker isolation keeps the host event loop responsive during a CPU-bound guest", async () => {
@@ -342,6 +382,13 @@ Deno.test("invalid code, limits and isolation fail before any program runs", asy
   assertThrows(() => assertSandboxIsolation("thread" as SandboxIsolation), RangeError);
   assertSandboxIsolation("worker");
   assertSandboxIsolation("inline");
+});
+
+Deno.test("memory and stack limits must be large enough to start the VM", () => {
+  for (const limits of [{ stackBytes: 1 }, { memoryBytes: 1 }, { stackBytes: 16 * 1024 - 1 }]) {
+    assertThrows(() => resolveSandboxLimits(limits), RangeError, "at least");
+  }
+  assertEquals(resolveSandboxLimits({ memoryBytes: 64 * 1024 }).memoryBytes, 64 * 1024);
 });
 
 Deno.test("memory and stack limits must fit the 32-bit WASM setters", () => {

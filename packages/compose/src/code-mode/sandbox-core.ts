@@ -21,7 +21,7 @@ export interface SandboxLimits {
   readonly providerCalls: number;
   /** `panel` and `sync` calls: board choices kept in host memory. */
   readonly boardOperations: number;
-  /** Maximum length of the JSON text of a value crossing the sandbox boundary. */
+  /** Maximum length, in UTF-16 code units, of the JSON text of a value crossing the sandbox boundary. */
   readonly valueLength: number;
 }
 
@@ -219,8 +219,11 @@ export function runVm(options: RunVmOptions): Promise<unknown> {
     function readJson(handle: QuickJSHandle, fail: () => CodeModeError): unknown {
       const result = vm.callFunction(stringify, vm.undefined, handle);
       if (result.error) {
+        // Serializing can exhaust the engine's own stack or memory (a recursive
+        // `toJSON`): that is the program's resource limit, not an invalid value.
+        const limit = engineLimit(result.error);
         result.error.dispose();
-        throw halted() ?? fail();
+        throw halted() ?? limit ?? fail();
       }
       const encoded = result.value;
       try {
@@ -285,6 +288,15 @@ export function runVm(options: RunVmOptions): Promise<unknown> {
       } catch {
         return undefined;
       }
+    }
+
+    /** The resource-limit error for an engine failure such as `stack overflow`, if it is one. */
+    function engineLimit(handle: QuickJSHandle): CodeModeError | undefined {
+      if (vm.typeof(handle) !== "object" || readString(handle, "name") !== "InternalError") {
+        return undefined;
+      }
+      const limit = ENGINE_LIMITS.get(readString(handle, "message") ?? "");
+      return limit ? resourceLimitFor(limits, limit) : undefined;
     }
 
     /** Map a value thrown inside the guest to a host error. */
@@ -432,6 +444,7 @@ export function runVm(options: RunVmOptions): Promise<unknown> {
     if (evaluated.error) throw fromGuest(keep(evaluated.error));
     const promise = keep(evaluated.value);
 
+    let result: { value: unknown } | undefined;
     for (;;) {
       const stop = halted();
       if (stop) throw stop;
@@ -452,7 +465,22 @@ export function runVm(options: RunVmOptions): Promise<unknown> {
         }
         keep(settled);
         if (state.type === "rejected") throw fromGuest(settled);
-        const value = settled;
+        // Serialize once, before the final checks: `toJSON` is guest code and may start
+        // or declare calls. Loop again so those are drained and counted like the rest.
+        if (!result) {
+          result = {
+            value: vm.typeof(settled) === "undefined"
+              ? null
+              : readJson(settled, () =>
+                new CodeModeError(
+                  "RESULT_INVALID",
+                  `The program must return JSON within ${limits.valueLength} characters`,
+                  "Return a small JSON summary",
+                  { context: { limit: limits.valueLength } },
+                )),
+          };
+          continue;
+        }
         // Only calls that were never started are left: nothing triggered them.
         const unawaited = declared.size;
         if (unawaited) {
@@ -465,14 +493,7 @@ export function runVm(options: RunVmOptions): Promise<unknown> {
             { context: { count: unawaited } },
           );
         }
-        if (vm.typeof(value) === "undefined") return null;
-        return readJson(value, () =>
-          new CodeModeError(
-            "RESULT_INVALID",
-            `The program must return JSON within ${limits.valueLength} characters`,
-            "Return a small JSON summary",
-            { context: { limit: limits.valueLength } },
-          ));
+        return result.value;
       }
       if (vm.runtime.hasPendingJob()) {
         const job = vm.runtime.executePendingJobs(1);

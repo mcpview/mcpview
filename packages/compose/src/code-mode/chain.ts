@@ -50,7 +50,10 @@ const maxSavedChains = 64;
 const maxPanelTitle = 120;
 interface ExecutionStatus {
   dispatched: boolean;
+  /** The catalog write was attempted: its outcome is unknown unless `saved`. */
   saving: boolean;
+  /** The store confirmed the write. */
+  saved: boolean;
 }
 
 function isRecord(value: unknown): value is RecordValue {
@@ -159,6 +162,23 @@ function saveFailed(): CodeModeError {
     "SAVE_FAILED",
     "Failed to confirm that the chain was saved",
     "Call listSaved before saving again",
+  );
+}
+
+const SAVED_RECOVERY = "The chain was saved. Call listSaved before saving it again";
+
+/**
+ * The cancellation exception: a DOMException named after the caller's reason, so
+ * a host can tell a cancelled task from a failed one. Its message carries the
+ * advice that structured fields cannot (a DOMException has no `effects`).
+ */
+function interrupted(reason: unknown, advice: readonly string[]): DOMException {
+  const name = reason instanceof DOMException && reason.name === "TimeoutError"
+    ? "TimeoutError"
+    : "AbortError";
+  return new DOMException(
+    `[execute] INTERRUPTED: The chain was interrupted. Recovery: ${advice.join(". ")}.`,
+    name,
   );
 }
 
@@ -528,7 +548,11 @@ export function createSnippetChain(
         status.saving = true;
         const ref = catalog.recordSuccess(scope, input.code, params);
         const saved = await catalog.save(scope, ref, name);
+        status.saved = true;
+        // The name stays counted: the chain exists even if the caller gave up meanwhile.
         reserved = false;
+        // A confirmed write after the caller aborted is not a success the caller waited for.
+        if (signal?.aborted) throw signal.reason;
         return output(result.value, result.panels, saved.name, result.sync);
       } finally {
         usage.saving.delete(name);
@@ -540,33 +564,34 @@ export function createSnippetChain(
   }
 
   return async (input, context = {}) => {
-    const status: ExecutionStatus = { dispatched: false, saving: false };
+    const status: ExecutionStatus = { dispatched: false, saving: false, saved: false };
     try {
       return await call(input, context, status);
     } catch (error) {
+      const signal = context.signal;
+      if (status.saving) {
+        // A catalog write was attempted: classify it before the exception type, since a
+        // store may fail with a DOMException (a lost acknowledgement). Say to look before
+        // retrying. Only a write the store confirmed is reported as saved.
+        if (status.saved && signal?.aborted) {
+          throw interrupted(signal.reason, [
+            SAVED_RECOVERY,
+            ...(status.dispatched ? [POSSIBLE_EFFECTS_RECOVERY] : []),
+          ]);
+        }
+        throw status.dispatched ? withPossibleEffects(saveFailed()) : saveFailed();
+      }
       if (!status.dispatched) {
         if (error instanceof CodeModeError || error instanceof DOMException) throw error;
-        // The write was attempted, so say to look before retrying (not "Retry once").
-        if (status.saving) throw saveFailed();
         // The caller's own reason, whatever its type.
-        if (context.signal?.aborted) throw context.signal.reason;
+        if (signal?.aborted) throw signal.reason;
         throw new CodeModeError(
           "EXECUTION_FAILED",
           "The chain failed before calling any provider",
           "Retry once, then report the failure",
         );
       }
-      if (context.signal?.aborted) {
-        const reason = context.signal.reason;
-        const name = reason instanceof DOMException && reason.name === "TimeoutError"
-          ? "TimeoutError"
-          : "AbortError";
-        throw new DOMException(
-          `[execute] INTERRUPTED: The chain was interrupted. Recovery: ${POSSIBLE_EFFECTS_RECOVERY}.`,
-          name,
-        );
-      }
-      if (status.saving) throw withPossibleEffects(saveFailed());
+      if (signal?.aborted) throw interrupted(signal.reason, [POSSIBLE_EFFECTS_RECOVERY]);
       if (error instanceof CodeModeError) {
         // After a dispatch, guest text might echo upstream values: keep only the kind.
         throw withPossibleEffects(

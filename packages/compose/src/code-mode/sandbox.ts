@@ -35,7 +35,7 @@ export type SandboxIsolation = "worker" | "inline";
 /** Options of {@link runProgram}. */
 export interface SandboxOptions {
   readonly isolation?: SandboxIsolation;
-  /** Override some of {@link CODE_MODE_LIMITS}. Each value must be a positive integer. */
+  /** Override some of {@link CODE_MODE_LIMITS}. Each value must be a positive integer; `memoryBytes` must be at least 64 KiB and `stackBytes` at least 16 KiB. */
   readonly limits?: Partial<SandboxLimits>;
 }
 
@@ -56,6 +56,12 @@ export function resolveSandboxLimits(overrides: Partial<SandboxLimits> = {}): Sa
       throw new RangeError(`Code Mode limit ${name} must be at most ${MAX_WASM_BYTES} bytes.`);
     }
   }
+  for (const name of ["memoryBytes", "stackBytes"] as const) {
+    // Below this the VM cannot even finish its own setup, and the failure carries no diagnosis.
+    if (limits[name] < MIN_VM_BYTES[name]) {
+      throw new RangeError(`Code Mode limit ${name} must be at least ${MIN_VM_BYTES[name]} bytes.`);
+    }
+  }
   for (const name of ["cpuMs", "wallMs"] as const) {
     // Timers clamp longer delays to about 1 ms.
     if (limits[name] > MAX_TIMER_DELAY_MS) {
@@ -67,6 +73,8 @@ export function resolveSandboxLimits(overrides: Partial<SandboxLimits> = {}): Sa
 
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
 const MAX_WASM_BYTES = 2_147_483_647;
+/** About ten times what the VM needs to start, so a small limit fails at configuration. */
+const MIN_VM_BYTES = { memoryBytes: 64 * 1024, stackBytes: 16 * 1024 } as const;
 
 /**
  * Throw `SANDBOX_UNAVAILABLE` when the isolation cannot run in this runtime.
@@ -92,7 +100,9 @@ export function assertSandboxIsolation(isolation: SandboxIsolation): void {
     throw new CodeModeError(
       "SANDBOX_UNAVAILABLE",
       `Worker isolation is unavailable: ${reason}`,
-      'Configure isolation: "inline" explicitly for this runtime',
+      reason.includes("--allow-worker")
+        ? 'Start Node with --allow-worker, or configure isolation: "inline"'
+        : 'Configure isolation: "inline" explicitly for this runtime',
       { context: { isolation } },
     );
   }

@@ -52,7 +52,23 @@ documented in this file.
   even when the program called no provider. A caller's own abort reason is preserved before any
   provider call.
 - `memoryBytes` and `stackBytes` above 2 GiB - 1 are rejected instead of wrapping at the WASM
-  boundary.
+  boundary. Values too small for the VM to start (under 64 KiB of memory or 16 KiB of stack) are
+  rejected at configuration instead of failing every run with `SANDBOX_FAILED`.
+- A stack or memory overflow while serializing a program's result or an api argument (a recursive
+  `toJSON`) reports `RESOURCE_LIMIT` instead of `RESULT_INVALID` or `ARGUMENT_INVALID`.
+- A call started by a result's `toJSON` runs before the program completes, and a call it declared
+  without starting reports `UNAWAITED_OPERATION`, like any other call.
+- A browser-targeted bundle that selects `isolation: "inline"` no longer fails to resolve
+  `node:worker_threads`: the Node worker adapter loads it at run time.
+- Under Node's permission model without `--allow-worker`, worker isolation fails with
+  `SANDBOX_UNAVAILABLE` (at configuration, or when the worker constructor is refused) instead of
+  `SANDBOX_FAILED`. Audit mode is not treated as a denial.
+- A catalog write that the store confirmed after the caller aborted is reported as interrupted (the
+  message says the chain was saved and to call `listSaved`); the name stays counted. A store that
+  fails with a `DOMException` while writing reports `SAVE_FAILED`, not the raw exception.
+- Documented: a caller abort rejects with a `DOMException` (`AbortError` or `TimeoutError`), not a
+  `CodeModeError`, so it carries no `effects` field. The 128 KiB value limit counts UTF-16 code
+  units of the JSON text, not UTF-8 bytes.
 
 ## [0.13.1] - 2026-11-27
 

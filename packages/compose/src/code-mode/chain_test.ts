@@ -3,6 +3,7 @@ import {
   createFileSnippetStore,
   createSnippetCatalog,
   type SnippetStore,
+  type StoredSnippet,
 } from "@mcpview/server/snippets";
 import { createSnippetChain } from "./chain.ts";
 import { CodeModeError } from "./errors.ts";
@@ -516,4 +517,41 @@ Deno.test("a caller's own abort reason is preserved before any provider call", a
   );
   assertEquals(error, reason);
   assertEquals(calls, []);
+});
+
+Deno.test("a save confirmed after the caller aborted is reported as interrupted but stays saved", async () => {
+  const controller = new AbortController();
+  const stored = new Map<string, StoredSnippet>();
+  const store: SnippetStore = {
+    list: () => Promise.resolve([...stored.values()] as never),
+    get: (_scope, name) => Promise.resolve(stored.get(name)),
+    putIfAbsent: (_scope, snippet) => {
+      controller.abort();
+      stored.set(snippet.name, snippet);
+      return Promise.resolve(snippet);
+    },
+  };
+  const run = forTestAccount(new Map(), store);
+  const error = await assertRejects(
+    () => run({ code: "return 1;", saveAs: "late" }, controller.signal),
+    DOMException,
+  );
+  assertEquals(error.name, "AbortError");
+  assertEquals(error.message.includes("listSaved"), true);
+  assertEquals(stored.size, 1);
+});
+
+Deno.test("a store failure with a DOMException is still SAVE_FAILED when the caller did not abort", async () => {
+  const run = forTestAccount(new Map(), {
+    list: () => Promise.resolve([]),
+    get: () => Promise.resolve(undefined),
+    putIfAbsent: () => Promise.reject(new DOMException("ack lost", "NetworkError")),
+  });
+  const error = await assertRejects(
+    () => run({ code: "return 1;", saveAs: "plain" }),
+    CodeModeError,
+  );
+  assertEquals(error.code, "SAVE_FAILED");
+  assertEquals(error.recovery.includes("listSaved"), true);
+  assertEquals(error.message.includes("ack lost"), false);
 });
