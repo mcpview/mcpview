@@ -1,6 +1,6 @@
 {
   "name": "@mcpview/view",
-  "version": "0.11.3",
+  "version": "0.11.4",
   "license": "MIT",
   "exports": {
     ".": "./mod.ts",

@@ -49,7 +49,10 @@ export function bindRefreshTriggers(
       },
     );
   }
-  const win = options.window ?? globalThis;
+  // Read `window` off the global object: the npm build wraps a bare `globalThis` in a proxy, and a
+  // browser refuses `addEventListener` called through it ("Illegal invocation").
+  const win = options.window ??
+    (globalThis as { window?: RefreshTriggerOptions["window"] }).window ?? globalThis;
   const doc = options.document ??
     (globalThis as { document?: RefreshTriggerOptions["document"] }).document;
   const clock = options.clock ?? {
