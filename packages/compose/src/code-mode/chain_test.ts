@@ -3,8 +3,10 @@ import {
   createFileSnippetStore,
   createSnippetCatalog,
   type SnippetStore,
+  type StoredSnippet,
 } from "@mcpview/server/snippets";
 import { createSnippetChain } from "./chain.ts";
+import { CodeModeError } from "./errors.ts";
 import {
   readSnippetPanels,
   readSnippetSyncRules,
@@ -126,11 +128,11 @@ Deno.test("rejects unapproved calls, forged panel receipts, and queued work with
     "approved",
   );
   await assertRejects(() => execute({ code: "await api.panel('forged-id');" }), Error, "receipt");
-  await assertRejects(
+  const unawaited = await assertRejects(
     () => execute({ code: "api.runSnippet('cad','plate-stl',{});" }),
-    Error,
-    "Await every",
+    CodeModeError,
   );
+  assertEquals([unawaited.code, unawaited.effects], ["UNAWAITED_OPERATION", "none"]);
   assertEquals(calls, []);
   const check = await execute({ code: "return [typeof fetch, typeof Deno, typeof process];" });
   assertEquals(check.structuredContent, {
@@ -191,18 +193,45 @@ Deno.test("distinguishes typed provider failures from malformed results without 
   );
   const run = () => execute({ code: 'return await api.runSnippet("slicer", "estimate", {});' });
   for (
-    const message of [
-      "Snippet estimate: The configured provider profile is invalid or unavailable.",
-      "Snippet estimate: The provider reported an execution error.",
-      "Snippet estimate returned an invalid result.",
+    const [code, providerCode] of [
+      ["PROVIDER_ERROR", "PROFILE_INVALID"],
+      ["PROVIDER_ERROR", "UNKNOWN"],
+      ["PROVIDER_RESULT_INVALID", undefined],
     ]
   ) {
-    const error = await assertRejects(run, Error);
+    const error = await assertRejects(run, CodeModeError);
+    assertEquals([error.code, error.context.providerCode, error.effects], [
+      code,
+      providerCode,
+      "possible",
+    ]);
+    assertEquals(error.message.startsWith(`[execute] ${code}: Snippet estimate`), true);
+    assertEquals(/private|Internal/.test(error.message), false);
     assertEquals(
-      error.message,
-      `${message} One or more upstream operations may have completed. Check their effects before replaying the chain.`,
+      error.message.endsWith(
+        "One or more upstream operations may have completed. Check their effects before replaying the chain.",
+      ),
+      true,
     );
   }
+});
+
+Deno.test("a provider's own error text never reaches the program or the model", async () => {
+  const execute = forTestAccount(
+    new Map([["slicer", {
+      names: ["estimate"],
+      call: () =>
+        Promise.reject(
+          new CodeModeError("PROVIDER_ERROR", "private-upstream-diagnostic", "private-recovery"),
+        ),
+    }]]),
+  );
+  const error = await assertRejects(
+    () => execute({ code: 'return await api.runSnippet("slicer", "estimate", {});' }),
+    CodeModeError,
+  );
+  assertEquals([error.code, error.context.provider], ["PROVIDER_UNAVAILABLE", "slicer"]);
+  assertEquals(error.message.includes("private"), false);
 });
 
 Deno.test("rejects a pre-aborted request before a provider call or catalog write", async () => {
@@ -437,4 +466,208 @@ const rule = {from: a.id, event: "invoice.selected", to: b.id, action: "invoice.
   ) {
     await assertRejects(() => execute({ code: setup + invalid }), Error, "selected panel receipts");
   }
+});
+
+Deno.test("a catalogue read counts as a dispatch: guest text is redacted and effects are possible", async () => {
+  const execute = forTestAccount(
+    new Map([["cad", {
+      names: ["plate-stl"],
+      call: () =>
+        Promise.resolve({
+          content: [],
+          structuredContent: {
+            snippets: [{ name: "plate-stl", description: "PRIVATE-DESCRIPTION" }],
+          },
+        }),
+    }]]),
+  );
+  const error = await assertRejects(
+    () =>
+      execute({
+        code: 'const l = await api.listSnippets("cad"); throw new Error(l[0].description);',
+      }),
+    CodeModeError,
+  );
+  assertEquals(error.message.includes("PRIVATE-DESCRIPTION"), false);
+  assertEquals([error.code, error.effects], ["GUEST_ERROR", "possible"]);
+});
+
+Deno.test("a save whose acknowledgement is lost reports SAVE_FAILED even without a provider call", async () => {
+  const run = forTestAccount(new Map(), {
+    list: () => Promise.resolve([]),
+    get: () => Promise.resolve(undefined),
+    putIfAbsent: () => Promise.reject(new Error("private-store-diagnostic")),
+  });
+  const error = await assertRejects(
+    () => run({ code: "return 1;", saveAs: "plain" }),
+    CodeModeError,
+  );
+  assertEquals(error.code, "SAVE_FAILED");
+  assertEquals(error.recovery.includes("listSaved"), true);
+  assertEquals(error.message.includes("private-"), false);
+});
+
+Deno.test("a caller's own abort reason is preserved before any provider call", async () => {
+  const { execute, calls } = setup();
+  const reason = new Error("stop");
+  const error = await assertRejects(
+    () => execute({ code: "return 1;" }, AbortSignal.abort(reason)),
+    Error,
+    "stop",
+  );
+  assertEquals(error, reason);
+  assertEquals(calls, []);
+});
+
+Deno.test("a save confirmed after the caller aborted is reported as interrupted but stays saved", async () => {
+  const controller = new AbortController();
+  const stored = new Map<string, StoredSnippet>();
+  const store: SnippetStore = {
+    list: () => Promise.resolve([...stored.values()] as never),
+    get: (_scope, name) => Promise.resolve(stored.get(name)),
+    putIfAbsent: (_scope, snippet) => {
+      controller.abort();
+      stored.set(snippet.name, snippet);
+      return Promise.resolve(snippet);
+    },
+  };
+  const run = forTestAccount(new Map(), store);
+  const error = await assertRejects(
+    () => run({ code: "return 1;", saveAs: "late" }, controller.signal),
+    DOMException,
+  );
+  assertEquals(error.name, "AbortError");
+  assertEquals(error.message.includes("listSaved"), true);
+  assertEquals(stored.size, 1);
+});
+
+Deno.test("a store failure with a DOMException is still SAVE_FAILED when the caller did not abort", async () => {
+  const run = forTestAccount(new Map(), {
+    list: () => Promise.resolve([]),
+    get: () => Promise.resolve(undefined),
+    putIfAbsent: () => Promise.reject(new DOMException("ack lost", "NetworkError")),
+  });
+  const error = await assertRejects(
+    () => run({ code: "return 1;", saveAs: "plain" }),
+    CodeModeError,
+  );
+  assertEquals(error.code, "SAVE_FAILED");
+  assertEquals(error.recovery.includes("listSaved"), true);
+  assertEquals(error.message.includes("ack lost"), false);
+});
+
+for (const isolation of ["worker", "inline"] as const) {
+  Deno.test(`${isolation}: a provider is not called once a slow lookup carried the program past its wall deadline`, async () => {
+    let called = false;
+    const provider: SnippetProvider = {
+      get names() {
+        const end = performance.now() + 200;
+        while (performance.now() < end);
+        return ["plate-stl"];
+      },
+      call: () => {
+        called = true;
+        return Promise.resolve({ content: [], structuredContent: { value: 1 } });
+      },
+    };
+    const run = createSnippetChain(new Map([["cad", provider]]), undefined, {
+      isolation,
+      limits: { wallMs: 100 },
+    });
+    const error = await assertRejects(
+      () => run({ code: "return await api.runSnippet('cad', 'plate-stl', {});" }),
+      CodeModeError,
+    );
+    assertEquals(error.code, "TIME_LIMIT");
+    assertEquals(called, false);
+  });
+
+  Deno.test(`${isolation}: calls started by a failing toJSON still run before RESULT_INVALID`, async () => {
+    let listed = 0;
+    const run = createSnippetChain(
+      new Map([["cad", {
+        names: ["plate-stl"],
+        call: () => {
+          listed++;
+          return Promise.resolve({ content: [], structuredContent: { snippets: [] } });
+        },
+      }]]),
+      undefined,
+      { isolation },
+    );
+    const error = await assertRejects(
+      () =>
+        run({
+          code:
+            "return { toJSON() { api.listSnippets('cad').then(() => {}); return undefined; } };",
+        }),
+      CodeModeError,
+    );
+    assertEquals(error.code, "RESULT_INVALID");
+    assertEquals(listed, 1);
+  });
+}
+
+Deno.test("a store's own AbortError is a catalog failure while the caller is still active", async () => {
+  const run = forTestAccount(new Map(), {
+    list: () => Promise.reject(new DOMException("store gave up", "AbortError")),
+    get: () => Promise.reject(new DOMException("store gave up", "AbortError")),
+    putIfAbsent: () => Promise.reject(new Error("unused")),
+  });
+  const error = await assertRejects(() => run({ listSaved: true }), CodeModeError);
+  assertEquals(error.code, "CATALOG_ERROR");
+  assertEquals(error.message.includes("store gave up"), false);
+});
+
+Deno.test("a caller's abort reason survives a catalog lookup that fails meanwhile", async () => {
+  const controller = new AbortController();
+  const reason = new Error("stop");
+  const run = forTestAccount(new Map(), {
+    list: () => Promise.resolve([]),
+    get: () => {
+      controller.abort(reason);
+      return Promise.reject(new Error("boom"));
+    },
+    putIfAbsent: () => Promise.reject(new Error("unused")),
+  });
+  const error = await assertRejects(
+    () => run({ replay: "saved" }, controller.signal),
+    Error,
+    "stop",
+  );
+  assertEquals(error, reason);
+});
+
+Deno.test("a provider failure after dispatch tells the guest to check effects before retrying", async () => {
+  const run = forTestAccount(
+    new Map([["p", {
+      names: ["mutate"],
+      call: () => Promise.reject(new Error("ack lost")),
+    }]]),
+  );
+  const result = await run({
+    code:
+      "try { await api.runSnippet('p', 'mutate', {}); } catch (e) { return { message: String(e.message), recovery: String(e.recovery) }; }",
+  });
+  const text = JSON.stringify(result.structuredContent);
+  assertEquals(/Retry once/.test(text), false, text);
+  assertEquals(/Check/i.test(text), true, text);
+});
+
+Deno.test("a parameter rejected before the write is not reported as an uncertain save", async () => {
+  let writes = 0;
+  const run = forTestAccount(new Map(), {
+    list: () => Promise.resolve([]),
+    get: () => Promise.resolve(undefined),
+    putIfAbsent: (_scope, snippet) => {
+      writes++;
+      return Promise.resolve(snippet);
+    },
+  });
+  const error = await assertRejects(
+    () => run({ code: "return 1;", saveAs: "bad", params: JSON.parse('{"x":1e999}') }),
+    CodeModeError,
+  );
+  assertEquals(writes, 0);
+  assertEquals(error.code === "SAVE_FAILED", false, error.message);
 });

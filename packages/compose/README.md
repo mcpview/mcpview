@@ -119,6 +119,55 @@ per call. The host derives this scope from the authenticated user and integratio
 the program and its parameter types. `replay` runs it with fresh inputs and the caller's current
 provider permissions.
 
+Each program runs in QuickJS with no host bindings. By default it runs in a short-lived worker, so a
+CPU-bound program cannot block the server: `createSnippetChain(providers, catalog, { isolation })`
+accepts `"worker"` (default) or `"inline"`. Use `"inline"` explicitly in runtimes or bundles that
+cannot start the worker module. An unavailable isolation fails at configuration with
+`SANDBOX_UNAVAILABLE`, never by falling back silently. Under Deno the worker inherits the host's
+permissions: grant read access to the `code-mode` directory of the package (import access when
+loaded from JSR) and to the QuickJS WASM file shipped with `quickjs-emscripten`. Configuration only
+checks the worker module itself; a missing grant for the other files fails the first run with
+`SANDBOX_FAILED`, so run one program at startup to verify the setup. `CODE_MODE_LIMITS` gives the
+defaults: 2 s of guest CPU (host calls excluded), 30 s of wall time, 12 MiB of memory, 16 provider
+calls (`listSnippets`, `runSnippet`) and 48 board operations (`panel`, `sync`) per program. Pass
+`limits` to override some of them (`memoryBytes` must be at least 64 KiB and `stackBytes` at least
+16 KiB, or configuration throws a `RangeError`). `valueLength` counts UTF-16 code units of the JSON
+text, not UTF-8 bytes. Under Node's permission model, workers need `--allow-worker`; without it
+configuration fails with `SANDBOX_UNAVAILABLE` (audit mode does not count). Browsers have no worker
+guest: a browser-targeted bundle must use `isolation: "inline"` (the default `"worker"` fails at
+configuration with `SANDBOX_UNAVAILABLE`); the Node worker adapter is loaded at run time, so
+bundlers do not resolve `node:worker_threads`. `NODE_OPTIONS` that a worker cannot start with (such
+as `--input-type`) are not passed to it either.
+
+**Breaking change: calls dispatch in the order they are awaited.** A call reaches the provider when
+the program starts it, not where it is written. A program that stores
+`const write =
+api.runSnippet(...)`, awaits a read and only then awaits `write` now sends the read
+first; before, the provider received the write first. Await calls in the order they must run,
+including in saved chains: edit any saved chain that relied on declaration order and save it again.
+
+Every api call is lazy: it reaches the host once the program starts it (awaits it or attaches a
+handler). A started call is committed like an in-flight promise and runs before the program
+completes, even if `Promise.race` moved on. A call the program never started never runs and the
+program fails with `UNAWAITED_OPERATION`; that check applies when the program returns, so a program
+that throws or stalls reports `GUEST_ERROR` or `GUEST_STALLED` instead. A provider call never starts
+after the wall limit has passed, and an exhausted CPU or wall limit wins over a guest error.
+Failures are `CodeModeError`s whose message reads `[execute] CODE: detail. Recovery: hint.`, so a
+host that forwards `error.message` keeps the code. Inside the program, a failed api call throws an
+`Error` with `code`, `recovery` and `context`. Once a provider call was dispatched, errors carry
+`effects: "possible"` and never repeat guest, provider or transport text. A program's result is
+serialized once at the end, and calls its `toJSON` starts are run before the program completes.
+
+A caller abort is not a `CodeModeError`: once a provider was dispatched or a save confirmed,
+`execute` rejects with a `DOMException` (`AbortError`, or `TimeoutError` for a timeout) so a host
+can tell a cancelled task from a failed one. Before any provider dispatch, `execute` preserves the
+caller's original abort reason, whatever its type (for example `new Error("stop")`), so detect a
+cancellation through your own `AbortSignal`, not through `DOMException` alone. A `DOMException` has
+no `effects` field: after a provider call was dispatched, or after a chain was saved, its message
+reads `[execute] INTERRUPTED: ... Recovery: ...` and says to check the effects or call `listSaved`.
+A save the store confirmed after the caller aborted is still saved. A failure of the catalog write
+itself is `SAVE_FAILED`, whatever exception the store threw.
+
 In the board's MCP Apps tool-result handler, call `composeSnippetBoard(result, { layout: "split" })`
 from `@mcpview/compose/code-mode/board`. Each selected receipt has its own component ID, including
 two instances of the same viewer. The board renders each child from `child.context.panel.result`.
@@ -637,6 +686,9 @@ acknowledgement; notifications without an `id` receive no response. This follows
 | `MISSING_RESOURCE_URI`  | Missing resourceUri in UI metadata     |
 | `NO_UI_METADATA`        | Tool result has no UI metadata         |
 | `EMPTY_RESOURCES`       | No resources provided to composer      |
+
+**Code Mode errors (`CodeModeErrorCode`):** see `CODE_MODE_ERROR_CODES` in
+`@mcpview/compose/code-mode`. Messages read `[execute] CODE: detail. Recovery: hint.`
 
 **Runtime errors (`RuntimeErrorCode`):**
 
