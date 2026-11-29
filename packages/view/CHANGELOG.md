@@ -8,6 +8,8 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.11.2] - 2026-11-29
+
 ### Fixed
 
 - Scope cleanup and disposal clear the host only if the departing controller may still own the host

@@ -8,6 +8,8 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-11-29
+
 ### Fixed
 
 - Visual item gestures: a pending click no longer opens a row that became disabled or was detached

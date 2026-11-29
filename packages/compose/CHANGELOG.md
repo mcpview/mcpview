@@ -5,6 +5,14 @@ documented in this file.
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-11-29
+
+**Breaking** (0.x minor): Code Mode now runs programs in a worker by default (runtimes without
+workers must pass `isolation: "inline"` or fail with `SANDBOX_UNAVAILABLE`); failures are coded
+`CodeModeError`s instead of prose messages; and api calls are lazy, dispatched in the order the
+program awaits them, with never-started calls failing as `UNAWAITED_OPERATION`. See the **Changed**
+section below for the migration notes.
+
 ### Changed
 
 - Code Mode programs run in a short-lived worker by default, so a CPU-bound program no longer blocks
@@ -105,7 +113,6 @@ documented in this file.
 - Documented: a caller abort rejects with a `DOMException` (`AbortError` or `TimeoutError`), not a
   `CodeModeError`, so it carries no `effects` field. The 128 KiB value limit counts UTF-16 code
   units of the JSON text, not UTF-8 bytes.
-
 
 ## [0.13.1] - 2026-11-27
 

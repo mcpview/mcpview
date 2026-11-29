@@ -674,7 +674,7 @@
       },
       "packages/legacy/mcp-compose": {
         "dependencies": [
-          "jsr:@mcpview/compose@~0.13.1",
+          "jsr:@mcpview/compose@0.14",
           "jsr:@std/assert@1"
         ]
       },
@@ -698,7 +698,7 @@
       },
       "packages/legacy/mcp-view-components": {
         "dependencies": [
-          "jsr:@mcpview/components@0.14",
+          "jsr:@mcpview/components@0.15",
           "jsr:@std/assert@1"
         ]
       },
