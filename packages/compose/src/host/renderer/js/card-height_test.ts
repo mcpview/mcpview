@@ -21,11 +21,14 @@ function fixture(options: { chatgpt?: boolean; standalone?: boolean } = {}) {
       : undefined,
   });
   const attributes = new Set<string>();
+  const dispatched: string[] = [];
   const warnings: unknown[][] = [];
   const board = {
     children: [],
     hasAttribute: (name: string) => attributes.has(name),
     setAttribute: (name: string) => void attributes.add(name),
+    removeAttribute: (name: string) => void attributes.delete(name),
+    dispatchEvent: (event: Event) => void dispatched.push(event.type),
     getBoundingClientRect: () => ({ height: boardHeight }),
   };
   class TestObserver {
@@ -57,6 +60,8 @@ function fixture(options: { chatgpt?: boolean; standalone?: boolean } = {}) {
   return {
     host,
     intrinsic: () => attributes.has("data-compose-intrinsic"),
+    pending: () => attributes.has("data-compose-card-pending"),
+    dispatched,
     warnings,
     nativeHeights,
     sent,
@@ -138,4 +143,17 @@ Deno.test("a host that rejects the handshake leaves the board filling its frame"
     "[mcp-compose] Card height handshake failed",
     { code: "CARD_HANDSHAKE_FAILED", expected: MCP_APPS_PROTOCOL_VERSION, received: null, error },
   ]]);
+});
+
+Deno.test("the board is marked pending until an outer height channel exists, then signals the event bus", () => {
+  const f = fixture();
+  assertEquals(f.pending(), true);
+  const init = f.sent[0].message;
+  f.receive({ id: init.id, result: { protocolVersion: "unknown" } });
+  assertEquals(f.pending(), true);
+  assertEquals(f.dispatched, []);
+  f.receive({ id: init.id, result: { protocolVersion: MCP_APPS_PROTOCOL_VERSION } });
+  assertEquals(f.pending(), false);
+  assertEquals(f.dispatched.includes("compose-card-ready"), true);
+  assertEquals(fixture({ chatgpt: true }).pending(), false);
 });

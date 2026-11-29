@@ -36,9 +36,15 @@ export function generateCardHeightScript(): string {
         }
         return undefined;
       }
+      // The event bus buffers viewer heights while this is set.
+      if (!heightChannel()) board.setAttribute('data-compose-card-pending', '');
       function reportHeight() {
         const notify = heightChannel();
         if (!notify) return;
+        if (board.hasAttribute('data-compose-card-pending')) {
+          board.removeAttribute('data-compose-card-pending');
+          board.dispatchEvent(new Event('compose-card-ready'));
+        }
         enterIntrinsicLayout(board);
         // The viewport still has the previous height while a row disappears.
         // The grid's border box includes the skeleton, row gaps and padding.

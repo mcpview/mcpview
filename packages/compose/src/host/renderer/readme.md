@@ -44,14 +44,17 @@ The generated browser code implements JSON-RPC 2.0 over `postMessage` and:
 - sizes a viewer from its `ui/notifications/size-changed` reports, capped at `MAX_VIEWER_HEIGHT`
   (2400 px, advertised as `containerDimensions.maxHeight`). Taller content scrolls inside the
   iframe. After `VIEWER_HEIGHT_LOOP_STEPS` (3) consecutive growths of the same size, the viewer is
-  taken to measure its own frame and returns to its height before the loop; it logs
-  `VIEWER_HEIGHT_CAPPED` or `VIEWER_HEIGHT_LOOP`;
+  suspected of measuring its own frame: it returns to its height before the growth and, if it
+  reports that height plus the growth step within `VIEWER_HEIGHT_PROBE_MS` (400 ms), stays there;
+  silence means real content and the last height is applied. It logs `VIEWER_HEIGHT_CAPPED` or
+  `VIEWER_HEIGHT_LOOP`;
 - switches the board to intrinsic rows on the first report. A viewer that never reports keeps the
   height of its template track at that moment, and never less than 200 px.
 
 Embedded as an App, the board fills its frame until the enclosing host accepts `ui/initialize` with
 the same protocol version (or offers ChatGPT's `notifyIntrinsicHeight`). A refused reply is logged
-as `CARD_HANDSHAKE_FAILED` with the expected and received versions.
+as `CARD_HANDSHAKE_FAILED` with the expected and received versions. Viewer heights are buffered
+until then (`data-compose-card-pending` on the board, released by `compose-card-ready`).
 
 It never itself chooses an MCP server, tool, or resource. User-controlled content is HTML-escaped
 and inline configuration is safely serialized.

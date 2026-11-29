@@ -348,3 +348,10 @@ Deno.test("a fresh board restores requested widths, manual anchors and slot orde
   previous.ctrl.abort();
   fresh.ctrl.abort();
 });
+
+Deno.test("entering intrinsic layout recomputes committed placements", () => {
+  const b = board();
+  const before = b.calls.length;
+  b.fire(b.root, "compose-layout-intrinsic");
+  assertEquals(b.calls.length, before + 1);
+});

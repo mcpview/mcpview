@@ -10,13 +10,16 @@ documented in this file.
 - Cap the height a viewer can claim with `ui/notifications/size-changed` at 2400 px, advertised as
   `containerDimensions.maxHeight`. A report such as `1e12` no longer stretches the board.
 - Stop a viewer whose content follows its own frame (`min-height: 100vh` plus padding) from growing
-  without end. After three equal growth steps it returns to its height before the loop and logs
-  `VIEWER_HEIGHT_LOOP`.
+  without end. After three equal growth steps it returns to its height before the growth and waits
+  for the viewer to echo that rollback; only an echo proves a loop (logged as `VIEWER_HEIGHT_LOOP`).
+  A list that merely gains equal rows keeps its content height, and repeated identical reports no
+  longer hide a loop.
 - Keep the template height of a viewer that never reports its height once the board sizes its rows
   from content, instead of dropping it to 200 px.
 - Size an embedded board from its content only after the enclosing host accepts the MCP Apps
   handshake. A refused reply is logged as `CARD_HANDSHAKE_FAILED` with the expected and received
-  protocol versions.
+  protocol versions. Viewer heights reported before that point are buffered and applied once the
+  host accepts, and committed panel placements are recomputed when the board becomes intrinsic.
 
 ## [0.13.1] - 2026-11-27
 

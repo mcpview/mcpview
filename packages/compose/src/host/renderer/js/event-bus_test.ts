@@ -40,11 +40,14 @@ function createHarness(
 ): {
   emit(source: FakeChildWindow, data: unknown, origin?: string): void;
   resizePanel(child: FakeChildWindow): void;
+  runTimers(): void;
   readonly warnings: unknown[][];
 } {
   const listeners: MessageListener[] = [];
   const observed = new Map<FakeIframe, () => void>();
+  const timers: (() => void)[] = [];
   const fakeWindow = {
+    setTimeout: (callback: () => void) => timers.push(callback),
     matchMedia: () => ({ matches: prefersDark }),
     ResizeObserver: class {
       constructor(private callback: (entries: { target: FakeIframe }[]) => void) {}
@@ -80,6 +83,9 @@ function createHarness(
 
   return {
     warnings,
+    runTimers() {
+      for (const timer of timers.splice(0)) timer();
+    },
     emit(source, data, origin = "http://legacy-slot.test") {
       for (const listener of listeners) listener({ source, data, origin });
     },
@@ -163,16 +169,22 @@ interface FakeBoard {
   readonly attributes: Set<string>;
   hasAttribute(name: string): boolean;
   setAttribute(name: string, value: string): void;
+  addEventListener(type: string, listener: () => void, options?: unknown): void;
+  fire(type: string): void;
 }
 
 /** A board whose viewers fill template tracks of the given heights. */
-function mountBoard(trackHeights: readonly number[]) {
+function mountBoard(trackHeights: readonly number[], options: { embedded?: boolean } = {}) {
   const attributes = new Set<string>();
+  if (options.embedded) attributes.add("data-compose-card-pending");
+  const listeners = new Map<string, () => void>();
   const board: FakeBoard = {
     children: [],
     attributes,
     hasAttribute: (name) => attributes.has(name),
     setAttribute: (name) => void attributes.add(name),
+    addEventListener: (type, listener) => void listeners.set(type, listener),
+    fire: (type) => listeners.get(type)?.(),
   };
   board.children = trackHeights.map((trackHeight) => {
     const properties = new Map<string, string>();
@@ -249,11 +261,15 @@ Deno.test("a viewer that grows with its own frame returns to its height before t
     "888px",
     "824px",
   ]);
+  // The rollback is a probe: only the viewer's echo of it proves the loop.
+  assertEquals(codes(), []);
+  assertEquals(report(0, 856), "824px");
   assertEquals(harness.warnings.at(-1), [
     "[mcp-compose] Viewer height feedback loop stopped",
     { code: "VIEWER_HEIGHT_LOOP", slot: 0, height: 824, growth: 32 },
   ]);
-  // The loop's echo is ignored; growth of another size is content again.
+  // Later echoes are ignored; growth of another size is content again.
+  harness.runTimers();
   assertEquals(report(0, 856), "824px");
   assertEquals(report(0, 857), "824px");
   assertEquals(report(0, 1100), "1100px");
@@ -267,6 +283,58 @@ Deno.test("a viewer that grows with its own frame returns to its height before t
   assertEquals(report(0, 696), "696px");
   assertEquals(report(0, 728), "728px");
   assertEquals(codes(), ["VIEWER_HEIGHT_LOOP"]);
+});
+
+Deno.test("a list gaining equal rows is content: silence after the rollback applies its height", () => {
+  const { report, harness, codes } = mountBoard([450]);
+  assertEquals([300, 340, 380, 420].map((height) => report(0, height)), [
+    "300px",
+    "340px",
+    "380px",
+    "300px",
+  ]);
+  // The SDK reports only when the measured content changes: nothing follows.
+  harness.runTimers();
+  assertEquals(report(0, 420), "420px");
+  assertEquals(report(0, 460), "460px");
+  assertEquals(codes(), []);
+});
+
+Deno.test("duplicate reports neither reset the growth streak nor defeat the loop", () => {
+  const { report, harness, codes } = mountBoard([450]);
+  const sent = [482, 482, 514, 514, 546, 546, 578, 578].map((height) => report(0, height));
+  assertEquals(sent.at(-1), "482px");
+  assertEquals(codes(), []);
+  // The rolled-back viewer reports its new frame plus 32 px, twice.
+  assertEquals([514, 514, 515].map((height) => report(0, height)), ["482px", "482px", "482px"]);
+  assertEquals(codes(), ["VIEWER_HEIGHT_LOOP"]);
+  harness.runTimers();
+  assertEquals(report(0, 514), "482px");
+});
+
+Deno.test("a report during the probe that is not the echo is content", () => {
+  const { report, harness } = mountBoard([450]);
+  [824, 856, 888, 920].forEach((height) => report(0, height));
+  assertEquals(report(0, 1000), "1000px");
+  harness.runTimers();
+  assertEquals(report(0, 1000), "1000px");
+});
+
+Deno.test("an embedded board keeps its frame until the outer host accepts, then applies buffered heights", () => {
+  const { board, report, harness } = mountBoard([450, 520], { embedded: true });
+  assertEquals(report(0, 280), undefined);
+  assertEquals(report(0, 240), undefined);
+  assertEquals(report(1, 260), undefined);
+  assertEquals(board.attributes.has("data-compose-intrinsic"), false);
+  board.attributes.delete("data-compose-card-pending");
+  board.fire("compose-card-ready");
+  assertEquals(board.attributes.has("data-compose-intrinsic"), true);
+  assertEquals(
+    board.children.map((viewer) => viewer.properties.get("--compose-native-height")),
+    ["240px", "260px"],
+  );
+  assertEquals(report(0, 300), "300px");
+  assertEquals(harness.warnings, []);
 });
 
 Deno.test("content that grows by different amounts is never treated as a loop", () => {

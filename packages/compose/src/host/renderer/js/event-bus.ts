@@ -30,12 +30,22 @@ export const MAX_VIEWER_HEIGHT = 2_400;
 
 /**
  * Number of consecutive growth steps of the same size (±1 px) after which a
- * viewer's height is treated as a feedback loop. A viewer whose content
- * follows its own iframe (`min-height: 100vh` plus padding) reports the
- * height it was just given plus a constant: the bus then returns it to the
- * height it had before the loop began.
+ * viewer's height is suspected to be a feedback loop. A viewer whose content
+ * follows its own iframe (`min-height: 100vh` plus padding) reports the height
+ * it was just given plus a constant. Equal increments alone are not proof:
+ * a list gaining one row per update looks the same. The bus therefore returns
+ * the iframe to the height it had before the growth and waits for the echo
+ * only a self-measuring viewer produces (see {@link VIEWER_HEIGHT_PROBE_MS}).
  */
 export const VIEWER_HEIGHT_LOOP_STEPS = 3;
+
+/**
+ * Time, in milliseconds, a suspected loop is given to echo the rolled-back
+ * height. A report equal to the rolled-back height plus the growth step proves
+ * the viewer follows its iframe: the height stays locked. Silence proves the
+ * content is real and the last reported height is applied.
+ */
+export const VIEWER_HEIGHT_PROBE_MS = 400;
 
 /**
  * Generate the event bus JavaScript for a composite UI.
@@ -99,29 +109,61 @@ export function generateEventBusScript(
     const SURFACE_CONTEXT = '${CASYS_SURFACE_CONTEXT_KEY}';
     const MAX_VIEWER_HEIGHT = ${MAX_VIEWER_HEIGHT};
     const VIEWER_HEIGHT_LOOP_STEPS = ${VIEWER_HEIGHT_LOOP_STEPS};
-    // slot -> { height, growth, steps, base, locked, capped }
+    const VIEWER_HEIGHT_PROBE_MS = ${VIEWER_HEIGHT_PROBE_MS};
+    // slot -> { height, growth, steps, base, locked, capped, probe? }
     const viewerHeights = new Map();
+    // Heights reported while an enclosing host has not yet accepted the card.
+    const bufferedHeights = new Map();
+    let bufferedFlushArmed = false;
     ${generateIntrinsicLayoutFunction()}
+
+    function warnHeightLoop(slot, height, growth) {
+      console.warn('[mcp-compose] Viewer height feedback loop stopped', {
+        code: 'VIEWER_HEIGHT_LOOP', slot, height, growth
+      });
+    }
 
     /**
      * Height to apply for a viewer's report, or undefined to keep the current
-     * one. Growth by the same amount on consecutive reports is a viewer
-     * measuring its own iframe: return it to the height it had before.
+     * one. Equal growth on consecutive reports is only a suspicion: the bus
+     * returns to the height before the growth and applies the last report if
+     * the viewer does not echo the rollback.
      */
     function acceptViewerHeight(slot, reported) {
       const wanted = Math.ceil(reported);
       const height = Math.min(MAX_VIEWER_HEIGHT, wanted);
-      const last = viewerHeights.get(slot);
+      let last = viewerHeights.get(slot);
       const capped = last?.capped === true || height < wanted;
       if (height < wanted && !last?.capped) {
         console.warn('[mcp-compose] Viewer height capped', {
           code: 'VIEWER_HEIGHT_CAPPED', slot, reported: wanted, max: MAX_VIEWER_HEIGHT
         });
       }
-      if (!last || height <= last.height) {
-        // A first report or a shrink is content: it also ends a loop lock.
+      if (!last) {
         viewerHeights.set(slot, { height, growth: 0, steps: 0, base: height, locked: false, capped });
-        return last?.height === height ? undefined : height;
+        return height;
+      }
+      if (last.probe) {
+        // A duplicate of the report that started the probe says nothing new.
+        if (height === last.probe.candidate) return undefined;
+        if (Math.abs(height - (last.base + last.growth)) <= 1) {
+          // The viewer followed the rollback: its content tracks its iframe.
+          warnHeightLoop(slot, last.base, last.growth);
+          viewerHeights.set(slot, {
+            height: last.base, growth: last.growth, steps: 0, base: last.base, locked: true, capped
+          });
+          return undefined;
+        }
+        // Anything else is content; settle on the rolled-back height first.
+        last = { height: last.height, growth: 0, steps: 0, base: last.height, locked: false, capped };
+        viewerHeights.set(slot, last);
+      }
+      // A repeated height changes nothing: keep the growth streak and lock.
+      if (height === last.height) return undefined;
+      if (height < last.height) {
+        // A genuine shrink is content: it also ends a loop lock.
+        viewerHeights.set(slot, { height, growth: 0, steps: 0, base: height, locked: false, capped });
+        return height;
       }
       const growth = height - last.height;
       const same = last.growth > 0 && Math.abs(growth - last.growth) <= 1;
@@ -130,14 +172,57 @@ export function generateEventBusScript(
       const steps = same ? last.steps + 1 : 1;
       const base = steps > 1 ? last.base : last.height;
       if (steps >= VIEWER_HEIGHT_LOOP_STEPS) {
-        console.warn('[mcp-compose] Viewer height feedback loop stopped', {
-          code: 'VIEWER_HEIGHT_LOOP', slot, height: base, growth
-        });
-        viewerHeights.set(slot, { height: base, growth, steps: 0, base, locked: true, capped });
+        if (typeof window.setTimeout !== 'function') {
+          // Without a clock there is no way to look for an echo.
+          viewerHeights.set(slot, { height, growth, steps: 0, base: height, locked: false, capped });
+          return height;
+        }
+        const probe = {
+          height: base, growth, steps: 0, base, locked: false, capped, probe: { candidate: height }
+        };
+        viewerHeights.set(slot, probe);
+        window.setTimeout(() => {
+          if (viewerHeights.get(slot) !== probe) return;
+          viewerHeights.set(slot, {
+            height, growth: 0, steps: 0, base: height, locked: false, capped
+          });
+          applyViewerHeight(slot, height);
+        }, VIEWER_HEIGHT_PROBE_MS);
         return base;
       }
       viewerHeights.set(slot, { height, growth, steps, base, locked: false, capped });
       return height;
+    }
+
+    function cardPending(board) {
+      return typeof board?.hasAttribute === 'function' &&
+        board.hasAttribute('data-compose-card-pending');
+    }
+
+    function flushBufferedHeights() {
+      bufferedFlushArmed = false;
+      const pending = Array.from(bufferedHeights);
+      bufferedHeights.clear();
+      for (const [slot, height] of pending) applyViewerHeight(slot, height);
+    }
+
+    // An embedded board keeps filling its frame until the enclosing host
+    // accepts ui/initialize: switching earlier would shrink the card with no
+    // way to tell the host.
+    function applyViewerHeight(slot, height) {
+      const panel = iframes.get(slot)?.closest?.('.compose-viewer');
+      if (!panel) return;
+      const board = panel.parentElement;
+      if (cardPending(board)) {
+        bufferedHeights.set(slot, height);
+        if (!bufferedFlushArmed && typeof board.addEventListener === 'function') {
+          bufferedFlushArmed = true;
+          board.addEventListener('compose-card-ready', flushBufferedHeights, { once: true });
+        }
+        return;
+      }
+      enterIntrinsicLayout(board);
+      panel.style.setProperty('--compose-native-height', height + 'px');
     }
 
     // Build slot -> iframe map + reverse lookup. The fallback lookup matters
@@ -569,6 +654,7 @@ export function generateEventBusScript(
         if (catalog) componentCatalogs.set(sourceSlot, catalog);
         // A reloaded viewer starts a new document: forget its height history.
         viewerHeights.delete(sourceSlot);
+        bufferedHeights.delete(sourceSlot);
         const hostContext = hostContextForSlot(sourceSlot);
         lastHostContexts.set(sourceSlot, JSON.stringify(hostContext));
         respond(event.source, message.id, {
@@ -620,10 +706,7 @@ export function generateEventBusScript(
             Number.isFinite(reported) && reported > 0
           ? acceptViewerHeight(sourceSlot, reported)
           : undefined;
-        if (height !== undefined) {
-          enterIntrinsicLayout(panel.parentElement);
-          panel.style.setProperty('--compose-native-height', height + 'px');
-        }
+        if (height !== undefined) applyViewerHeight(sourceSlot, height);
         ackIfRequested(event.source, message, targetOrigin);
         return;
       }

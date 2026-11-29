@@ -38,5 +38,9 @@ export function generateIntrinsicLayoutFunction(): string {
         }
       }
       board.setAttribute('data-compose-intrinsic', '');
+      // Placements committed before the switch hold fixed row minimums.
+      if (typeof board.dispatchEvent === 'function') {
+        board.dispatchEvent(new Event('compose-layout-intrinsic'));
+      }
     }`;
 }
