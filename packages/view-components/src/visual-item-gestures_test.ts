@@ -1,5 +1,9 @@
-import { assert, assertEquals } from "@std/assert";
-import { bindVisualItemGestures } from "./visual-item-gestures.ts";
+import { assert, assertEquals, assertThrows } from "@std/assert";
+import {
+  bindVisualItemGestures,
+  VISUAL_ITEM_DOUBLE_CLICK_DELAY_MS,
+  VISUAL_ITEM_HOLD_DELAY_MS,
+} from "./visual-item-gestures.ts";
 
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
@@ -215,4 +219,153 @@ Deno.test("visual items distinguish activation, context and rectangle selection"
     if (previousDOMRect) Object.defineProperty(globalThis, "DOMRect", previousDOMRect);
     else Reflect.deleteProperty(globalThis, "DOMRect");
   }
+});
+
+async function timingHarness(options: Parameters<typeof bindVisualItemGestures>[1]) {
+  const { parseHTML } = await import("npm:linkedom@0.18.12");
+  const dom = parseHTML(`
+    <html><body><section>
+      <button data-visual-item="a">A</button>
+      <button data-visual-item="n" data-visual-no-toggle>N</button>
+    </section></body></html>
+  `);
+  const document = dom.document as unknown as Document;
+  const root = document.querySelector("section")!;
+  const observed: string[] = [];
+  const detach = bindVisualItemGestures(root, {
+    onActivate: (id) => observed.push(`activate:${id}`),
+    onToggle: (id) => observed.push(`toggle:${id}`),
+    ...options,
+  });
+  const dispatch = (element: EventTarget, type: string, data: Record<string, unknown> = {}) =>
+    element.dispatchEvent(
+      Object.assign(
+        new dom.Event(type, { bubbles: true, cancelable: true }),
+        data,
+      ) as unknown as Event,
+    );
+  const pointer = (element: Element, type: string, pointerType = "mouse") =>
+    dispatch(element, type, {
+      button: 0,
+      clientX: 5,
+      clientY: 5,
+      pointerId: 1,
+      pointerType,
+      isPrimary: true,
+    });
+  return {
+    a: root.querySelector('[data-visual-item="a"]')!,
+    n: root.querySelector('[data-visual-item="n"]')!,
+    detach,
+    pointer,
+    click: (element: Element, detail = 1) => dispatch(element, "click", { detail }),
+    output: () => observed.splice(0),
+  };
+}
+
+Deno.test("doubleClickDelayMs sets the wait for a second mouse click", async (test) => {
+  await test.step("a custom delay activates after it and a late second click does not toggle", async () => {
+    const h = await timingHarness({ doubleClickDelayMs: 30 });
+    h.click(h.a);
+    assertEquals(h.output(), []);
+    await wait(80);
+    assertEquals(h.output(), ["activate:a"]);
+    h.click(h.a, 2);
+    assertEquals(h.output(), []);
+    h.detach();
+  });
+
+  await test.step("a second click inside the custom delay toggles once", async () => {
+    const h = await timingHarness({ doubleClickDelayMs: 200 });
+    h.click(h.a);
+    await wait(20);
+    h.click(h.a, 2);
+    assertEquals(h.output(), ["toggle:a"]);
+    await wait(250);
+    assertEquals(h.output(), []);
+    h.detach();
+  });
+
+  await test.step("the default still arbitrates", async () => {
+    const h = await timingHarness({});
+    h.click(h.a);
+    h.click(h.a, 2);
+    assertEquals(h.output(), ["toggle:a"]);
+    h.detach();
+  });
+
+  await test.step("0 activates immediately and a double-click never toggles", async () => {
+    const h = await timingHarness({ doubleClickDelayMs: 0 });
+    h.click(h.a);
+    h.click(h.a, 2);
+    assertEquals(h.output(), ["activate:a", "activate:a"]);
+    h.detach();
+  });
+
+  await test.step("keyboard, touch and non-toggle items stay immediate with a huge delay", async () => {
+    const h = await timingHarness({ doubleClickDelayMs: 10_000 });
+    // A native button turns Enter and Space into a click with detail 0.
+    h.click(h.a, 0);
+    assertEquals(h.output(), ["activate:a"]);
+    h.click(h.n);
+    assertEquals(h.output(), ["activate:n"]);
+    h.pointer(h.a, "pointerdown", "touch");
+    h.pointer(h.a, "pointerup", "touch");
+    h.click(h.a);
+    assertEquals(h.output(), ["activate:a"]);
+    h.detach();
+  });
+});
+
+Deno.test("holdDelayMs sets the long press duration", async (test) => {
+  await test.step("a hold longer than the delay toggles", async () => {
+    const h = await timingHarness({ holdDelayMs: 40 });
+    h.pointer(h.a, "pointerdown");
+    await wait(90);
+    assertEquals(h.output(), ["toggle:a"]);
+    h.pointer(h.a, "pointerup");
+    h.detach();
+  });
+
+  await test.step("a release before the delay does not toggle", async () => {
+    const h = await timingHarness({ holdDelayMs: 150 });
+    h.pointer(h.a, "pointerdown");
+    await wait(20);
+    h.pointer(h.a, "pointerup");
+    await wait(200);
+    assertEquals(h.output(), []);
+    h.detach();
+  });
+
+  await test.step("the default is longer than a short hold", async () => {
+    const h = await timingHarness({});
+    h.pointer(h.a, "pointerdown");
+    await wait(100);
+    assertEquals(h.output(), []);
+    h.pointer(h.a, "pointerup");
+    h.detach();
+  });
+});
+
+Deno.test("invalid timing options throw a RangeError when binding", async () => {
+  const { parseHTML } = await import("npm:linkedom@0.18.12");
+  const root = (parseHTML("<html><body><section></section></body></html>")
+    .document as unknown as Document).querySelector("section")!;
+  for (const doubleClickDelayMs of [Number.NaN, -1, Infinity]) {
+    assertThrows(
+      () => bindVisualItemGestures(root, { doubleClickDelayMs }),
+      RangeError,
+      "doubleClickDelayMs must be a finite non-negative number",
+    );
+  }
+  for (const holdDelayMs of [0, -5, Number.NaN, Infinity]) {
+    assertThrows(
+      () => bindVisualItemGestures(root, { holdDelayMs }),
+      RangeError,
+      "holdDelayMs must be a finite number greater than 0",
+    );
+  }
+  assertEquals(VISUAL_ITEM_DOUBLE_CLICK_DELAY_MS, 500);
+  assertEquals(VISUAL_ITEM_HOLD_DELAY_MS, 550);
+  bindVisualItemGestures(root, { doubleClickDelayMs: 0, holdDelayMs: 1 })();
 });

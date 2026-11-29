@@ -253,6 +253,13 @@ export interface DataTableProps<TRow> {
     readonly onToggle: (row: TRow) => void;
     /** Rectangle selection adds these rows to the existing context. */
     readonly onAdd?: (rows: readonly TRow[]) => void;
+    /**
+     * Wait for a second click before a mouse click opens a row. Default 500, `0` disables
+     * double-click toggling. Keep equal to the `@mcpview/view` arbiter's `doubleClickDelayMs`.
+     */
+    readonly doubleClickDelayMs?: number;
+    /** Pointer hold duration that toggles a row. Default 550. */
+    readonly holdDelayMs?: number;
     /** Spoken row status; default labels are in English. */
     readonly labels?: {
       readonly selected: string;
@@ -328,6 +335,8 @@ export function DataTable<TRow>({
       contextSelection.onAdd?.(added);
     }),
     intersectsItem: tableRowIntersects,
+    doubleClickDelayMs: contextSelection?.doubleClickDelayMs,
+    holdDelayMs: contextSelection?.holdDelayMs,
   });
 
   if (rows.length === 0) {

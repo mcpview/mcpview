@@ -8,6 +8,30 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- `visualItemProps` no longer sets `aria-pressed`. A row that opens a detail on click, Enter or
+  Space and pins on Shift+Space, double-click or long press is not a toggle button, so the pressed
+  state misdescribed it. It now sets `data-visual-pinned="true|mixed|false"` and, with the new
+  `pinnedStatusId`, `aria-describedby` so the app can expose the pin status as text. Offer the
+  accessible toggle with `ContextPinButton` beside the item. The `pressed` option is renamed
+  `pinned`; `pressed` still works but is deprecated. Update CSS or tests that read `aria-pressed` on
+  these items.
+- `MCP_VIEW_CONTEXT_ROW_CSS` outlines `.mcp-view-context-row-outline` from `data-visual-pinned` as
+  well as `aria-pressed`.
+
+### Added
+
+- `bindVisualItemGestures`, `useVisualItemGestures` and `DataTable.contextSelection` accept
+  `doubleClickDelayMs` (default 500, `0` disables double-click toggling) and `holdDelayMs` (default
+  550). Invalid values throw a `RangeError`.
+- `VISUAL_ITEM_DOUBLE_CLICK_DELAY_MS` and `VISUAL_ITEM_HOLD_DELAY_MS` are exported from
+  `@mcpview/components/preact/controls`.
+
+### Fixed
+
+- The README gestures example no longer puts `aria-pressed` on a button that opens a detail.
+
 ## [0.14.0] - 2026-11-27
 
 ### Added
@@ -18,6 +42,17 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `DataTable.contextSelection` exposes confirmed context membership to assistive technology and
   supports localized selection descriptions. Activating a row and its disclosure in quick succession
   opens its detail once.
+- New `@mcpview/components/preact/controls` entry point (also in the npm exports map) exporting
+  `ContextPinButton`, `DisclosureChevron` (with `ContextPinButtonProps`, `DisclosureChevronProps`),
+  `installMcpViewInteractionStyles`, `MCP_VIEW_INTERACTION_CSS`, `bindVisualItemGestures`
+  (`VisualItemGestureOptions`), `useVisualItemGestures`, `CONTEXT_ROW_OUTLINE`,
+  `MCP_VIEW_CONTEXT_ROW_CSS` and `visualItemProps` (`VisualItemPropsOptions`).
+- `DataTable` gains `getDisclosure` (type `DataTableDisclosure`, also exported) and
+  `contextSelection`. `MCP_VIEW_THEME_CSS` now includes the interaction styles.
+
+### Changed
+
+- `TreeList` and drill hints use `DisclosureChevron`.
 
 ## [0.13.1] - 2026-11-26
 

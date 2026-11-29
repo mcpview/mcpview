@@ -1,9 +1,14 @@
 /** Class for a standalone selected or partially selected visual item. */
 export const CONTEXT_ROW_OUTLINE = "mcp-view-context-row-outline";
 
-/** Opt-in outlines for adjacent selected rows and standalone pressed items. */
+/** Opt-in outlines for adjacent selected rows and standalone pinned or pressed items. */
 export const MCP_VIEW_CONTEXT_ROW_CSS: string = String.raw`
-.${CONTEXT_ROW_OUTLINE}:is([aria-pressed="true"], [aria-pressed="mixed"]) {
+.${CONTEXT_ROW_OUTLINE}:is(
+  [data-visual-pinned="true"],
+  [data-visual-pinned="mixed"],
+  [aria-pressed="true"],
+  [aria-pressed="mixed"]
+) {
   box-shadow: inset 0 0 0 2px var(--mcp-view-context-row-accent, var(--mcp-view-accent, Highlight));
 }
 

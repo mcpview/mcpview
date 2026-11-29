@@ -1,4 +1,4 @@
-import { assertEquals } from "@std/assert";
+import { assert, assertEquals, assertFalse } from "@std/assert";
 import { visualItemProps } from "./visual-item-props.ts";
 
 Deno.test("visual item attributes keep detail, context and group selection independent", () => {
@@ -6,7 +6,8 @@ Deno.test("visual item attributes keep detail, context and group selection indep
     visualItemProps({
       id: "a",
       activation: { label: "Read record", expanded: false, controls: "detail-a" },
-      pressed: "mixed",
+      pinned: "mixed",
+      pinnedStatusId: "status-a",
       selectionStart: false,
     }),
     {
@@ -14,10 +15,11 @@ Deno.test("visual item attributes keep detail, context and group selection indep
       "data-visual-no-activate": undefined,
       "data-visual-no-toggle": undefined,
       "data-visual-selection-start": undefined,
+      "data-visual-pinned": "mixed",
       role: "button",
       tabIndex: 0,
       "aria-label": "Read record",
-      "aria-pressed": "mixed",
+      "aria-describedby": "status-a",
       "aria-keyshortcuts": "Shift+Space",
       "aria-expanded": false,
       "aria-controls": "detail-a",
@@ -25,17 +27,65 @@ Deno.test("visual item attributes keep detail, context and group selection indep
     },
   );
 
-  const contextOnly = visualItemProps({ id: "b", pressed: false });
+  const contextOnly = visualItemProps({ id: "b", pinned: false });
   assertEquals(contextOnly["data-visual-item"], "b");
   assertEquals(contextOnly["data-visual-no-activate"], "");
   assertEquals(contextOnly["data-visual-no-toggle"], undefined);
   assertEquals(contextOnly["data-visual-selection-start"], "");
+  assertEquals(contextOnly["data-visual-pinned"], "false");
   assertEquals(contextOnly["aria-expanded"], undefined);
 
   const readOnly = visualItemProps({ id: "c", activation: { label: "Read" } });
   assertEquals(readOnly["data-visual-item"], "c");
   assertEquals(readOnly["data-visual-no-toggle"], "");
   assertEquals(readOnly["data-visual-selection-start"], undefined);
+  assertEquals(readOnly["data-visual-pinned"], undefined);
   assertEquals(readOnly["aria-keyshortcuts"], undefined);
   assertEquals(visualItemProps({ id: "d" })["data-visual-item"], undefined);
+});
+
+Deno.test("visual items never carry aria-pressed", () => {
+  const inputs = [
+    { id: "a" },
+    { id: "a", activation: { label: "Open" } },
+    { id: "a", pinned: true },
+    { id: "a", pinned: false, activation: { label: "Open", expanded: true } },
+    { id: "a", pinned: "mixed" as const },
+    { id: "a", pressed: true },
+    { id: "a", pressed: "mixed" as const, pinnedStatusId: "s" },
+  ];
+  for (const input of inputs) {
+    assertFalse("aria-pressed" in visualItemProps(input), JSON.stringify(input));
+  }
+});
+
+Deno.test("pinned is exposed as data-visual-pinned and pressed is a deprecated alias", () => {
+  for (const state of [true, false, "mixed"] as const) {
+    const pinned = visualItemProps({ id: "a", pinned: state });
+    assertEquals(pinned["data-visual-pinned"], String(state));
+    assertEquals(visualItemProps({ id: "a", pressed: state }), pinned);
+  }
+  assertEquals(
+    visualItemProps({ id: "a", pinned: false, pressed: true })["data-visual-pinned"],
+    "false",
+  );
+  assertEquals(
+    visualItemProps({ id: "a", pinned: true, pressed: false })["data-visual-pinned"],
+    "true",
+  );
+});
+
+Deno.test("aria-describedby is emitted only when the item can toggle", () => {
+  assertEquals(
+    visualItemProps({ id: "a", pinned: false, pinnedStatusId: "s" })["aria-describedby"],
+    "s",
+  );
+  assertEquals(visualItemProps({ id: "a", pinned: false })["aria-describedby"], undefined);
+  const activationOnly = visualItemProps({
+    id: "a",
+    activation: { label: "Open" },
+    pinnedStatusId: "s",
+  });
+  assertEquals(activationOnly["aria-describedby"], undefined);
+  assert(activationOnly.role === "button");
 });

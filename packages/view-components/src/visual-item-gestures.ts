@@ -1,9 +1,39 @@
+/** Default wait for a possible second click before a mouse click activates. */
+export const VISUAL_ITEM_DOUBLE_CLICK_DELAY_MS = 500;
+/** Default pointer hold duration that toggles an item. */
+export const VISUAL_ITEM_HOLD_DELAY_MS = 550;
+
 export interface VisualItemGestureOptions {
   onActivate?: (id: string) => void;
   onToggle?: (id: string) => void;
   onAdd?: (ids: readonly string[]) => void;
   getItemBounds?: (item: Element) => DOMRectReadOnly;
   intersectsItem?: (item: Element, rect: DOMRectReadOnly) => boolean;
+  /**
+   * Mouse and pen clicks on toggle-capable items wait this long for a second click before they
+   * activate. Default 500. `0` activates immediately and a double-click never toggles. Keep it
+   * equal to the `@mcpview/view` arbiter's `doubleClickDelayMs` when an App combines both.
+   * Keyboard, touch taps and items that cannot toggle always activate immediately.
+   * Must be finite and >= 0.
+   */
+  doubleClickDelayMs?: number;
+  /** Pointer hold duration that toggles a toggle-capable item. Default 550. Finite and > 0. */
+  holdDelayMs?: number;
+}
+
+/** Throws a RangeError when a timing option is invalid. Returns the resolved delays. */
+export function resolveVisualItemGestureDelays(
+  options: Pick<VisualItemGestureOptions, "doubleClickDelayMs" | "holdDelayMs">,
+): { doubleClickDelayMs: number; holdDelayMs: number } {
+  const doubleClickDelayMs = options.doubleClickDelayMs ?? VISUAL_ITEM_DOUBLE_CLICK_DELAY_MS;
+  const holdDelayMs = options.holdDelayMs ?? VISUAL_ITEM_HOLD_DELAY_MS;
+  if (!Number.isFinite(doubleClickDelayMs) || doubleClickDelayMs < 0) {
+    throw new RangeError("doubleClickDelayMs must be a finite non-negative number");
+  }
+  if (!Number.isFinite(holdDelayMs) || holdDelayMs <= 0) {
+    throw new RangeError("holdDelayMs must be a finite number greater than 0");
+  }
+  return { doubleClickDelayMs, holdDelayMs };
 }
 
 const itemSelector = "[data-visual-item]";
@@ -11,8 +41,6 @@ const surfaceSelector = "[data-visual-selection-surface]";
 const nativeControl = "button, a[href], input, select, textarea, summary, [contenteditable=true]";
 const interactiveControl = `${nativeControl}, [role=button], [role=link]`;
 const excluded = "[data-visual-ignore], [disabled], [aria-disabled=true]";
-const ordinaryClickDelay = 500;
-const holdDelay = 550;
 const movementThreshold = 8;
 const boundRoots = new WeakSet<Element>();
 
@@ -145,6 +173,7 @@ export function bindVisualItemGestures(
   root: Element,
   options: VisualItemGestureOptions,
 ): () => void {
+  resolveVisualItemGestureDelays(options);
   const doc = root.ownerDocument;
   const listeners = new AbortController();
   const capture = { capture: true, signal: listeners.signal };
@@ -240,7 +269,7 @@ export function bindVisualItemGestures(
         clearPending();
         suppressClick = true;
         options.onToggle?.(pressedId);
-      }, holdDelay);
+      }, resolveVisualItemGestureDelays(options).holdDelayMs);
     }
   }
 
@@ -361,7 +390,10 @@ export function bindVisualItemGestures(
     }
     if (!item || (!canActivate(item) && !canToggle(item))) return;
     consume(event);
-    if (event.detail === 0 || pointerType === "touch" || !canToggle(item)) {
+    const { doubleClickDelayMs } = resolveVisualItemGestureDelays(options);
+    if (
+      event.detail === 0 || pointerType === "touch" || !canToggle(item) || doubleClickDelayMs === 0
+    ) {
       clearPending(pending?.item !== item);
       if (canActivate(item)) options.onActivate?.(id(item));
     } else if (pending?.item === item && pending.id === id(item)) {
@@ -372,7 +404,7 @@ export function bindVisualItemGestures(
       pending = {
         item,
         id: id(item),
-        timer: setTimeout(() => clearPending(true), ordinaryClickDelay),
+        timer: setTimeout(() => clearPending(true), doubleClickDelayMs),
       };
     }
   }

@@ -626,9 +626,12 @@ return (
     {invoices.map((invoice) => (
       <button
         key={invoice.name}
+        type="button"
         data-visual-item={invoice.name}
         data-visual-selection-start
-        aria-pressed={contextSupported ? isSelected(invoice.name) : undefined}
+        data-visual-pinned={contextSupported ? String(isSelected(invoice.name)) : undefined}
+        aria-label={`Open ${invoice.name}`}
+        aria-describedby={contextSupported ? `pin-status-${invoice.name}` : undefined}
         aria-keyshortcuts={contextSupported ? "Shift+Space" : undefined}
       >
         {invoice.name}
@@ -637,6 +640,26 @@ return (
   </div>
 );
 ```
+
+`visualItemProps({ id, activation, pinned, pinnedStatusId })` returns these attributes for you. It
+accepts `pinned: true | false | "mixed"` (`pressed` is a deprecated alias).
+
+Accessibility contract: the element that carries `data-visual-item` opens a detail, so it is never
+`aria-pressed`. A toggle button flips on its own click, Enter and Space, and this one does not.
+Expose the pin through `data-visual-pinned` for styling, and state it as text: render a visually
+hidden node ("Pinned to context" / "Not pinned") and point `aria-describedby` (or `pinnedStatusId`)
+at it. Keep the label stable. Offer the explicit toggle with a `ContextPinButton` placed beside the
+item, never inside it, because the children of `role="button"` are presentational and the pin would
+become unreachable. Shift+Space is announced through `aria-keyshortcuts`.
+
+Timing is configurable on `useVisualItemGestures`, `bindVisualItemGestures` and
+`DataTable.contextSelection`. `doubleClickDelayMs` (default 500, exported as
+`VISUAL_ITEM_DOUBLE_CLICK_DELAY_MS`) is how long a mouse or pen click on a toggle-capable item waits
+for a second click before it activates. Use `0` to activate immediately and never toggle on
+double-click. Keyboard, touch taps and items that cannot toggle always activate immediately. Keep it
+equal to the `@mcpview/view` arbiter's `doubleClickDelayMs` when an App combines both. `holdDelayMs`
+(default 550, `VISUAL_ITEM_HOLD_DELAY_MS`) is the long-press duration. Invalid values throw a
+`RangeError`: `doubleClickDelayMs` must be finite and at least 0, `holdDelayMs` finite and above 0.
 
 Rectangles can start in the collection background or on a mark with `data-visual-selection-start`.
 For draggable cards, leave the mark unflagged so the background starts a rectangle and the card
