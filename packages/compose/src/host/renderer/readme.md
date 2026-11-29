@@ -40,7 +40,22 @@ The generated browser code implements JSON-RPC 2.0 over `postMessage` and:
 - routes declared `ui/compose/event` traffic between panels, including `to:
   "*"` broadcasts;
 - verifies both the source iframe window and configured origin when a runtime supplies an expected
-  origin.
+  origin;
+- sizes a viewer from its `ui/notifications/size-changed` reports, capped at `MAX_VIEWER_HEIGHT`
+  (2400 px, advertised as `containerDimensions.maxHeight`). Taller content scrolls inside the
+  iframe, and the cap also bounds a viewer that measures its own frame. It logs
+  `VIEWER_HEIGHT_CAPPED` once per viewer;
+- switches the board to intrinsic rows on the first report. A viewer that never reports keeps the
+  height of its template track at that moment, and never less than 200 px.
+
+Height sizing and the embedded handshake apply to split, grid, stack and areas layouts. A `tabs`
+layout fills its frame.
+
+Embedded as an App, the board applies viewer heights at once and offers `ui/initialize` to the
+enclosing host. A host that refuses it (an error reply or another protocol version) is logged as
+`CARD_HANDSHAKE_FAILED`; the board then fills its frame again (`data-compose-card-refused`) and
+ignores later viewer reports for sizing. A plain iframe that never replies keeps resizing, and
+ChatGPT's `notifyIntrinsicHeight` keeps sizing the card.
 
 It never itself chooses an MCP server, tool, or resource. User-controlled content is HTML-escaped
 and inline configuration is safely serialized.

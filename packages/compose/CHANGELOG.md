@@ -5,6 +5,22 @@ documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- Cap the height a viewer can claim with `ui/notifications/size-changed` at 2400 px, advertised as
+  `containerDimensions.maxHeight`. A report such as `1e12` no longer stretches the board, and a
+  viewer whose content follows its own frame (`min-height: 100vh` plus padding) stops growing there.
+  `VIEWER_HEIGHT_CAPPED` is logged once per viewer.
+- Keep the template height of a viewer that never reports its height once the board sizes its rows
+  from content, instead of dropping it to 200 px.
+- Apply viewer heights at once, as before, even while an embedded board's MCP Apps handshake is
+  pending, so plain iframe embeds keep resizing their viewers. Only an enclosing host that
+  explicitly refuses `ui/initialize` (an error reply or another protocol version) makes the board
+  fill its frame again, drop its native heights and ignore later viewer reports for sizing. The
+  refusal is logged as `CARD_HANDSHAKE_FAILED` with the expected and received protocol versions.
+  Committed panel placements are recomputed when the board changes layout mode. If ChatGPT's height
+  bridge appears after a refusal, the board is sized through it again.
+
 ## [0.13.1] - 2026-11-27
 
 ### Added
