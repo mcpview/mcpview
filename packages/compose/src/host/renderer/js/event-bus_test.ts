@@ -40,14 +40,11 @@ function createHarness(
 ): {
   emit(source: FakeChildWindow, data: unknown, origin?: string): void;
   resizePanel(child: FakeChildWindow): void;
-  runTimers(): void;
   readonly warnings: unknown[][];
 } {
   const listeners: MessageListener[] = [];
   const observed = new Map<FakeIframe, () => void>();
-  const timers: (() => void)[] = [];
   const fakeWindow = {
-    setTimeout: (callback: () => void) => timers.push(callback),
     matchMedia: () => ({ matches: prefersDark }),
     ResizeObserver: class {
       constructor(private callback: (entries: { target: FakeIframe }[]) => void) {}
@@ -83,9 +80,6 @@ function createHarness(
 
   return {
     warnings,
-    runTimers() {
-      for (const timer of timers.splice(0)) timer();
-    },
     emit(source, data, origin = "http://legacy-slot.test") {
       for (const listener of listeners) listener({ source, data, origin });
     },
@@ -256,74 +250,6 @@ Deno.test("a viewer cannot claim more than the advertised maximum height", () =>
   assertEquals(report(0, 640), "640px");
 });
 
-Deno.test("a viewer that grows with its own frame returns to its height before the loop", () => {
-  const { report, reinitialize, harness, codes } = mountBoard([450]);
-  // min-height: 100vh plus 32 px of padding: each report is the frame plus 32.
-  assertEquals([824, 856, 888, 920].map((height) => report(0, height)), [
-    "824px",
-    "856px",
-    "888px",
-    "824px",
-  ]);
-  // The rollback is a probe: only the viewer's echo of it proves the loop.
-  assertEquals(codes(), []);
-  assertEquals(report(0, 856), "824px");
-  assertEquals(harness.warnings.at(-1), [
-    "[mcp-compose] Viewer height feedback loop stopped",
-    { code: "VIEWER_HEIGHT_LOOP", slot: 0, height: 824, growth: 32 },
-  ]);
-  // Later echoes are ignored; growth of another size is content again.
-  harness.runTimers();
-  assertEquals(report(0, 856), "824px");
-  assertEquals(report(0, 857), "824px");
-  assertEquals(report(0, 1100), "1100px");
-  assertEquals(report(0, 600), "600px");
-  assertEquals(codes(), ["VIEWER_HEIGHT_LOOP"]);
-
-  // A reloaded viewer is a new document with no loop history.
-  report(0, 632);
-  report(0, 664);
-  reinitialize(0);
-  assertEquals(report(0, 696), "696px");
-  assertEquals(report(0, 728), "728px");
-  assertEquals(codes(), ["VIEWER_HEIGHT_LOOP"]);
-});
-
-Deno.test("a list gaining equal rows is content: silence after the rollback applies its height", () => {
-  const { report, harness, codes } = mountBoard([450]);
-  assertEquals([300, 340, 380, 420].map((height) => report(0, height)), [
-    "300px",
-    "340px",
-    "380px",
-    "300px",
-  ]);
-  // The SDK reports only when the measured content changes: nothing follows.
-  harness.runTimers();
-  assertEquals(report(0, 420), "420px");
-  assertEquals(report(0, 460), "460px");
-  assertEquals(codes(), []);
-});
-
-Deno.test("duplicate reports neither reset the growth streak nor defeat the loop", () => {
-  const { report, harness, codes } = mountBoard([450]);
-  const sent = [482, 482, 514, 514, 546, 546, 578, 578].map((height) => report(0, height));
-  assertEquals(sent.at(-1), "482px");
-  assertEquals(codes(), []);
-  // The rolled-back viewer reports its new frame plus 32 px, twice.
-  assertEquals([514, 514, 515].map((height) => report(0, height)), ["482px", "482px", "482px"]);
-  assertEquals(codes(), ["VIEWER_HEIGHT_LOOP"]);
-  harness.runTimers();
-  assertEquals(report(0, 514), "482px");
-});
-
-Deno.test("a report during the probe that is not the echo is content", () => {
-  const { report, harness } = mountBoard([450]);
-  [824, 856, 888, 920].forEach((height) => report(0, height));
-  assertEquals(report(0, 1000), "1000px");
-  harness.runTimers();
-  assertEquals(report(0, 1000), "1000px");
-});
-
 Deno.test("an embedded board keeps its frame until the outer host accepts, then applies buffered heights", () => {
   const { board, report, harness } = mountBoard([450, 520], { embedded: true });
   assertEquals(report(0, 280), undefined);
@@ -339,18 +265,6 @@ Deno.test("an embedded board keeps its frame until the outer host accepts, then 
   );
   assertEquals(report(0, 300), "300px");
   assertEquals(harness.warnings, []);
-});
-
-Deno.test("content that grows by different amounts is never treated as a loop", () => {
-  const { report, codes } = mountBoard([450]);
-  assertEquals([300, 340, 420, 430, 431].map((height) => report(0, height)), [
-    "300px",
-    "340px",
-    "420px",
-    "430px",
-    "431px",
-  ]);
-  assertEquals(codes(), []);
 });
 
 Deno.test("viewers that never report keep their template height in an intrinsic board", () => {
@@ -1146,36 +1060,38 @@ Deno.test("generated event bus advertises the system dark theme used by its CSS"
   assertEquals(context.theme, "dark");
 });
 
-Deno.test("heights buffered while the card is pending never arm the loop detector", () => {
-  const { board, report, codes } = mountBoard([450], { embedded: true });
-  [300, 340, 380, 420, 340].forEach((height) => report(0, height));
-  board.attributes.delete("data-compose-card-pending");
-  board.fire("compose-card-ready");
-  assertEquals(board.children[0].properties.get("--compose-native-height"), "340px");
-  assertEquals(codes(), []);
-  assertEquals(report(0, 340), "340px");
-  assertEquals(report(0, 380), "380px");
+Deno.test("equal growth steps are content: every report applies, up to the cap", () => {
+  const { report, harness } = mountBoard([450]);
+  assertEquals([300, 340, 380, 420, 460].map((height) => report(0, height)), [
+    "300px",
+    "340px",
+    "380px",
+    "420px",
+    "460px",
+  ]);
+  assertEquals(harness.warnings, []);
 });
 
-Deno.test("a width change ends a height lock", () => {
-  const { report, setWidth, codes } = mountBoard([450]);
-  [482, 514, 546, 578].forEach((height) => report(0, height));
-  assertEquals(report(0, 514), "482px");
-  assertEquals(codes(), ["VIEWER_HEIGHT_LOOP"]);
-  setWidth(640);
-  assertEquals(report(0, 514), "514px");
-});
-
-Deno.test("the cap warning fires once while a viewer keeps growing past it", () => {
-  const { report, codes } = mountBoard([450]);
-  [2400, 2450, 2460, 2470].forEach((height) => report(0, height));
+Deno.test("a viewer that grows with its own frame stops at the cap", () => {
+  const { report, codes, reinitialize } = mountBoard([450]);
+  let frame = 450;
+  for (let i = 0; i < 100; i++) {
+    // min-height: 100vh plus 32 px of padding: each report is the frame plus 32.
+    frame = Number.parseInt(report(0, frame + 32)!, 10);
+  }
+  assertEquals(frame, 2400);
   assertEquals(codes(), ["VIEWER_HEIGHT_CAPPED"]);
+  assertEquals(report(0, 600), "600px");
+  // A reloaded viewer is warned again if it reaches the cap.
+  reinitialize(0);
+  report(0, 9000);
+  assertEquals(codes(), ["VIEWER_HEIGHT_CAPPED", "VIEWER_HEIGHT_CAPPED"]);
 });
 
 Deno.test("the cap warning stays once per viewer across width changes", () => {
   const { report, setWidth, codes } = mountBoard([450]);
   report(0, 2500);
   setWidth(640);
-  report(0, 2500);
+  report(0, 2600);
   assertEquals(codes(), ["VIEWER_HEIGHT_CAPPED"]);
 });

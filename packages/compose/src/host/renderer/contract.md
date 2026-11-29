@@ -26,8 +26,7 @@ descriptor.
 - The event bus ignores malformed messages and rejects an incoming message whose `WindowProxy` or
   configured origin does not match the slot.
 - User-controlled values and inline script data are safely encoded.
-- A viewer's reported height never exceeds `MAX_VIEWER_HEIGHT`, and growth that follows the viewer's
-  own frame stops after `VIEWER_HEIGHT_LOOP_STEPS` steps.
+- A viewer's reported height never exceeds `MAX_VIEWER_HEIGHT`, whatever the viewer reports.
 
 ## Dependency constraints
 

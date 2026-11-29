@@ -43,13 +43,13 @@ The generated browser code implements JSON-RPC 2.0 over `postMessage` and:
   origin;
 - sizes a viewer from its `ui/notifications/size-changed` reports, capped at `MAX_VIEWER_HEIGHT`
   (2400 px, advertised as `containerDimensions.maxHeight`). Taller content scrolls inside the
-  iframe. After `VIEWER_HEIGHT_LOOP_STEPS` (3) consecutive growths of the same size, the viewer is
-  suspected of measuring its own frame: it returns to its height before the growth and, if it
-  reports that height plus the growth step within `VIEWER_HEIGHT_PROBE_MS` (400 ms), stays there;
-  silence means real content and the last height is applied. It logs `VIEWER_HEIGHT_CAPPED` or
-  `VIEWER_HEIGHT_LOOP`;
+  iframe, and the cap also bounds a viewer that measures its own frame. It logs
+  `VIEWER_HEIGHT_CAPPED` once per viewer;
 - switches the board to intrinsic rows on the first report. A viewer that never reports keeps the
   height of its template track at that moment, and never less than 200 px.
+
+Height sizing and the embedded handshake apply to split, grid, stack and areas layouts. A `tabs`
+layout fills its frame.
 
 Embedded as an App, the board fills its frame until the enclosing host accepts `ui/initialize` with
 the same protocol version (or offers ChatGPT's `notifyIntrinsicHeight`). A refused reply is logged
