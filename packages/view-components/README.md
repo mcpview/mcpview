@@ -615,19 +615,14 @@ viewer adds those identities to its current context and uses its acknowledged st
 outline and update the basket.
 
 ```tsx
-import { useId, useState } from "preact/hooks";
-
-// `useId()` restarts in every Preact root, so two independently mounted collections can both
-// produce `P0-0`. A module counter gives each mount a document-unique prefix.
-let mounts = 0;
+import { useId } from "preact/hooks";
 
 const gestures = useVisualItemGestures({
   onActivate: openInvoice,
   onToggle: contextSupported ? toggleInvoice : undefined,
   onAdd: contextSupported ? addInvoices : undefined,
 });
-const [mount] = useState(() => mounts++);
-const statusId = `${useId()}-${mount}`;
+const statusId = useId();
 
 return (
   <div ref={gestures} data-visual-selection-surface style={{ touchAction: "pan-y" }}>
@@ -667,13 +662,13 @@ is a true toggle button. Enter, Space and assistive-technology clicks toggle it,
 `visualItemProps` exposes `aria-pressed` for it only. Pointer behaviour is unchanged: a single click
 does nothing, and double-click or a long press toggles. Expose the pin through `data-visual-pinned`
 for styling, and state it as text: render two `hidden` nodes ("Pinned to context" / "Not pinned",
-localized) with a document-unique id prefix (`DataTable` does this), and point `aria-describedby`
-(or `pinnedStatusId`) at it. When the element already has its own description, join the ids after
-the spread (`aria-describedby={`help ${statusId}`}`): `visualItemProps` omits the attribute when it
-has no pin status, so it never overwrites yours. Keep the label stable. Offer the explicit toggle
-with a `ContextPinButton` placed beside the item, never inside it, because the children of
-`role="button"` are presentational and the pin would become unreachable. Shift+Space is announced
-through `aria-keyshortcuts`.
+localized) with a `useId()` prefix (`DataTable` does this), and point `aria-describedby` (or
+`pinnedStatusId`) at it. When the element already has its own description, join the ids after the
+spread (`aria-describedby={`help ${statusId}-${isSelected(invoice.name) ? "pinned" :
+"unpinned"}`}`): `visualItemProps` omits the attribute when it has no pin status, so it never
+overwrites yours. Keep the label stable. Offer the explicit toggle with a `ContextPinButton` placed
+beside the item, never inside it, because the children of `role="button"` are presentational and the
+pin would become unreachable. Shift+Space is announced through `aria-keyshortcuts`.
 
 Timing is configurable on `useVisualItemGestures`, `bindVisualItemGestures` and
 `DataTable.contextSelection`. `doubleClickDelayMs` (default 500, exported as

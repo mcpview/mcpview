@@ -17,14 +17,12 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   cannot open the same detail twice. A long press no longer toggles an item that became disabled
   while it was held, Enter rechecks the item after flushing a pending click, and Space toggles a
   pin-only `<a href>` item (anchors have no native Space activation).
-- `DataTable` status ids (`aria-describedby` of context rows) now include a per-mount counter, so
-  two tables in separate Preact roots no longer share ids.
 - `visualItemProps` for pin-only items (a `pinned`/`pressed` state without `activation`) exposes
   `aria-pressed` again, and those items toggle on Enter, Space and assistive-technology clicks
   (`detail` 0). Pointer clicks still do nothing; double-click and long press toggle. Items with an
-  activation never get `aria-pressed`.
-- The README pin status example combines `useId()` with a per-mount counter, since `useId()` values
-  repeat across Preact roots.
+  activation never get `aria-pressed`. Only elements that carry `aria-pressed` (buttons) toggle from
+  the keyboard: context-only table rows keep native Enter and Space, and holding Enter on a native
+  pin button no longer toggles once per repeat.
 - Visual item gestures: flushing a pending click no longer activates a target that was detached or
   recycled by the flushed callback (click and Enter/Space paths). A long press on one item makes an
   earlier pending click ineligible for double-click pairing, and a long press on a recycled node

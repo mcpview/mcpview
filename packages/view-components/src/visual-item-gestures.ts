@@ -238,6 +238,12 @@ export function bindVisualItemGestures(
     return options.onActivate !== undefined && !item.hasAttribute("data-visual-no-activate");
   }
 
+  /** A pin-only button: `visualItemProps` marks it `aria-pressed`. Rows and other roles never are. */
+  function isPinButton(item: Element): boolean {
+    return canToggle(item) && !canActivate(item) && item.hasAttribute("aria-pressed") &&
+      (item.localName === "button" || item.getAttribute("role") === "button");
+  }
+
   function id(item: Element): string {
     return item.getAttribute("data-visual-item") ?? "";
   }
@@ -437,7 +443,7 @@ export function bindVisualItemGestures(
       if (canActivate(item)) options.onActivate?.(targetId);
       // Assistive technology and Enter or Space on a native button: a toggle-only item is a
       // true toggle button. Pointer clicks still need a double-click or a long press.
-      else if (event.detail === 0 && canToggle(item)) options.onToggle?.(targetId);
+      else if (event.detail === 0 && isPinButton(item)) options.onToggle?.(targetId);
     } else if (pending?.pairable && pending.item === item && pending.id === targetId) {
       clearPending();
       options.onToggle?.(targetId);
@@ -477,15 +483,18 @@ export function bindVisualItemGestures(
       consume(event);
       clearPending();
       if (!event.repeat) options.onToggle?.(id(item));
-    } else if (!isModified(event) && !ownsKey(event.key, element, item)) {
-      if (!canActivate(item) && !canToggle(item)) return;
+    } else if (!isModified(event) && ownsKey(event.key, element, item)) {
+      // Holding Enter on a native pin button would click, and toggle, once per repeat.
+      if (event.repeat && isPinButton(item)) event.preventDefault();
+    } else if (!isModified(event)) {
+      if (!canActivate(item) && !isPinButton(item)) return;
       consume(event);
       const targetId = id(item);
       clearPending(pending?.item !== item);
       // Flushing may have run a callback that disabled or recycled this target.
       if (event.repeat || stale(item, targetId)) return;
       if (canActivate(item)) options.onActivate?.(targetId);
-      else if (canToggle(item)) options.onToggle?.(targetId);
+      else if (isPinButton(item)) options.onToggle?.(targetId);
     }
   }
 

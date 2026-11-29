@@ -547,8 +547,8 @@ Deno.test("items that can toggle but not activate are true toggle buttons", asyn
   const setup = (delay = 500) => {
     const dom = parseHTML(`
       <html><body><section>
-        <div role="button" tabindex="0" data-visual-item="p" data-visual-no-activate>P</div>
-        <button data-visual-item="n" data-visual-no-activate>N</button>
+        <div role="button" tabindex="0" data-visual-item="p" data-visual-no-activate aria-pressed="false">P</div>
+        <button data-visual-item="n" data-visual-no-activate aria-pressed="false">N</button>
         <div role="button" tabindex="0" data-visual-item="o">O</div>
       </section></body></html>
     `);
@@ -728,7 +728,7 @@ Deno.test("Enter rechecks the item after flushing a pending click", async () => 
   const flags: { onActivate?: () => void } = {};
   const h = await richHarness(
     `<button data-visual-item="a">A</button>
-     <div role="button" tabindex="0" data-visual-item="b" data-visual-no-activate>B</div>`,
+     <div role="button" tabindex="0" data-visual-item="b" data-visual-no-activate aria-pressed="false">B</div>`,
     {
       doubleClickDelayMs: 500,
       onActivate: () => flags.onActivate?.(),
@@ -753,8 +753,8 @@ Deno.test("a long press never toggles an item disabled while it was held", async
 
 Deno.test("Space toggles a pin-only anchor but stays native on buttons", async () => {
   const h = await richHarness(
-    `<a href="#x" role="button" data-visual-item="p" data-visual-no-activate>P</a>
-     <button data-visual-item="n" data-visual-no-activate>N</button>`,
+    `<a href="#x" role="button" data-visual-item="p" data-visual-no-activate aria-pressed="false">P</a>
+     <button data-visual-item="n" data-visual-no-activate aria-pressed="false">N</button>`,
     {},
   );
   h.key(h.q("a"), " ");
@@ -762,5 +762,41 @@ Deno.test("Space toggles a pin-only anchor but stays native on buttons", async (
   h.seen.length = 0;
   h.key(h.q("button"), " ");
   assertEquals(h.seen, []);
+  h.detach();
+});
+
+Deno.test("context-only rows and non-button roles keep native Enter, Space and detail-0 clicks", async () => {
+  const h = await richHarness(
+    `<div role="row" tabindex="0" data-visual-item="r" data-visual-no-activate></div>
+     <div role="row" tabindex="0" data-visual-item="s" data-visual-no-activate aria-pressed="false"></div>`,
+    { onActivate: undefined },
+  );
+  for (const row of ["[data-visual-item=r]", "[data-visual-item=s]"]) {
+    assertEquals(h.key(h.q(row), "Enter"), true);
+    assertEquals(h.key(h.q(row), " "), true);
+    h.click(h.q(row), 0);
+  }
+  assertEquals(h.seen, []);
+  h.detach();
+});
+
+Deno.test("auto-repeat keydown on a native pin button is cancelled", async () => {
+  const { parseHTML } = await import("npm:linkedom@0.18.12");
+  const h = await richHarness(
+    `<button data-visual-item="n" data-visual-no-activate aria-pressed="false">N</button>`,
+    {},
+  );
+  const dom = parseHTML("<html></html>");
+  const fire = (init: Record<string, unknown>) =>
+    h.q("button").dispatchEvent(
+      Object.assign(
+        new dom.Event("keydown", { bubbles: true, cancelable: true }),
+        init,
+      ) as unknown as Event,
+    );
+  assertEquals(fire({ key: "Enter" }), true, "the first press stays native");
+  assertEquals(fire({ key: "Enter", repeat: true }), false, "repeats are cancelled");
+  h.click(h.q("button"), 0);
+  assertEquals(h.seen, ["toggle:n"]);
   h.detach();
 });
