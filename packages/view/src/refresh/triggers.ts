@@ -71,9 +71,10 @@ export function bindRefreshTriggers(
     }
   };
 
+  // The timer first: if it cannot start, nothing stays bound.
+  const timer = intervalMs === undefined ? undefined : clock.setInterval(fire, intervalMs);
   win.addEventListener("focus", fire);
   doc?.addEventListener("visibilitychange", fire);
-  const timer = intervalMs === undefined ? undefined : clock.setInterval(fire, intervalMs);
 
   let bound = true;
   return (): void => {

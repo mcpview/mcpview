@@ -41,7 +41,8 @@ export type RefreshSkipReason = "no-read" | "busy" | "floor" | "unsupported" | "
  * - `timeout`: no answer within `timeoutMs`.
  * - `failed`: the read threw or rejected.
  * - `tool-error`: the answer is an object with `isError === true`.
- * - `apply-failed`: `onResult` threw or rejected.
+ * - `apply-failed`: `onResult` threw or rejected, or an earlier `onResult` was
+ *   still running `timeoutMs` after this answer arrived.
  */
 export type RefreshFailureCode = "timeout" | "failed" | "tool-error" | "apply-failed";
 
@@ -102,7 +103,9 @@ export interface ViewerRefreshOptions<T> {
  *
  * Invariants:
  * - At most one answer can be accepted at any time: an answer that arrives while an earlier
- *   `onResult` is still pending waits for it to finish (and is dropped if invalidated meanwhile).
+ *   `onResult` is still pending waits for it to finish, at most `timeoutMs`, and is dropped if
+ *   invalidated meanwhile.
+ * - Only the newest read publishes its state.
  * - An answer or error from an invalidated read is ignored: no `onResult`, no
  *   failed state. Its `refresh()` promise resolves `superseded` as soon as it is
  *   invalidated, even if the read never settles.

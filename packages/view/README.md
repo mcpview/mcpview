@@ -258,6 +258,10 @@ unbind();
 refresher.dispose();
 ```
 
+The example is for a view that creates its own `App`. With `createMcpApp`, do not assign
+`ctx.app.ontoolresult`, which would replace the framework's dispatcher: call `setRead()` from the
+`onToolResult` option instead.
+
 `App.callServerTool(params, options)` takes a `RequestOptions` as second argument; its `signal`
 cancels the request when the answer is no longer wanted.
 
@@ -268,4 +272,4 @@ screen stay. Keep `onResult` synchronous where you can, since the engine cannot 
 already under way, and never await `refresh()` from inside it. Passive triggers (focus, visibility,
 optional timer) are skipped while a read is pending, within `floorMs` of the last read, or while
 `isHeld()` is true. [ADR 0007](./docs/decision-records/0007-viewer-data-refresh.md) records the
-design.
+design, and the [refresh demo](./examples/refresh-demo/README.md) shows it in a chat host.

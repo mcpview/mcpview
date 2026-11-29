@@ -85,7 +85,7 @@ replace those checks.
 Shape of slice 1, as implemented:
 
 ```ts
-const refresher = createViewerRefresh({ onResult, onStatus, timeoutMs });
+const refresher = createViewerRefresh({ onResult, onState, timeoutMs });
 // New host result: the view builds the read, or passes undefined.
 refresher.setRead((signal) => callTool("invoice_get", { name }, signal));
 refresher.invalidate(); // a drag or a write starts

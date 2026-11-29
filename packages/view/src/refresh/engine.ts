@@ -100,8 +100,12 @@ export function createViewerRefresh<T>(options: ViewerRefreshOptions<T>): Viewer
   let current: Run<T> | undefined;
   let lastStartedAt: number | undefined;
   let state: RefreshState = { state: "idle" };
-  /** Settles when the `onResult` call in flight (if any) is done. Answers wait behind it. */
-  let applying: Promise<void> | undefined;
+  /** The run allowed to publish state: a newer read or an invalidation takes the right away. */
+  let latest: Run<T> | undefined;
+  /** An `onResult` call is running. Answers wait behind it. */
+  let applying = false;
+  /** The answer waiting behind that call. Only the current run can wait. */
+  let waiting: { readonly run: Run<T>; readonly result: T } | undefined;
 
   function setState(next: RefreshState): void {
     if (disposed) return;
@@ -125,8 +129,7 @@ export function createViewerRefresh<T>(options: ViewerRefreshOptions<T>): Viewer
     return { promise, resolve, read, started: false, accepted: false };
   }
 
-  function release(run: Run<T>): void {
-    if (current === run) current = undefined;
+  function clearRunTimer(run: Run<T>): void {
     const timer = run.timer;
     run.timer = undefined;
     if (timer === undefined) return;
@@ -137,10 +140,17 @@ export function createViewerRefresh<T>(options: ViewerRefreshOptions<T>): Viewer
     }
   }
 
+  function release(run: Run<T>): void {
+    if (current === run) current = undefined;
+    if (waiting?.run === run) waiting = undefined;
+    clearRunTimer(run);
+  }
+
   /** Drop the pending read: abort it, ignore its answer, resolve its caller `superseded`. */
   function invalidatePending(): void {
     const run = current;
     if (!run) return;
+    latest = undefined;
     if (run.accepted) {
       // The answer is already being applied; it stays `applied`.
       current = undefined;
@@ -159,7 +169,7 @@ export function createViewerRefresh<T>(options: ViewerRefreshOptions<T>): Viewer
     code: RefreshFailureCode,
     error?: unknown,
   ): void {
-    const mayReport = current === run || current === undefined;
+    const mayReport = latest === run;
     release(run);
     const outcome: RefreshOutcome = error === undefined
       ? { status: "failed", code }
@@ -174,14 +184,12 @@ export function createViewerRefresh<T>(options: ViewerRefreshOptions<T>): Viewer
 
   async function apply(run: Run<T>, result: T): Promise<void> {
     run.accepted = true;
-    let done!: () => void;
-    const mine = new Promise<void>((resolve) => {
-      done = resolve;
-    });
-    applying = mine;
+    applying = true;
     const finish = (): void => {
-      if (applying === mine) applying = undefined;
-      done();
+      applying = false;
+      const next = waiting;
+      waiting = undefined;
+      if (next) queueMicrotask(() => accept(next.run, next.result));
     };
     try {
       await onResult(result);
@@ -191,29 +199,36 @@ export function createViewerRefresh<T>(options: ViewerRefreshOptions<T>): Viewer
       return;
     }
     finish();
-    if (current === run || current === undefined) {
-      release(run);
-      setState({ state: "idle" });
-    }
+    release(run);
+    if (latest === run) setState({ state: "idle" });
     run.resolve({ status: "applied" });
   }
 
   function accept(run: Run<T>, result: T): void {
     if (current !== run || run.accepted) return;
+    clearRunTimer(run); // The read answered in time.
     if (applying) {
-      // At most one answer is accepted at a time: wait for the onResult in flight.
-      void applying.then(() => accept(run, result));
+      // One answer is applied at a time: keep this one, but never wait forever.
+      waiting = { run, result };
+      try {
+        run.timer = clock.setTimeout(() => {
+          if (current !== run || run.accepted) return;
+          run.timer = undefined;
+          fail(run, "apply-failed", new Error("An earlier onResult is still running."));
+        }, timeoutMs);
+      } catch (error) {
+        fail(run, "failed", error);
+      }
       return;
     }
-    if (run.timer !== undefined) {
-      try {
-        clock.clearTimeout(run.timer);
-      } catch (error) {
-        console.error("[mcpview/view/refresh] clock.clearTimeout threw; ignored.", error);
-      }
-      run.timer = undefined;
+    let toolError: boolean;
+    try {
+      toolError = isToolError(result);
+    } catch (error) {
+      fail(run, "failed", error);
+      return;
     }
-    if (isToolError(result)) {
+    if (toolError) {
       fail(run, "tool-error", result);
       return;
     }
@@ -229,6 +244,7 @@ export function createViewerRefresh<T>(options: ViewerRefreshOptions<T>): Viewer
     }
     run.started = true;
     current = run;
+    latest = run;
     const controller = new AbortController();
     run.controller = controller;
     try {
@@ -236,8 +252,9 @@ export function createViewerRefresh<T>(options: ViewerRefreshOptions<T>): Viewer
       run.timer = clock.setTimeout(() => {
         if (current !== run || run.accepted) return;
         run.timer = undefined;
-        controller.abort();
+        // Settle first: an abort listener may replace the target or start a read.
         fail(run, "timeout");
+        controller.abort();
       }, timeoutMs);
     } catch (error) {
       // A faulty clock must not leave the run half started.
@@ -294,6 +311,8 @@ export function createViewerRefresh<T>(options: ViewerRefreshOptions<T>): Viewer
       // after-write: calls made before the scheduled read starts share it.
       if (pending && !pending.started) return pending.promise;
       invalidatePending();
+      // An abort listener or `onState` may have started a read just now: it is newer than the write.
+      if (current && !current.accepted) return current.promise;
       const run = createRun();
       current = run;
       queueMicrotask(() => {

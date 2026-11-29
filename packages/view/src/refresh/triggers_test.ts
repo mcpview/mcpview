@@ -496,3 +496,35 @@ Deno.test("intervalMs: above the platform timer limit throws INVALID_REFRESH_OPT
   const t = setup({ intervalMs: 2 ** 31 - 1 });
   assertEquals(t.clock.intervalPeriods, [2 ** 31 - 1]);
 });
+
+Deno.test("review 6: a timer that cannot start leaves no listener behind", () => {
+  const target = new EventTarget();
+  const document = Object.assign(new EventTarget(), { visibilityState: "visible" });
+  let reads = 0;
+  try {
+    bindRefreshTriggers(
+      {
+        refresh: () => {
+          reads += 1;
+          return Promise.resolve({ status: "applied" as const });
+        },
+      },
+      {
+        window: target,
+        document,
+        intervalMs: 1000,
+        clock: {
+          setInterval: () => {
+            throw new Error("no timer");
+          },
+          clearInterval: () => {},
+        },
+      },
+    );
+  } catch {
+    // expected
+  }
+  target.dispatchEvent(new Event("focus"));
+  document.dispatchEvent(new Event("visibilitychange"));
+  assertEquals(reads, 0);
+});

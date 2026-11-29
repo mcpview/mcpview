@@ -1512,3 +1512,147 @@ Deno.test("refresh: an unknown trigger is refused and leaves the pending read al
   calls[0].deferred.resolve("a");
   assertEquals(await pending, { status: "applied" });
 });
+
+// Findings of the second review (reentrancy and overlapping renderings).
+
+/** A read whose first call runs `onAbort` synchronously when it is aborted. */
+function reactingRead(onAbort: () => void) {
+  const inner = controlledRead();
+  let armed = true;
+  const read: RefreshRead<string> = (signal) => {
+    if (armed) {
+      armed = false;
+      signal.addEventListener("abort", onAbort);
+    }
+    return inner.read(signal);
+  };
+  return { read, calls: inner.calls };
+}
+
+Deno.test("review 1: after-write never strands a read started by an abort listener", async () => {
+  let inner: Promise<RefreshOutcome> | undefined;
+  const h = harness();
+  const { read, calls } = reactingRead(() => {
+    inner = h.engine.refresh("manual");
+  });
+  h.engine.setRead(read);
+  const first = h.engine.refresh("manual");
+  await flush();
+  const outer = h.engine.refresh("after-write");
+  await flush();
+  assertEquals(calls.length, 2, "the read started after the write is the only new one");
+  calls[1].deferred.resolve("after");
+  await flush();
+  const settled = track(inner!);
+  await flush();
+  assert(settled.settled, "the reentrant call settles");
+  assertEquals(await outer, { status: "applied" });
+  assertEquals(await first, { status: "superseded" });
+});
+
+Deno.test("review 2: an answer in time is not timed out while an older onResult renders", async () => {
+  const clock = new FakeClock();
+  const render = deferred<void>();
+  const applied: string[] = [];
+  const { read, calls } = controlledRead();
+  const h = harness({
+    timeoutMs: 1000,
+    onResult: (value) => {
+      applied.push(value);
+      return value === "a" ? render.promise : undefined;
+    },
+  }, clock);
+  h.engine.setRead(read);
+  h.engine.refresh("manual");
+  await flush();
+  calls[0].deferred.resolve("a");
+  await flush();
+  const second = h.engine.refresh("manual");
+  await tick(clock, 900);
+  calls[1].deferred.resolve("b");
+  await flush(); // a real answer is handled before any later timer
+  await tick(clock, 500); // past the read's deadline, the older rendering is still running
+  render.resolve();
+  await flush();
+  assertEquals(await second, { status: "applied" });
+  assertEquals(applied, ["a", "b"]);
+});
+
+Deno.test("review 2b: a rendering that never ends does not keep later calls pending", async () => {
+  const clock = new FakeClock();
+  const { read, calls } = controlledRead();
+  const h = harness({ timeoutMs: 1000, onResult: () => new Promise<void>(() => {}) }, clock);
+  h.engine.setRead(read);
+  h.engine.refresh("manual");
+  await flush();
+  calls[0].deferred.resolve("a");
+  await flush();
+  const second = h.engine.refresh("manual");
+  await flush();
+  calls[1].deferred.resolve("b");
+  await flush(); // a real answer is handled before any later timer
+  await tick(clock, 1000);
+  const outcome = await second;
+  assert(outcome.status === "failed" && outcome.code === "apply-failed", JSON.stringify(outcome));
+});
+
+Deno.test("review 3: an older rendering does not erase a newer failure", async () => {
+  const render = deferred<void>();
+  const { read, calls } = controlledRead();
+  const h = harness({ onResult: () => render.promise });
+  h.engine.setRead(read);
+  h.engine.refresh("manual");
+  await flush();
+  calls[0].deferred.resolve("a");
+  await flush();
+  const second = h.engine.refresh("manual");
+  await flush();
+  calls[1].deferred.reject(new Error("down"));
+  await second;
+  assertEquals(h.last()?.state, "failed");
+  render.resolve();
+  await flush();
+  assertEquals(h.last()?.state, "failed");
+});
+
+Deno.test("review 3b: a rendering failure of a replaced target is not published", async () => {
+  const render = deferred<void>();
+  const { read, calls } = controlledRead();
+  const h = harness({ onResult: () => render.promise });
+  h.engine.setRead(read);
+  const first = h.engine.refresh("manual");
+  await flush();
+  calls[0].deferred.resolve("a");
+  await flush();
+  h.engine.setRead(controlledRead().read);
+  render.reject(new Error("render"));
+  const outcome = await first;
+  assert(outcome.status === "failed" && outcome.code === "apply-failed");
+  assertEquals(h.last()?.state, "idle");
+});
+
+Deno.test("review 4: a timeout whose abort replaces the target reports nothing stale", async () => {
+  const clock = new FakeClock();
+  const h = harness({ timeoutMs: 1000 }, clock);
+  const { read } = reactingRead(() => h.engine.setRead(controlledRead().read));
+  h.engine.setRead(read);
+  const call = h.engine.refresh("manual");
+  await tick(clock, 1000);
+  await call;
+  assertEquals(h.last()?.state, "idle");
+});
+
+Deno.test("review 5: an answer whose isError getter throws fails the call", async () => {
+  const h = harness<unknown>();
+  h.engine.setRead(() =>
+    Promise.resolve({
+      get isError(): boolean {
+        throw new Error("getter");
+      },
+    })
+  );
+  const call = track(h.engine.refresh("manual"));
+  await flush();
+  assert(call.settled, "the call settles");
+  assertEquals(call.value?.status, "failed");
+});
