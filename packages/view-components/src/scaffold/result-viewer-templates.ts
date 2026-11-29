@@ -7,8 +7,8 @@ export const resultViewerTemplates: Readonly<Record<string, string>> = {
   },
   "imports": {
     "@mcpview/view": "jsr:@mcpview/view@0.11.2",
-    "@mcpview/components": "jsr:@mcpview/components@0.15.0",
-    "@mcpview/components/surface": "jsr:@mcpview/components@0.15.0/surface"
+    "@mcpview/components": "jsr:@mcpview/components@0.15.1",
+    "@mcpview/components/surface": "jsr:@mcpview/components@0.15.1/surface"
   },
   "minimumDependencyAge": {
     "age": "P1D",
@@ -44,13 +44,13 @@ export const resultViewerTemplates: Readonly<Record<string, string>> = {
   </body>
 </html>
 `,
-  "build.ts":
-    `import { dirname, fromFileUrl, join, resolve, toFileUrl } from "jsr:@std/path@^1.1.0";
+  "build.ts": `import { parse as parseJsonc } from "jsr:@std/jsonc@^1.0.0";
+import { dirname, fromFileUrl, join, resolve, toFileUrl } from "jsr:@std/path@^1.1.0";
 
 const here = dirname(fromFileUrl(import.meta.url));
 const mcpViewModule = moduleSpecifier(Deno.env.get("MCP_VIEW_MODULE") ?? "jsr:@mcpview/view@0.11.2");
 const mcpViewComponentsModule = moduleSpecifier(
-  Deno.env.get("MCP_VIEW_COMPONENTS_MODULE") ?? "jsr:@mcpview/components@0.15.0",
+  Deno.env.get("MCP_VIEW_COMPONENTS_MODULE") ?? "jsr:@mcpview/components@0.15.1",
 );
 const mcpViewSurfaceModule = moduleSpecifier(
   Deno.env.get("MCP_VIEW_COMPONENTS_SURFACE_MODULE") ?? subpathModule(mcpViewComponentsModule, "surface"),
@@ -60,7 +60,12 @@ const importMap = join(temporaryDirectory, "import-map.json");
 const bundlePath = join(temporaryDirectory, "result-viewer.js");
 
 try {
+  // deno bundle reads only the config below, so it needs this project's dependency age policy.
+  const projectConfig = parseJsonc(await Deno.readTextFile(join(here, "deno.json"))) as {
+    minimumDependencyAge?: unknown;
+  };
   await Deno.writeTextFile(importMap, JSON.stringify({
+    minimumDependencyAge: projectConfig.minimumDependencyAge,
     compilerOptions: {
       lib: ["deno.ns", "deno.window", "dom", "dom.iterable", "dom.asynciterable", "esnext"]
     },

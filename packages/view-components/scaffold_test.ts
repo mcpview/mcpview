@@ -2,6 +2,7 @@ import { assert, assertEquals, assertRejects, assertStringIncludes } from "@std/
 import { dirname, fromFileUrl, join } from "@std/path";
 
 import { parseScaffoldArguments, ScaffoldError, scaffoldResultViewer } from "./scaffold.ts";
+import { resultViewerTemplates } from "./src/scaffold/result-viewer-templates.ts";
 
 Deno.test("result-viewer scaffold creates a standalone component project", async () => {
   const directory = await Deno.makeTempDir({ prefix: "mcp-view-scaffold-" });
@@ -44,7 +45,7 @@ Deno.test("result-viewer scaffold creates a standalone component project", async
     assertStringIncludes(generatedConfig, '"@mcpview/view": "jsr:@mcpview/view@0.11.2"');
     assertStringIncludes(
       generatedConfig,
-      '"@mcpview/components": "jsr:@mcpview/components@0.15.0"',
+      '"@mcpview/components": "jsr:@mcpview/components@0.15.1"',
     );
     assertStringIncludes(generatedConfig, '"minimumDependencyAge"');
     assertStringIncludes(generatedConfig, '"jsr:@mcpview/components"');
@@ -68,8 +69,8 @@ Deno.test("result-viewer scaffold creates a standalone component project", async
       configPath,
       generatedConfig
         .replace("jsr:@mcpview/view@0.11.2", coreModule)
-        .replace("jsr:@mcpview/components@0.15.0/surface", surfaceModule)
-        .replace("jsr:@mcpview/components@0.15.0", componentsModule),
+        .replace("jsr:@mcpview/components@0.15.1/surface", surfaceModule)
+        .replace("jsr:@mcpview/components@0.15.1", componentsModule),
     );
 
     // A bare path is accepted where the fleet passes file URLs; /surface is derived from it.
@@ -97,6 +98,14 @@ Deno.test("result-viewer scaffold creates a standalone component project", async
   } finally {
     await Deno.remove(directory, { recursive: true });
   }
+});
+
+Deno.test("the generated build keeps the project's dependency age policy for deno bundle", () => {
+  // `deno bundle --config` replaces the project config, so without this the build
+  // of a fresh scaffold fails for 24 h after every release.
+  const build = resultViewerTemplates["build.ts"];
+  assertStringIncludes(build, 'parseJsonc(await Deno.readTextFile(join(here, "deno.json")))');
+  assertStringIncludes(build, "minimumDependencyAge: projectConfig.minimumDependencyAge,");
 });
 
 Deno.test("result-viewer scaffold refuses a non-empty directory unless force is explicit", async () => {

@@ -8,6 +8,14 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.15.1] - 2026-11-29
+
+### Fixed
+
+- `deno task build` in a scaffolded result viewer no longer fails during the first 24 hours after a
+  release. The build now gives `deno bundle` the project's `minimumDependencyAge` policy, which its
+  temporary configuration replaced.
+
 ## [0.15.0] - 2026-11-29
 
 ### Fixed
