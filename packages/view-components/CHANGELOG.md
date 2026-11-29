@@ -12,8 +12,13 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - Visual item gestures: a pending click no longer opens a row that became disabled or was detached
   from the document before its timer fired or before it was flushed. A click separated from its
-  second click by a long press on another item keeps its original deadline instead of firing early
-  when the same item is clicked again.
+  second click by a long press on another item is flushed (activated) by the next click on that same
+  item, and an explicit disclosure or immediate activation cancels the item's pending click so it
+  cannot open the same detail twice. A long press no longer toggles an item that became disabled
+  while it was held, Enter rechecks the item after flushing a pending click, and Space toggles a
+  pin-only `<a href>` item (anchors have no native Space activation).
+- `DataTable` status ids (`aria-describedby` of context rows) now include a per-mount counter, so
+  two tables in separate Preact roots no longer share ids.
 - `visualItemProps` for pin-only items (a `pinned`/`pressed` state without `activation`) exposes
   `aria-pressed` again, and those items toggle on Enter, Space and assistive-technology clicks
   (`detail` 0). Pointer clicks still do nothing; double-click and long press toggle. Items with an

@@ -3,7 +3,7 @@
 
 import { eventStartedInInteractiveChild } from "./interactive-child.ts";
 import { createElement, render } from "preact";
-import { useId } from "preact/hooks";
+import { useId, useState } from "preact/hooks";
 import { DisclosureChevron } from "./interaction-controls.tsx";
 import { useVisualItemGestures } from "./visual-item-gestures.ts";
 import type { ComponentChildren, JSX } from "preact";
@@ -20,6 +20,9 @@ export interface StackProps {
   readonly className?: string;
   readonly children?: ComponentChildren;
 }
+
+/** `useId()` restarts in every Preact root; this counter makes status ids document-unique. */
+let mounts = 0;
 
 /** Simple vertical composition primitive; it carries no domain semantics. */
 export function Stack({ gap = "md", className, children }: StackProps): JSX.Element {
@@ -304,7 +307,8 @@ export function DataTable<TRow>({
   emptyLabel = "No matching data",
   className,
 }: DataTableProps<TRow>): JSX.Element {
-  const statusId = useId();
+  const [mount] = useState(() => mounts++);
+  const statusId = `${useId()}-${mount}`;
   const describeSelection = contextSelection !== undefined && selected !== undefined;
   const items = rows.map((row) => {
     const key = rowKey(row);

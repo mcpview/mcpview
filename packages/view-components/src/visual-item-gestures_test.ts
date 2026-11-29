@@ -462,9 +462,10 @@ Deno.test("a completed hold on another item prevents click pairing", async () =>
   h.click(h.a);
   const early = h.output();
   assert(!early.includes("toggle:a"), early.join());
-  assertEquals(early, ["toggle:b"]);
+  // The unpairable first click is flushed by the second click; the second runs at its deadline.
+  assertEquals(early, ["toggle:b", "activate:a"]);
   await wait(260);
-  assertEquals(h.output(), ["activate:a", "activate:a"]);
+  assertEquals(h.output(), ["activate:a"]);
   h.detach();
 });
 
@@ -647,7 +648,7 @@ Deno.test("flushing a click never opens a row of a detached list", async () => {
   detach();
 });
 
-Deno.test("a click separated from its pair by a hold keeps its own deadline", async () => {
+Deno.test("a click separated from its pair by a hold is flushed by the next click on that item", async () => {
   const h = await timingHarness({ holdDelayMs: 30, doubleClickDelayMs: 200 });
   h.click(h.a);
   await wait(10);
@@ -659,10 +660,107 @@ Deno.test("a click separated from its pair by a hold keeps its own deadline", as
   h.pointer(h.a, "pointerdown");
   h.pointer(h.a, "pointerup");
   h.click(h.a);
-  assertEquals(h.output(), []);
-  await wait(130);
   assertEquals(h.output(), ["activate:a"]);
-  await wait(150);
+  await wait(250);
   assertEquals(h.output(), ["activate:a"]);
+  h.detach();
+});
+
+async function richHarness(html: string, options: Parameters<typeof bindVisualItemGestures>[1]) {
+  const { parseHTML } = await import("npm:linkedom@0.18.12");
+  const dom = parseHTML(`<html><body><section>${html}</section></body></html>`);
+  const root = (dom.document as unknown as Document).querySelector("section")!;
+  const seen: string[] = [];
+  const detach = bindVisualItemGestures(root, {
+    onActivate: (id) => seen.push(`activate:${id}`),
+    onToggle: (id) => seen.push(`toggle:${id}`),
+    ...options,
+  });
+  const fire = (element: Element, type: string, data: Record<string, unknown> = {}) =>
+    element.dispatchEvent(
+      Object.assign(
+        new dom.Event(type, { bubbles: true, cancelable: true }),
+        data,
+      ) as unknown as Event,
+    );
+  const q = (selector: string) => root.querySelector(selector)!;
+  return {
+    seen,
+    detach,
+    q,
+    click: (element: Element, detail = 1) => fire(element, "click", { detail }),
+    key: (element: Element, k: string) => fire(element, "keydown", { key: k }),
+    pointer: (element: Element, type: string) =>
+      fire(element, type, {
+        button: 0,
+        clientX: 5,
+        clientY: 5,
+        pointerId: 1,
+        pointerType: "mouse",
+        isPrimary: true,
+      }),
+  };
+}
+
+Deno.test("an explicit disclosure never leaves a second pending click to reopen the item", async () => {
+  const h = await richHarness(
+    `<div data-visual-item="a"><button data-visual-immediate-activate>open</button></div>
+     <button data-visual-item="b">B</button>`,
+    { holdDelayMs: 30, doubleClickDelayMs: 300 },
+  );
+  const a = h.q('[data-visual-item="a"]');
+  const chevron = h.q("button");
+  h.click(a);
+  h.pointer(h.q('[data-visual-item="b"]'), "pointerdown");
+  await wait(60);
+  h.pointer(h.q('[data-visual-item="b"]'), "pointerup");
+  h.pointer(a, "pointerdown");
+  h.pointer(a, "pointerup");
+  h.click(a);
+  h.click(chevron);
+  h.seen.length = 0;
+  await wait(400);
+  assertEquals(h.seen, []);
+  h.detach();
+});
+
+Deno.test("Enter rechecks the item after flushing a pending click", async () => {
+  const flags: { onActivate?: () => void } = {};
+  const h = await richHarness(
+    `<button data-visual-item="a">A</button>
+     <div role="button" tabindex="0" data-visual-item="b" data-visual-no-activate>B</div>`,
+    {
+      doubleClickDelayMs: 500,
+      onActivate: () => flags.onActivate?.(),
+    },
+  );
+  flags.onActivate = () => h.q('[data-visual-item="b"]').setAttribute("data-visual-no-toggle", "");
+  h.click(h.q('[data-visual-item="a"]'));
+  h.key(h.q('[data-visual-item="b"]'), "Enter");
+  assertEquals(h.seen, []);
+  h.detach();
+});
+
+Deno.test("a long press never toggles an item disabled while it was held", async () => {
+  const h = await richHarness(`<button data-visual-item="a">A</button>`, { holdDelayMs: 30 });
+  h.pointer(h.q("button"), "pointerdown");
+  h.q("button").setAttribute("aria-disabled", "true");
+  await wait(80);
+  h.pointer(h.q("button"), "pointerup");
+  assertEquals(h.seen, []);
+  h.detach();
+});
+
+Deno.test("Space toggles a pin-only anchor but stays native on buttons", async () => {
+  const h = await richHarness(
+    `<a href="#x" role="button" data-visual-item="p" data-visual-no-activate>P</a>
+     <button data-visual-item="n" data-visual-no-activate>N</button>`,
+    {},
+  );
+  h.key(h.q("a"), " ");
+  assertEquals(h.seen, ["toggle:p"]);
+  h.seen.length = 0;
+  h.key(h.q("button"), " ");
+  assertEquals(h.seen, []);
   h.detach();
 });

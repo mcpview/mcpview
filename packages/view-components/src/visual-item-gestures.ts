@@ -201,8 +201,6 @@ export function bindVisualItemGestures(
   boundRoots.add(root);
   let press: Press | undefined;
   let pending: PendingClick | undefined;
-  /** Clicks that can no longer pair with a second click but still wait for their own deadline. */
-  const lingering = new Set<PendingClick>();
   let suppressClick = false;
   let disposed = false;
   let pointerType = "";
@@ -246,7 +244,6 @@ export function bindVisualItemGestures(
 
   function settle(click: PendingClick, activate: boolean) {
     if (pending === click) pending = undefined;
-    lingering.delete(click);
     clearTimeout(click.timer);
     if (activate && !stale(click.item, click.id) && canActivate(click.item)) {
       options.onActivate?.(click.id);
@@ -255,11 +252,6 @@ export function bindVisualItemGestures(
 
   function clearPending(activate = false) {
     if (pending) settle(pending, activate);
-  }
-
-  function clearAllPending() {
-    clearPending();
-    for (const click of [...lingering]) settle(click, false);
   }
 
   /**
@@ -305,9 +297,7 @@ export function bindVisualItemGestures(
     if (item && canToggle(item)) {
       const pressedId = id(item);
       active.hold = setTimeout(() => {
-        if (
-          disposed || press !== active || !owns(item) || id(item) !== pressedId || !canToggle(item)
-        ) return;
+        if (press !== active || stale(item, pressedId) || !canToggle(item)) return;
         if (pending) {
           // Match the element AND the id: virtualized lists recycle nodes.
           if (pending.item === item && pending.id === pressedId) clearPending();
@@ -452,11 +442,9 @@ export function bindVisualItemGestures(
       clearPending();
       options.onToggle?.(targetId);
     } else {
-      if (pending && !pending.pairable && pending.item === item && pending.id === targetId) {
-        // A hold separated this click from the new one: keep its original deadline.
-        lingering.add(pending);
-        pending = undefined;
-      } else clearPending(true);
+      // A click that a hold made unpairable is flushed here: the same item is activated now
+      // instead of at its deadline. Only one click per item can be pending.
+      clearPending(true);
       if (stale(item, targetId)) return;
       const click: PendingClick = {
         item,
@@ -466,6 +454,14 @@ export function bindVisualItemGestures(
       };
       pending = click;
     }
+  }
+
+  /** True when a native control turns this key into its own click. */
+  function ownsKey(key: string, element: Element, item: Element): boolean {
+    const control = element.closest(nativeControl);
+    if (!control) return false;
+    // An anchor has no native Space activation: a pin-only anchor item handles Space itself.
+    return !(key === " " && control === item && control.localName === "a" && !canActivate(item));
   }
 
   function onKeyDown(event: KeyboardEvent) {
@@ -481,15 +477,15 @@ export function bindVisualItemGestures(
       consume(event);
       clearPending();
       if (!event.repeat) options.onToggle?.(id(item));
-    } else if (!isModified(event) && !element.closest(nativeControl)) {
-      const activates = canActivate(item);
-      if (!activates && !canToggle(item)) return;
+    } else if (!isModified(event) && !ownsKey(event.key, element, item)) {
+      if (!canActivate(item) && !canToggle(item)) return;
       consume(event);
       const targetId = id(item);
       clearPending(pending?.item !== item);
+      // Flushing may have run a callback that disabled or recycled this target.
       if (event.repeat || stale(item, targetId)) return;
-      if (activates) options.onActivate?.(targetId);
-      else options.onToggle?.(targetId);
+      if (canActivate(item)) options.onActivate?.(targetId);
+      else if (canToggle(item)) options.onToggle?.(targetId);
     }
   }
 
@@ -522,7 +518,7 @@ export function bindVisualItemGestures(
   }, capture);
   doc.defaultView?.addEventListener("blur", () => {
     clearPress();
-    clearAllPending();
+    clearPending();
   }, { signal: listeners.signal });
 
   return () => {
@@ -530,6 +526,6 @@ export function bindVisualItemGestures(
     listeners.abort();
     boundRoots.delete(root);
     clearPress();
-    clearAllPending();
+    clearPending();
   };
 }
