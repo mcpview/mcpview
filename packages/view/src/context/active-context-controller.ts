@@ -80,6 +80,17 @@ export interface ActiveContextController {
 // App instances share the transport queue even if an author accidentally makes
 // two controllers. Host replacement calls can never overtake one another.
 const queues = new WeakMap<ActiveContextHost, ActiveContextQueue>();
+// Each replacement overwrites the whole host context, so the ledger lives next
+// to the shared queue: it holds the controllers whose writes may still be what
+// the host holds (the writer of the latest acknowledged non-empty replacement
+// plus writers of later unconfirmed writes). An acknowledged empty write
+// empties it.
+const ledgers = new WeakMap<ActiveContextHost, Set<object>>();
+
+/** Test hook: how many controllers the App ledger still lists. Not public API. */
+export function activeContextOwnerCount(app: ActiveContextHost): number {
+  return ledgers.get(app)?.size ?? 0;
+}
 
 /** Keep this controller outside the render tree; hooks merely subscribe to it. */
 export function createActiveContextController(
@@ -91,10 +102,15 @@ export function createActiveContextController(
   let generation = 0;
   let disposed = false;
   let pendingCount = 0;
+  const owner = {};
   let base: ActiveContextSelection[] = [];
   let journal: JournalMutation[] = [];
   let mutationId = 0;
   let scopeClear: Promise<ActiveContextResult> | undefined;
+  // True while a previous scope's context may still be on the host because its
+  // cleanup could not run or failed. Gates conversation actions independently of
+  // the displayed error, which a scope change resets.
+  let staleHostContext = false;
   let tail: Promise<unknown> = Promise.resolve();
   let nextPresentation = 0;
   let lastPresentation = 0;
@@ -102,6 +118,8 @@ export function createActiveContextController(
   const listeners = new Set<(state: ActiveContextState) => void>();
   const queue = queues.get(app) ?? policy.createActiveContextQueue();
   queues.set(app, queue);
+  const owners = ledgers.get(app) ?? new Set<object>();
+  ledgers.set(app, owners);
   let state: ActiveContextState = {
     selections: [],
     desiredSelections: [],
@@ -111,8 +129,33 @@ export function createActiveContextController(
     error: null,
     evictedLabel: null,
   };
+  // While held, state still advances but subscribers hear about it afterwards.
+  let holding = false;
+  let heldDirty = false;
+  // Runs a whole transition with subscribers muted, then notifies exactly once.
+  // Reentrant calls from those subscribers therefore see the final state.
+  function transaction<T>(run: () => T): T {
+    if (holding) return run();
+    holding = true;
+    try {
+      return run();
+    } finally {
+      holding = false;
+      if (heldDirty) {
+        heldDirty = false;
+        notify();
+      }
+    }
+  }
   function publish(patch: Partial<ActiveContextState>) {
     state = { ...state, ...patch };
+    if (holding) {
+      heldDirty = true;
+      return;
+    }
+    notify();
+  }
+  function notify() {
     for (const listener of listeners) {
       // A UI listener is not part of a host transaction. A render exception must
       // never turn an acknowledged host write into a rejection or retry.
@@ -199,24 +242,57 @@ export function createActiveContextController(
     target: ActiveContextSelection[],
     actionGeneration: number,
     evictedLabel?: string | null,
+    onlyIfHostMayHoldContext = false,
   ): Promise<ActiveContextResult> {
     const presentation = ++nextPresentation;
     const supported = policy.canReplaceActiveContext(app.getHostCapabilities());
     publish({ supported });
-    if (!supported) return Promise.resolve("unsupported");
+    if (!supported) {
+      if (onlyIfHostMayHoldContext && hostMayHoldContext()) staleHostContext = true;
+      return Promise.resolve("unsupported");
+    }
     pendingCount++;
     publish({ pending: true });
     const operation = queue.run(async (): Promise<ActiveContextResult> => {
       try {
         if (actionGeneration !== generation) return "superseded";
+        // Decided here, not when queued: an earlier queued write may have been
+        // superseded and never reached the host, and another view's write may
+        // have replaced ours in the meantime.
+        if (onlyIfHostMayHoldContext && !hostMayHoldContext()) {
+          staleHostContext = false;
+          // Keep the journal: the clear's empty mutation already separates the
+          // scopes, and the new scope may have recorded pins since it was queued.
+          const stale = presentation >= lastPresentation;
+          if (stale) lastPresentation = presentation;
+          if (state.selections.length || state.evictedLabel !== null || (stale && state.failed)) {
+            publish({
+              // Another view replaced the host context: these are no longer confirmed.
+              selections: [],
+              evictedLabel: null,
+              ...(stale ? { failed: false, error: null } : {}),
+            });
+          }
+          return "cleared";
+        }
+        const ownedBefore = owners.has(owner);
+        owners.add(owner);
         const result = await policy.writeActiveContext(
           app,
           target.map((selection) => selection.item),
         );
+        if (onlyIfHostMayHoldContext && actionGeneration === generation) {
+          staleHostContext = result.result !== "shared" && result.result !== "cleared";
+        } else if (result.result === "shared" || result.result === "cleared") {
+          staleHostContext = false;
+        }
         if (result.result === "shared" || result.result === "cleared") {
+          owners.clear();
+          if (target.length > 0) owners.add(owner);
           // Once sent, an ACK remains host truth even if a root changed while
           // awaiting it. The queued new-root clear has not landed yet.
-          const status = presentation >= lastPresentation
+          const status = presentation >= lastPresentation &&
+              actionGeneration === generation
             ? {
               failed: false,
               error: null,
@@ -225,7 +301,19 @@ export function createActiveContextController(
             : {};
           if (presentation >= lastPresentation) lastPresentation = presentation;
           publish({ selections: target, ...status });
-        } else if (result.result === "error" && presentation >= lastPresentation) {
+        } else if (
+          result.result === "unsupported" ||
+          (result.result === "error" &&
+            (result.error?.code === "resource-too-large" ||
+              result.error?.code === "invalid-snapshot"))
+        ) {
+          // Rejected locally before any request: nothing new may have landed.
+          if (!ownedBefore) owners.delete(owner);
+        }
+        if (
+          result.result === "error" && presentation >= lastPresentation &&
+          actionGeneration === generation
+        ) {
           lastPresentation = presentation;
           publish({
             failed: true,
@@ -272,13 +360,50 @@ export function createActiveContextController(
   }
   function clear(): Promise<ActiveContextResult> {
     if (disposed) return Promise.resolve("superseded");
-    cancelPreviews();
+    return transaction(() => {
+      cancelPreviews();
+      try {
+        record(() => []);
+        return write([], generation, null);
+      } catch (cause) {
+        return Promise.resolve(failure(cause));
+      }
+    });
+  }
+  function hostMayHoldContext() {
+    return owners.has(owner);
+  }
+  // Fences the old scope: previews and local-only intent are discarded at once.
+  // The host is only cleared if this controller's own acknowledged or possibly
+  // delivered writes may still be there; that is decided when the clear reaches
+  // the shared transport queue, so it never erases another view's selection.
+  // Callers run it inside transaction() so subscribers only ever observe the
+  // finished transition, with the cleanup already holding its queue position.
+  function clearInactiveScope(): Promise<ActiveContextResult> {
     try {
-      record(() => []);
-      return write([], generation, null);
+      return clearInactiveScopeNow();
     } catch (cause) {
       return Promise.resolve(failure(cause));
     }
+  }
+  function clearInactiveScopeNow(): Promise<ActiveContextResult> {
+    if (journal.some((entry) => entry.provisional)) cancelPreviews();
+    if (!hostMayHoldContext() && pendingCount === 0) {
+      staleHostContext = false;
+      base = [];
+      journal = [];
+      setDesired([]);
+      const supported = policy.canReplaceActiveContext(app.getHostCapabilities());
+      if (
+        state.supported !== supported || state.selections.length || state.evictedLabel !== null ||
+        state.failed
+      ) {
+        publish({ supported, selections: [], evictedLabel: null, failed: false, error: null });
+      }
+      return Promise.resolve(supported ? "cleared" : "unsupported");
+    }
+    record(() => []);
+    return write([], generation, null, true);
   }
   function actionsForScope(actionScope: string): ActiveContextActions {
     const actionGeneration = generation;
@@ -598,7 +723,9 @@ export function createActiveContextController(
             });
           }
           const outcome = await queue.run(() => {
-            if (!current() || state.failed) return Promise.resolve("cancel");
+            if (!current() || state.failed || staleHostContext) {
+              return Promise.resolve("cancel");
+            }
             if (state.pending) return Promise.resolve("retry");
             action();
             return Promise.resolve("sent");
@@ -623,7 +750,10 @@ export function createActiveContextController(
       generation++;
       // Root intent is cleared immediately. Confirmed old chips remain until
       // the clear ACK, including when the clear fails and can be retried.
-      scopeClear = clear();
+      transaction(() => {
+        if (state.failed || state.error !== null) publish({ failed: false, error: null });
+        scopeClear = clearInactiveScope();
+      });
     },
     scopeVersion: () => generation,
     clearPreviousScope: () => scopeClear,
@@ -640,9 +770,24 @@ export function createActiveContextController(
     },
     async dispose() {
       if (disposed) return "superseded";
-      const result = clear();
-      disposed = true;
-      return await result;
+      // Revoke public actions and invalidate queued ones (the generation bump
+      // makes them skip dispatch) before any subscriber hears about cleanup,
+      // which is built on the new generation and so stays eligible.
+      const cleanup = transaction(() => {
+        disposed = true;
+        generation++;
+        // The previous failure belongs to the departing scope; a teardown error
+        // is published by the cleanup itself when it occurs.
+        if (state.failed || state.error !== null) publish({ failed: false, error: null });
+        return scopeClear = clearInactiveScope();
+      });
+      try {
+        return await cleanup;
+      } finally {
+        // Nothing of this controller can be written after its teardown settles,
+        // so it must not stay in the App ledger, whatever the outcome.
+        owners.delete(owner);
+      }
     },
     actionsForScope,
     reconcileHostRemoval: (ids) => {
