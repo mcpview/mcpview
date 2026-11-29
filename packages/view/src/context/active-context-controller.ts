@@ -216,8 +216,8 @@ export function createActiveContextController(
         // superseded and never reached the host, and another view's write may
         // have replaced ours in the meantime.
         if (onlyIfHostMayHoldContext && !hostMayHoldContext()) {
-          base = [];
-          journal = [];
+          // Keep the journal: the clear's empty mutation already separates the
+          // scopes, and the new scope may have recorded pins since it was queued.
           if (state.evictedLabel !== null) publish({ evictedLabel: null });
           return "cleared";
         }

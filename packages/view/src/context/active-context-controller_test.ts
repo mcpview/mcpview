@@ -432,3 +432,24 @@ Deno.test("controller rejects oversized attachment visibly and preserves confirm
   await a.activate({ ...item("a"), resource: undefined });
   assertEquals(c.getSnapshot().selections[0].item.resource, undefined);
 });
+
+Deno.test("a skipped scope clear keeps the pins made in the new scope", async () => {
+  const h = sharedHost();
+  const { c, a } = await emptyAcknowledged(h);
+  const other = createActiveContextController(h.app, "other", createActiveContextPolicy(config));
+  const gate = h.gate(3);
+  const theirs = other.actionsForScope("other").activate(item("theirs"));
+  const mine = a.activate(item("mine"));
+  c.setScope("two");
+  // Pinned while the old scope's clear still waits in the shared queue.
+  const b = c.actionsForScope("two");
+  const first = b.activate(item("b1"));
+  gate.resolve({});
+  assertEquals(await theirs, "context");
+  assertEquals(await mine, "superseded");
+  assertEquals(await c.clearPreviousScope(), "cleared");
+  await first;
+  await b.activate(item("b2"));
+  assertEquals(c.getSnapshot().selections.map((s) => s.item.id), ["b1", "b2"]);
+  assertEquals(c.getSnapshot().desiredSelections.map((s) => s.item.id), ["b1", "b2"]);
+});
