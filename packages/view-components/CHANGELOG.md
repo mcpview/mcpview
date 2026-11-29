@@ -10,6 +10,16 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Visual item gestures: a pending click no longer opens a row that became disabled or was detached
+  from the document before its timer fired or before it was flushed. A click separated from its
+  second click by a long press on another item keeps its original deadline instead of firing early
+  when the same item is clicked again.
+- `visualItemProps` for pin-only items (a `pinned`/`pressed` state without `activation`) exposes
+  `aria-pressed` again, and those items toggle on Enter, Space and assistive-technology clicks
+  (`detail` 0). Pointer clicks still do nothing; double-click and long press toggle. Items with an
+  activation never get `aria-pressed`.
+- The README pin status example combines `useId()` with a per-mount counter, since `useId()` values
+  repeat across Preact roots.
 - Visual item gestures: flushing a pending click no longer activates a target that was detached or
   recycled by the flushed callback (click and Enter/Space paths). A long press on one item makes an
   earlier pending click ineligible for double-click pairing, and a long press on a recycled node
@@ -19,13 +29,13 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
-- `visualItemProps` no longer sets `aria-pressed`. A row that opens a detail on click, Enter or
-  Space and pins on Shift+Space, double-click or long press is not a toggle button, so the pressed
-  state misdescribed it. It now sets `data-visual-pinned="true|mixed|false"` and, with the new
-  `pinnedStatusId`, `aria-describedby` so the app can expose the pin status as text. Offer the
-  accessible toggle with `ContextPinButton` beside the item. The `pressed` option is renamed
-  `pinned`; `pressed` still works but is deprecated. Update CSS or tests that read `aria-pressed` on
-  these items.
+- `visualItemProps` no longer sets `aria-pressed` on items that have an `activation`. A row that
+  opens a detail on click, Enter or Space and pins on Shift+Space, double-click or long press is not
+  a toggle button, so the pressed state misdescribed it. It now sets
+  `data-visual-pinned="true|mixed|false"` and, with the new `pinnedStatusId`, `aria-describedby` so
+  the app can expose the pin status as text. Offer the accessible toggle with `ContextPinButton`
+  beside the item. The `pressed` option is renamed `pinned`; `pressed` still works but is
+  deprecated. Update CSS or tests that read `aria-pressed` on these items.
 - `MCP_VIEW_CONTEXT_ROW_CSS` outlines `.mcp-view-context-row-outline` from `data-visual-pinned` as
   well as `aria-pressed`.
 

@@ -462,9 +462,9 @@ Deno.test("a completed hold on another item prevents click pairing", async () =>
   h.click(h.a);
   const early = h.output();
   assert(!early.includes("toggle:a"), early.join());
-  assertEquals(early, ["toggle:b", "activate:a"]);
+  assertEquals(early, ["toggle:b"]);
   await wait(260);
-  assertEquals(h.output(), ["activate:a"]);
+  assertEquals(h.output(), ["activate:a", "activate:a"]);
   h.detach();
 });
 
@@ -530,4 +530,139 @@ Deno.test("timing options apply defaults only to undefined", async () => {
   assertThrows(() => bindVisualItemGestures(root, { doubleClickDelayMs: bad }), RangeError);
   assertThrows(() => bindVisualItemGestures(root, { holdDelayMs: bad }), RangeError);
   bindVisualItemGestures(root, { doubleClickDelayMs: undefined, holdDelayMs: undefined })();
+});
+
+function key(dom: { Event: typeof Event }, element: Element, init: Record<string, unknown>) {
+  return element.dispatchEvent(
+    Object.assign(
+      new dom.Event("keydown", { bubbles: true, cancelable: true }),
+      init,
+    ) as unknown as Event,
+  );
+}
+
+Deno.test("items that can toggle but not activate are true toggle buttons", async (test) => {
+  const { parseHTML } = await import("npm:linkedom@0.18.12");
+  const setup = (delay = 500) => {
+    const dom = parseHTML(`
+      <html><body><section>
+        <div role="button" tabindex="0" data-visual-item="p" data-visual-no-activate>P</div>
+        <button data-visual-item="n" data-visual-no-activate>N</button>
+        <div role="button" tabindex="0" data-visual-item="o">O</div>
+      </section></body></html>
+    `);
+    const root = (dom.document as unknown as Document).querySelector("section")!;
+    const seen: string[] = [];
+    const detach = bindVisualItemGestures(root, {
+      onActivate: (id) => seen.push(`activate:${id}`),
+      onToggle: (id) => seen.push(`toggle:${id}`),
+      doubleClickDelayMs: delay,
+      holdDelayMs: 30,
+    });
+    const click = (element: Element, detail: number) =>
+      element.dispatchEvent(
+        Object.assign(
+          new dom.Event("click", { bubbles: true, cancelable: true }),
+          { detail },
+        ) as unknown as Event,
+      );
+    const pointer = (element: Element, type: string) =>
+      element.dispatchEvent(
+        Object.assign(new dom.Event(type, { bubbles: true, cancelable: true }), {
+          button: 0,
+          clientX: 5,
+          clientY: 5,
+          pointerId: 1,
+          pointerType: "mouse",
+          isPrimary: true,
+        }) as unknown as Event,
+      );
+    const q = (id: string) => root.querySelector(`[data-visual-item="${id}"]`)!;
+    return { dom, seen, detach, click, pointer, q };
+  };
+  await test.step("Enter, Space and detail-0 clicks toggle", () => {
+    const h = setup();
+    key(h.dom, h.q("p"), { key: "Enter" });
+    key(h.dom, h.q("p"), { key: " " });
+    h.click(h.q("n"), 0);
+    assertEquals(h.seen, ["toggle:p", "toggle:p", "toggle:n"]);
+    h.detach();
+  });
+  await test.step("a single pointer click does nothing and a double-click toggles once", async () => {
+    const h = setup(40);
+    h.click(h.q("p"), 1);
+    await wait(80);
+    assertEquals(h.seen, []);
+    h.click(h.q("p"), 1);
+    h.click(h.q("p"), 2);
+    await wait(80);
+    assertEquals(h.seen, ["toggle:p"]);
+    h.detach();
+  });
+  await test.step("a long press toggles once", async () => {
+    const h = setup();
+    h.pointer(h.q("p"), "pointerdown");
+    await wait(70);
+    h.pointer(h.q("p"), "pointerup");
+    assertEquals(h.seen, ["toggle:p"]);
+    h.detach();
+  });
+  await test.step("items with an activation keep Enter as activation", () => {
+    const h = setup();
+    key(h.dom, h.q("o"), { key: "Enter" });
+    assertEquals(h.seen, ["activate:o"]);
+    h.detach();
+  });
+});
+
+Deno.test("a pending click is dropped when its row became disabled", async () => {
+  const h = await timingHarness({ holdDelayMs: 30, doubleClickDelayMs: 120 });
+  h.click(h.a);
+  h.pointer(h.b, "pointerdown");
+  h.a.setAttribute("aria-disabled", "true");
+  await wait(60);
+  h.pointer(h.b, "pointerup");
+  await wait(150);
+  assertEquals(h.output(), ["toggle:b"]);
+  h.detach();
+});
+
+Deno.test("flushing a click never opens a row of a detached list", async () => {
+  const options: Parameters<typeof bindVisualItemGestures>[1] = { doubleClickDelayMs: 500 };
+  const h = await timingHarness(options);
+  h.detach();
+  const seen: string[] = [];
+  const root = h.a.parentElement!;
+  options.onToggle = () => {};
+  options.onActivate = (id) => {
+    seen.push(id);
+    root.remove();
+  };
+  const detach = bindVisualItemGestures(root, options);
+  h.click(h.a);
+  options.doubleClickDelayMs = 0;
+  h.click(h.b);
+  await wait(30);
+  assertEquals(seen, ["a"]);
+  detach();
+});
+
+Deno.test("a click separated from its pair by a hold keeps its own deadline", async () => {
+  const h = await timingHarness({ holdDelayMs: 30, doubleClickDelayMs: 200 });
+  h.click(h.a);
+  await wait(10);
+  h.pointer(h.b, "pointerdown");
+  await wait(50);
+  h.pointer(h.b, "pointerup");
+  assertEquals(h.output(), ["toggle:b"]);
+  await wait(40);
+  h.pointer(h.a, "pointerdown");
+  h.pointer(h.a, "pointerup");
+  h.click(h.a);
+  assertEquals(h.output(), []);
+  await wait(130);
+  assertEquals(h.output(), ["activate:a"]);
+  await wait(150);
+  assertEquals(h.output(), ["activate:a"]);
+  h.detach();
 });

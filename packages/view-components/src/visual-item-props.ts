@@ -8,8 +8,10 @@ export interface VisualItemPropsOptions {
   };
   /**
    * Context pin state. Enables the toggle gestures (Shift+Space, double-click, long press).
-   * It is exposed as `data-visual-pinned`, never as `aria-pressed`: the item's own activation
-   * opens a detail, so it is not a toggle button.
+   * It is exposed as `data-visual-pinned`. An item with an `activation` opens a detail, so it is
+   * not a toggle button and never gets `aria-pressed`. An item without an `activation` is a true
+   * toggle button: Enter, Space and assistive-technology clicks toggle it and it exposes
+   * `aria-pressed`. A single pointer click does nothing; double-click and long press toggle.
    */
   pinned?: boolean | "mixed";
   /** @deprecated Use `pinned`. */
@@ -41,6 +43,7 @@ export function visualItemProps({
   role: "button" | undefined;
   tabIndex: number | undefined;
   "aria-label": string | undefined;
+  "aria-pressed"?: boolean | "mixed";
   "aria-describedby"?: string;
   "aria-keyshortcuts": string | undefined;
   "aria-expanded": boolean | undefined;
@@ -63,6 +66,7 @@ export function visualItemProps({
     "aria-expanded": activation?.expanded,
     "aria-controls": activation?.controls,
     title: activation?.label,
+    ...(canToggle && !activation ? { "aria-pressed": state } : {}),
     ...(canToggle && pinnedStatusId !== undefined ? { "aria-describedby": pinnedStatusId } : {}),
   };
 }
