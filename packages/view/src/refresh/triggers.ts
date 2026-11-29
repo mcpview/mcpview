@@ -12,9 +12,9 @@ const MAX_TIMER_MS = 2 ** 31 - 1;
 
 /**
  * Call `refresher.refresh("passive")` on window focus, on `visibilitychange` and on the opt-in
- * timer. Each time, nothing runs unless the document is `visible`; a held engine skips the call
- * itself (`hold()` on the engine replaces the former `isHeld` option). Returns a function that removes the listeners and the
- * timer; calling it twice is safe.
+ * timer. Each time, nothing runs unless the document is `visible`, and a held engine skips the
+ * call itself. Returns a function that removes the listeners and the timer; calling it twice is
+ * safe.
  *
  * Throws an `MCPViewError` with code `INVALID_REFRESH_OPTIONS` when `intervalMs` is not a finite
  * number above zero and at most 2147483647.
