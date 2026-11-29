@@ -33,6 +33,11 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   actions (they resolve `"superseded"`) while its own cleanup stays eligible, so a closing view
   cannot overwrite another view's pin.
 
+- A scope cleanup that is unsupported or fails keeps conversation actions blocked until a write
+  reaches the host or the cleanup is skipped, even after the scope change reset the displayed error.
+  Disposal now resets the previous failure inside its transaction, and a disposed controller leaves
+  the App ownership ledger when its teardown settles, including on failure.
+
 ## [0.11.1] - 2026-11-26
 
 ### Added

@@ -1,5 +1,8 @@
 import { assertEquals } from "@std/assert";
-import { createActiveContextController } from "./active-context-controller.ts";
+import {
+  activeContextOwnerCount,
+  createActiveContextController,
+} from "./active-context-controller.ts";
 import { createActiveContextPolicy } from "./active-context.ts";
 import { config, host, item } from "./testing/fixtures_test.ts";
 function deferred<T>() {
@@ -693,4 +696,60 @@ Deno.test("a late error from the old scope does not mark the new scope failed", 
   await c.clearPreviousScope();
   assertEquals(c.getSnapshot().failed, false);
   assertEquals(c.getSnapshot().error, null);
+});
+
+const oversized = {
+  uri: "local:x",
+  mimeType: "text/plain",
+  bytes: new Uint8Array(21),
+};
+
+Deno.test("an unsupported cleanup keeps conversation actions blocked while the old context may remain", async () => {
+  const h = sharedHost();
+  const c = createActiveContextController(h.app, "one", createActiveContextPolicy(config));
+  const a = c.actionsForScope("one");
+  assertEquals(await a.activate(item("a")), "context");
+  assertEquals(await a.activate({ ...item("big"), resource: oversized }), "none");
+  h.capabilities(false);
+  c.setScope("two");
+  assertEquals(await c.clearPreviousScope(), "unsupported");
+  h.capabilities(true);
+  let sent = 0;
+  const next = c.actionsForScope("two");
+  assertEquals(await next.runConversation(() => sent++, Promise.resolve(true)), false);
+  assertEquals(sent, 0);
+  // A retry that reaches the host replaces the old context and unblocks.
+  assertEquals(await c.retry(), "cleared");
+  assertEquals(await next.runConversation(() => sent++, Promise.resolve(true)), true);
+  assertEquals(sent, 1);
+});
+
+Deno.test("disposal resets the previous failure before its first notification", async () => {
+  const h = sharedHost();
+  const c = createActiveContextController(h.app, "one", createActiveContextPolicy(config));
+  const a = c.actionsForScope("one");
+  assertEquals(await a.activate(item("a")), "context");
+  assertEquals(await a.activate({ ...item("big"), resource: oversized }), "none");
+  assertEquals(c.getSnapshot().failed, true);
+  const gate = h.gate(2);
+  const seen: boolean[] = [];
+  c.subscribe((s) => seen.push(s.failed));
+  const disposal = c.dispose();
+  assertEquals(seen[0], false);
+  gate.resolve({});
+  assertEquals(await disposal, "cleared");
+  assertEquals(seen.includes(true), false);
+});
+
+Deno.test("a disposed controller leaves the App ledger once its teardown settles, even on failure", async () => {
+  const h = sharedHost();
+  for (let i = 0; i < 3; i++) {
+    const c = createActiveContextController(h.app, "one", createActiveContextPolicy(config));
+    const pin = c.actionsForScope("one").activate(item("a"));
+    await tick();
+    h.app.updateModelContext = () => Promise.reject(new Error("timeout"));
+    await pin;
+    await c.dispose();
+  }
+  assertEquals(activeContextOwnerCount(h.app), 0);
 });

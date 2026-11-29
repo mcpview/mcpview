@@ -87,6 +87,11 @@ const queues = new WeakMap<ActiveContextHost, ActiveContextQueue>();
 // empties it.
 const ledgers = new WeakMap<ActiveContextHost, Set<object>>();
 
+/** Test hook: how many controllers the App ledger still lists. Not public API. */
+export function activeContextOwnerCount(app: ActiveContextHost): number {
+  return ledgers.get(app)?.size ?? 0;
+}
+
 /** Keep this controller outside the render tree; hooks merely subscribe to it. */
 export function createActiveContextController(
   app: ActiveContextHost,
@@ -102,6 +107,10 @@ export function createActiveContextController(
   let journal: JournalMutation[] = [];
   let mutationId = 0;
   let scopeClear: Promise<ActiveContextResult> | undefined;
+  // True while a previous scope's context may still be on the host because its
+  // cleanup could not run or failed. Gates conversation actions independently of
+  // the displayed error, which a scope change resets.
+  let staleHostContext = false;
   let tail: Promise<unknown> = Promise.resolve();
   let nextPresentation = 0;
   let lastPresentation = 0;
@@ -238,7 +247,10 @@ export function createActiveContextController(
     const presentation = ++nextPresentation;
     const supported = policy.canReplaceActiveContext(app.getHostCapabilities());
     publish({ supported });
-    if (!supported) return Promise.resolve("unsupported");
+    if (!supported) {
+      if (onlyIfHostMayHoldContext && hostMayHoldContext()) staleHostContext = true;
+      return Promise.resolve("unsupported");
+    }
     pendingCount++;
     publish({ pending: true });
     const operation = queue.run(async (): Promise<ActiveContextResult> => {
@@ -248,6 +260,7 @@ export function createActiveContextController(
         // superseded and never reached the host, and another view's write may
         // have replaced ours in the meantime.
         if (onlyIfHostMayHoldContext && !hostMayHoldContext()) {
+          staleHostContext = false;
           // Keep the journal: the clear's empty mutation already separates the
           // scopes, and the new scope may have recorded pins since it was queued.
           const stale = presentation >= lastPresentation;
@@ -268,6 +281,11 @@ export function createActiveContextController(
           app,
           target.map((selection) => selection.item),
         );
+        if (onlyIfHostMayHoldContext && actionGeneration === generation) {
+          staleHostContext = result.result !== "shared" && result.result !== "cleared";
+        } else if (result.result === "shared" || result.result === "cleared") {
+          staleHostContext = false;
+        }
         if (result.result === "shared" || result.result === "cleared") {
           owners.clear();
           if (target.length > 0) owners.add(owner);
@@ -371,6 +389,7 @@ export function createActiveContextController(
   function clearInactiveScopeNow(): Promise<ActiveContextResult> {
     if (journal.some((entry) => entry.provisional)) cancelPreviews();
     if (!hostMayHoldContext() && pendingCount === 0) {
+      staleHostContext = false;
       base = [];
       journal = [];
       setDesired([]);
@@ -704,7 +723,9 @@ export function createActiveContextController(
             });
           }
           const outcome = await queue.run(() => {
-            if (!current() || state.failed) return Promise.resolve("cancel");
+            if (!current() || state.failed || staleHostContext) {
+              return Promise.resolve("cancel");
+            }
             if (state.pending) return Promise.resolve("retry");
             action();
             return Promise.resolve("sent");
@@ -755,9 +776,18 @@ export function createActiveContextController(
       const cleanup = transaction(() => {
         disposed = true;
         generation++;
+        // The previous failure belongs to the departing scope; a teardown error
+        // is published by the cleanup itself when it occurs.
+        if (state.failed || state.error !== null) publish({ failed: false, error: null });
         return scopeClear = clearInactiveScope();
       });
-      return await cleanup;
+      try {
+        return await cleanup;
+      } finally {
+        // Nothing of this controller can be written after its teardown settles,
+        // so it must not stay in the App ledger, whatever the outcome.
+        owners.delete(owner);
+      }
     },
     actionsForScope,
     reconcileHostRemoval: (ids) => {
