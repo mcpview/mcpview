@@ -21,7 +21,8 @@ export type MCPViewErrorCode =
   | "HANDSHAKE_NO_CAPABILITIES"
   | "NO_PARENT_WINDOW"
   | "UNKNOWN_VIEW"
-  | "ROUTER_NOT_INITIALIZED";
+  | "ROUTER_NOT_INITIALIZED"
+  | "INVALID_REFRESH_OPTIONS";
 
 export interface MCPViewErrorData {
   readonly code: MCPViewErrorCode;

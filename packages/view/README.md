@@ -73,7 +73,8 @@ result for arrays, primitives or null; their presence never enables legacy text 
 - `@mcpview/components` owns component catalogs, surface mounting, generic presentation roles, the
   ERPNext-inspired theme, Preact bindings, and the Deno/JSR result-viewer scaffold.
 - `@mcpview/view` owns only the iframe lifecycle, routing, results, events, tools, sampling, and
-  optional React adapter, plus the renderer-neutral active-context engine.
+  optional React adapter, plus the renderer-neutral active-context engine and, under
+  `@mcpview/view/refresh`, the viewer data-refresh engine. Neither subpath loads the App lifecycle.
 
 Domain rendering stays in the owning MCP App. The generic component package deliberately contains no
 CAD, Modelica, FEA, SysML, ERP, or other domain viewer.
@@ -159,7 +160,7 @@ fallback is explicitly requested. Neither helper prefers model-facing text over 
 
 For an executable two-view core bundle, see [`examples/basic`](./examples/basic/README.md). Run the
 componentized result-viewer generator from JSR with
-`deno run -A jsr:@mcpview/components@0.15.0/scaffold result-viewer <target>`. The Deno-only scaffold
+`deno run -A jsr:@mcpview/components@0.15.2/scaffold result-viewer <target>`. The Deno-only scaffold
 is deliberately absent from the npm package.
 
 ## Active context
@@ -214,3 +215,90 @@ host-removal event wiring; an App can route explicit removed IDs to
 `controller.reconcileHostRemoval(ids)`.
 [ADR 0006](./docs/decision-records/0006-active-context-contract.md) remains Proposed. Teardown
 cleanup is best-effort and cannot guarantee that a host discards context after the view closes.
+
+## Data refresh
+
+Import the optional engine from `@mcpview/view/refresh`. It keeps the data on screen current when
+the host does not push a new tool result. It never loads `@modelcontextprotocol/ext-apps`: the view
+supplies the read, and the engine only decides when to call it and whether to keep the answer.
+
+The view builds the read from a tool it knows and arguments it validated. Never pass a tool name
+taken from a result to `callServerTool` unchecked. `readOnlyHint` is not a guarantee, and the server
+checks every call regardless of what the view believes about the tool.
+
+```ts
+import { App } from "@modelcontextprotocol/ext-apps";
+import type { CallToolResult } from "@modelcontextprotocol/client";
+import { bindRefreshTriggers, createViewerRefresh } from "@mcpview/view/refresh";
+
+const refresher = createViewerRefresh<CallToolResult>({
+  isSupported: () => app.getHostCapabilities()?.serverTools !== undefined,
+  onResult: (result) => render(result.structuredContent),
+  onState: (state) => showStatus(state), // idle | refreshing | failed (keep the old values)
+});
+const unbind = bindRefreshTriggers(refresher);
+
+// The host pushed a result: say how to read it again (the tool is fixed by the view).
+app.ontoolresult = (result) => {
+  render(result.structuredContent);
+  const filters = parseFilters(result.structuredContent); // validated by the view, or undefined
+  // Nothing to read again: pass undefined so the previous target is not kept.
+  refresher.setRead(
+    filters === undefined
+      ? undefined
+      : (signal) => app.callServerTool({ name: "list_orders", arguments: filters }, { signal }),
+  );
+};
+
+// The user asked for a refresh.
+refreshButton.onclick = () => refresher.refresh("manual");
+
+// Teardown.
+unbind();
+refresher.dispose();
+```
+
+The example is for a view that creates its own `App`. With `createMcpApp`, do not assign
+`ctx.app.ontoolresult`, which would replace the framework's dispatcher: call `setRead()` from the
+`onToolResult` option instead.
+
+`App.callServerTool(params, options)` takes a `RequestOptions` as second argument; its `signal`
+cancels the request when the answer is no longer wanted.
+
+Wrap a drag or a batch of queued writes in `hold()`:
+
+```ts
+const release = refresher.hold(); // drag starts, or writes are queued
+// ... later, once the drag ended or every write is confirmed:
+release();
+await refresher.refresh("after-write");
+```
+
+`hold()` invalidates the read in flight, so it cannot overwrite the local change, and nothing reads
+until every hold is released. While held, passive triggers are skipped (`held`), and `manual` and
+`after-write` calls wait for the last release, then share one read. Call
+`refresher.refresh("after-write")` once the writes are confirmed: it invalidates at once, then reads
+one time. An awaited `manual` or `after-write` call reports the read that includes its write: if a
+newer `after-write` or a hold takes its read over, the call resolves with the outcome of the read
+that replaces it, so `applied` means that a read started after the write is on screen. A failed
+refresh never calls `onResult`, so the values on screen stay. Keep `onResult` synchronous where you
+can, since the engine cannot cancel a rendering already under way, and never await `refresh()` from
+inside it. Passive triggers (focus, visibility, optional timer) are skipped while the engine is
+held, while a read is pending, or within `floorMs` of the last read. Rules a viewer must apply on
+its side:
+
+- `invalidate()` alone does not block passive reads. Wrap a pending server-side commit or a
+  read-back delay in `hold()`, then `release()` and `refresh("after-write")`; otherwise a passive
+  read can start in the delay and apply pre-commit data.
+- `hold()` aborts a passive read already in flight, and `release()` starts nothing when no call
+  waits. When a drag is cancelled without a write, call `refresh("manual")` after the release.
+- `refresh("after-write")` resolves `skipped` `unsupported` while `isSupported()` is false, and
+  nothing stays pending. If the post-write read is mandatory, retry it once the capability returns.
+- Map the outcomes explicitly: `applied` is fresh, `superseded` means newer data is already on
+  screen (for example a host push), only `failed` is an error, and `skipped` needs its own handling
+  by `reason`.
+- `timeoutMs` (default 15000) is the engine expiry, separate from any timeout of the view's own tool
+  call. Pass the same value when the view already uses a shorter one.
+
+[ADR 0007](./docs/decision-records/0007-viewer-data-refresh.md) records the design, and the
+[refresh demo](./examples/refresh-demo/README.md) shows it in a chat host.
