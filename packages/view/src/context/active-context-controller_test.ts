@@ -548,9 +548,12 @@ Deno.test("a subscriber restoring a pin while a preview is cancelled by a root c
   const other = createActiveContextController(h.app, "other", createActiveContextPolicy(config));
   assertEquals(await other.actionsForScope("other").activate(item("theirs")), "context");
   a.previewToggle(item("p"));
+  let restored = false;
   let pinned: Promise<unknown> | undefined;
   c.subscribe(() => {
-    if (!pinned && c.scopeVersion() === 1) {
+    // Guard before calling: activate() notifies subscribers synchronously.
+    if (!restored && c.scopeVersion() === 1) {
+      restored = true;
       pinned = c.actionsForScope("two").activate(item("fresh"));
     }
   });
