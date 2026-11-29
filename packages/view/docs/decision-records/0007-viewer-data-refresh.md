@@ -8,16 +8,18 @@ ADR 0002. View ADR 0001 §7 (no automatic refresh on every tool result) still ap
 ## Context
 
 A view shows the result of one tool call and gets old. Nothing pushes new data to the existing
-views, so they call the read tool again, for example when the user comes back to the window. Each
+views, so they call a read tool again, for example when the user comes back to the window. Each
 server writes this itself. The ERPNext pilot (github.com/Casys-AI/mcp-erpnext) and a second,
 React-based server each carry a version, and they have diverged: the pilot's drops out-of-order
 responses, the other does not. `mcpview` has no such engine.
 
-Two facts shape the design:
+Three facts shape the design:
 
-- The refresh request (tool name and arguments) travels inside a tool result. For the view it is
-  untrusted input: a server bug, or upstream data reaching that field, could name a tool that
-  writes.
+- Existing views read a refresh request (tool name and arguments) from a tool result. For a view
+  this is untrusted input. A list of allowed tool names does not make it safe: with an allowed tool,
+  changing one identifier reads another document.
+- The read can legitimately use another tool than the call that produced the view. After creating a
+  document, a view re-reads it with the matching `get` tool.
 - Most pilot views use the `ext-apps` `App` directly, not `createMcpApp`. A refresh engine tied to
   `createMcpApp` or `startSurfaceApp` would not reach them.
 
@@ -25,51 +27,66 @@ A host push into a composed view (issue 68) was closed as not planned.
 
 ## Decision
 
+### The view owns the read
+
+The engine receives a function, `read(signal)`. The view builds it from a tool it knows and
+arguments it has validated for the document on screen. The engine knows no tool name and no
+argument: it only decides when to call `read` and whether to keep the answer.
+
+A view that supplies no `read` is never refreshed. A request carried by a result is information the
+view may use after checking it, not an order.
+
+### Transitions
+
+- **New host result.** In one step, the read in flight is invalidated and the target is replaced. If
+  the new result yields no target, the target is cleared. A target kept from an earlier result would
+  bring the previous document back.
+- **Confirmed write.** The view invalidates the read in flight at once, then asks for one rerun when
+  it is ready. Older values must not come back in between.
+- **Late answers.** A response or an error from an invalidated read is ignored. After `dispose()`,
+  everything is ignored.
+
 ### Behaviour
 
-- **Opt-in by the server.** A result without a refresh request is never refreshed.
-- **Triggers.** On by default: the window regains focus or becomes visible. Always available: a
-  manual `refresh()`. Forced: after a write the view itself made. Opt-in: a timer. Nothing runs
-  while the document is hidden.
-- **Failure.** The values on screen stay. The engine reports a coded status, for example
-  `unsupported`, `tool-not-allowed`, `timeout` or `failed`. An `isError` result never replaces data.
-- **Ordering.** One call in flight per instance. A result pushed by the host invalidates it, so a
-  late response is dropped. Forced requests made during a call collapse into one rerun.
-- **Lifecycle.** Each call has a timeout. After `dispose()`, late responses are ignored.
+- **Triggers stay under the view's control.** A separate, optional binding connects focus,
+  visibility and an opt-in timer. The view can hold a refresh back, for example while the user drags
+  a card or while writes are queued. Nothing runs while the document is hidden.
+- **Floor.** Two seconds between two refreshes caused by focus or visibility. A manual refresh and
+  the reread after a write ignore it.
+- **One call in flight per instance.** Forced requests made during a call collapse into one rerun.
+- **Timeout.** 15 seconds by default, configurable, passed on through the signal. A local expiry
+  does not prove that the server stopped working.
+- **Failure.** The values on screen stay. The engine reports a coded status, for example `timeout`
+  or `failed`. An `isError` result never replaces data. A host that does not announce `serverTools`
+  gets no refresh, reported as `unsupported`.
 
-### Safety
+### What this does not guarantee
 
-Neither layer relies on the other, or on the host.
-
-1. **View.** `allowedTools` is required and set in the view's own code. A request naming any other
-   tool is refused with `tool-not-allowed`. A tool list carried by the result is not an independent
-   check. Arguments must be plain JSON within a size limit.
-2. **Server.** The helper that attaches a request accepts a target only if it is declared
-   `readOnlyHint: true` and not destructive. A mutating call is never replayed.
-
-App-only visibility hides a tool from the model; it does not stop a call by name
-(`registerAppOnlyTool`). The Compose local host already filters calls by tool name; this design does
-not assume other hosts do.
+`readOnlyHint` is what a tool declares about itself, not a proof. The server checks access rights on
+every call, including each refresh. The engine narrows what a view can get wrong; it does not
+replace those checks.
 
 ### Slices
 
-1. **Engine, `@mcpview/view/refresh`.** Framework-neutral, no server or wire change. The view
-   supplies `callTool`, `allowedTools` and the request it read from its result, so it works with a
-   plain `App`. Port the pilot's sequencing, not only the throttle gate named in view ADR 0002. A
-   separate small binding connects focus, visibility and the optional timer.
-2. **Format and server helper.** `_meta["dev.mcpview/refresh"]` holding
-   `{ version: 1, toolName, arguments }`, read and written by `@mcpview/contracts`, plus the server
-   helper above. `_meta` because some hosts show `structuredContent` to the model. Root ADR 0002
-   conditions this move on the host matrix confirming that hosts relay `_meta` to views.
-3. **Later, on demand.** A `startSurfaceApp` option, a React hook, and a shared per-frame scheduler.
+1. **Engine, `@mcpview/view/refresh`.** Framework-neutral, no server or wire change, usable with a
+   plain `App`. Port the pilot's sequencing, not only the throttle gate named in view ADR 0002.
+   Before the API is fixed, prove it on two cases: a board that defers reads during drag and queued
+   writes, and a slow read that must not overwrite a newer host result.
+2. **Later: format and server helper.** A shared request block, `_meta["dev.mcpview/refresh"]` =
+   `{ version: 1, toolName, arguments }`, in `@mcpview/contracts`, and a server helper that attaches
+   it only for a target declared `readOnlyHint: true` and not destructive. It can wait: the pilot
+   already carries its own block in `_meta`. Root ADR 0002 conditions this move on hosts being
+   confirmed to relay `_meta` to views.
+3. **Later, on demand.** A `startSurfaceApp` option and a React hook.
 
 Illustrative shape for slice 1; names are not final:
 
 ```ts
-const refresher = createViewerRefresh({ callTool, allowedTools, onResult, onStatus });
-refresher.setRequest(request); // read from the tool result
-refresher.invalidate(); // the host pushed a newer result
-await refresher.refresh(); // manual
+const refresher = createViewerRefresh({ onResult, onStatus, timeoutMs });
+// New host result: the view builds the read, or passes undefined.
+refresher.setRead((signal) => callTool("invoice_get", { name }, signal));
+refresher.invalidate(); // a write was confirmed
+await refresher.refresh({ force: true }); // read once more
 refresher.dispose();
 ```
 
@@ -80,15 +97,14 @@ navigation enrichment.
 
 ## Open questions
 
-- Several views in one frame (a Code Mode board) all refresh on the same focus event. Is a shared
-  concurrency limit needed, and from how many views?
-- The existing views ignore the minimum interval on focus and visibility. Keep that, or set a short
-  floor so that repeated clicks do not repeat calls?
-- Default timeout value.
-- Which hosts announce `serverTools`, and which relay `_meta` to views.
+- Several views in one frame (a Code Mode board) refresh on the same focus event. Slice 1 has no
+  shared scheduler; measure latency and refusals on a board before adding a limit.
+- Which chat hosts announce `serverTools`, and which relay `_meta` to views. The Compose local host
+  announces `serverTools` when a route is configured.
+- The two-second floor and the 15-second timeout are starting values, not measured ones.
 
 ## Consequences
 
 - Two existing consumers can delete their own gate and sequence code, which meets the rule that no
   subpath ships without a second consumer.
-- Each view lists the tools it accepts to call again. That is a small upkeep cost, paid on purpose.
+- Each view writes its own `read`. That is a small upkeep cost, paid on purpose.
