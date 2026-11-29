@@ -5,6 +5,15 @@ documented in this file.
 
 ## [Unreleased]
 
+## [0.14.1] - 2026-11-29
+
+### Fixed
+
+- Under Deno, the default `isolation: "worker"` no longer fails with `SANDBOX_UNAVAILABLE` when
+  Compose is loaded from JSR without an unrestricted import grant. The check now asks for
+  `jsr.io:443`, which Deno grants by default, instead of every port of `jsr.io`. The recovery text
+  for a missing Deno permission now proposes granting it.
+
 ## [0.14.0] - 2026-11-29
 
 **Breaking** (0.x minor): Code Mode now runs programs in a worker by default (runtimes without

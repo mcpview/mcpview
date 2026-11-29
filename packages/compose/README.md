@@ -124,20 +124,21 @@ CPU-bound program cannot block the server: `createSnippetChain(providers, catalo
 accepts `"worker"` (default) or `"inline"`. Use `"inline"` explicitly in runtimes or bundles that
 cannot start the worker module. An unavailable isolation fails at configuration with
 `SANDBOX_UNAVAILABLE`, never by falling back silently. Under Deno the worker inherits the host's
-permissions: grant read access to the `code-mode` directory of the package (import access when
-loaded from JSR) and to the QuickJS WASM file shipped with `quickjs-emscripten`. Configuration only
-checks the worker module itself; a missing grant for the other files fails the first run with
-`SANDBOX_FAILED`, so run one program at startup to verify the setup. `CODE_MODE_LIMITS` gives the
-defaults: 2 s of guest CPU (host calls excluded), 30 s of wall time, 12 MiB of memory, 16 provider
-calls (`listSnippets`, `runSnippet`) and 48 board operations (`panel`, `sync`) per program. Pass
-`limits` to override some of them (`memoryBytes` must be at least 64 KiB and `stackBytes` at least
-16 KiB, or configuration throws a `RangeError`). `valueLength` counts UTF-16 code units of the JSON
-text, not UTF-8 bytes. Under Node's permission model, workers need `--allow-worker`; without it
-configuration fails with `SANDBOX_UNAVAILABLE` (audit mode does not count). Browsers have no worker
-guest: a browser-targeted bundle must use `isolation: "inline"` (the default `"worker"` fails at
-configuration with `SANDBOX_UNAVAILABLE`); the Node worker adapter is loaded at run time, so
-bundlers do not resolve `node:worker_threads`. `NODE_OPTIONS` that a worker cannot start with (such
-as `--input-type`) are not passed to it either.
+permissions: grant read access to the `code-mode` directory of the package and to the QuickJS WASM
+file shipped with `quickjs-emscripten`. Loaded from JSR, the package directory needs import access
+to `jsr.io:443` instead, which Deno grants by default. Configuration only checks the worker module
+itself; a missing grant for the other files fails the first run with `SANDBOX_FAILED`, so run one
+program at startup to verify the setup. `CODE_MODE_LIMITS` gives the defaults: 2 s of guest CPU
+(host calls excluded), 30 s of wall time, 12 MiB of memory, 16 provider calls (`listSnippets`,
+`runSnippet`) and 48 board operations (`panel`, `sync`) per program. Pass `limits` to override some
+of them (`memoryBytes` must be at least 64 KiB and `stackBytes` at least 16 KiB, or configuration
+throws a `RangeError`). `valueLength` counts UTF-16 code units of the JSON text, not UTF-8 bytes.
+Under Node's permission model, workers need `--allow-worker`; without it configuration fails with
+`SANDBOX_UNAVAILABLE` (audit mode does not count). Browsers have no worker guest: a browser-targeted
+bundle must use `isolation: "inline"` (the default `"worker"` fails at configuration with
+`SANDBOX_UNAVAILABLE`); the Node worker adapter is loaded at run time, so bundlers do not resolve
+`node:worker_threads`. `NODE_OPTIONS` that a worker cannot start with (such as `--input-type`) are
+not passed to it either.
 
 **Breaking change: calls dispatch in the order they are awaited.** A call reaches the provider when
 the program starts it, not where it is written. A program that stores
