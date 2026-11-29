@@ -186,16 +186,18 @@ Display the controller's acknowledged `selections` in the basket and its separat
 error state. For selectable rows, `selectionState(itemOrId)` returns `selected`, `adding`,
 `removing` or `none`; `isSelected(item)` continues to mean host-confirmed membership.
 `desiredSelections` represents local intent, including a pointer preview before transport. Writes
-are serialized. A new root scope invalidates captured actions and clears the host contribution if it
-still holds a selection or a write is unconfirmed. Navigation within the same root keeps the basket.
-Reconcile refreshed data with explicit groups. For applications that intentionally assign selection
-and drill-down to the same target, connect the optional click arbiter's `onPreview` to
-`actions.previewToggle(item)` for immediate desired selection and pending feedback. Its default 500
-ms window delays only the host write; a double-click at 200 ms cancels the preview without a write.
-Supply `onSingle` for immediate Space/assistive activation. Configure the delay for the gestures the
-App supports. Each first click keeps its own deadline, including repeated independent sequences on
-the same target. Local detail cancels only that target's unresolved gestures; reserve `cancelScope`
-for replacing the root dataset.
+are serialized. A new root scope invalidates captured actions and clears the host contribution only
+if this controller's writes may still be what the host holds (its replacement was the latest
+acknowledged, or a later write is unconfirmed); another view's acknowledged replacement is never
+erased. Navigation within the same root keeps the basket. Reconcile refreshed data with explicit
+groups. For applications that intentionally assign selection and drill-down to the same target,
+connect the optional click arbiter's `onPreview` to `actions.previewToggle(item)` for immediate
+desired selection and pending feedback. Its default 500 ms window delays only the host write; a
+double-click at 200 ms cancels the preview without a write. Supply `onSingle` for immediate
+Space/assistive activation. Configure the delay for the gestures the App supports. Each first click
+keeps its own deadline, including repeated independent sequences on the same target. Local detail
+cancels only that target's unresolved gestures; reserve `cancelScope` for replacing the root
+dataset.
 
 Resource attachment is an explicit action. Disclose the filename, size and destination before
 sending it; binary resources have no automatic text conversion. The capability ladder uses announced

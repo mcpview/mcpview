@@ -80,6 +80,12 @@ export interface ActiveContextController {
 // App instances share the transport queue even if an author accidentally makes
 // two controllers. Host replacement calls can never overtake one another.
 const queues = new WeakMap<ActiveContextHost, ActiveContextQueue>();
+// Each replacement overwrites the whole host context, so the ledger lives next
+// to the shared queue: it holds the controllers whose writes may still be what
+// the host holds (the writer of the latest acknowledged non-empty replacement
+// plus writers of later unconfirmed writes). An acknowledged empty write
+// empties it.
+const ledgers = new WeakMap<ActiveContextHost, Set<object>>();
 
 /** Keep this controller outside the render tree; hooks merely subscribe to it. */
 export function createActiveContextController(
@@ -91,8 +97,7 @@ export function createActiveContextController(
   let generation = 0;
   let disposed = false;
   let pendingCount = 0;
-  // Dismissing a transport failure does not establish what the host received.
-  let hostWriteUnconfirmed = false;
+  const owner = {};
   let base: ActiveContextSelection[] = [];
   let journal: JournalMutation[] = [];
   let mutationId = 0;
@@ -104,6 +109,8 @@ export function createActiveContextController(
   const listeners = new Set<(state: ActiveContextState) => void>();
   const queue = queues.get(app) ?? policy.createActiveContextQueue();
   queues.set(app, queue);
+  const owners = ledgers.get(app) ?? new Set<object>();
+  ledgers.set(app, owners);
   let state: ActiveContextState = {
     selections: [],
     desiredSelections: [],
@@ -253,17 +260,19 @@ export function createActiveContextController(
           }
           return "cleared";
         }
-        const unconfirmedBefore = hostWriteUnconfirmed;
-        hostWriteUnconfirmed = true;
+        const ownedBefore = owners.has(owner);
+        owners.add(owner);
         const result = await policy.writeActiveContext(
           app,
           target.map((selection) => selection.item),
         );
         if (result.result === "shared" || result.result === "cleared") {
-          hostWriteUnconfirmed = false;
+          owners.clear();
+          if (target.length > 0) owners.add(owner);
           // Once sent, an ACK remains host truth even if a root changed while
           // awaiting it. The queued new-root clear has not landed yet.
-          const status = presentation >= lastPresentation
+          const status = presentation >= lastPresentation &&
+              actionGeneration === generation
             ? {
               failed: false,
               error: null,
@@ -279,9 +288,12 @@ export function createActiveContextController(
               result.error?.code === "invalid-snapshot"))
         ) {
           // Rejected locally before any request: nothing new may have landed.
-          hostWriteUnconfirmed = unconfirmedBefore;
+          if (!ownedBefore) owners.delete(owner);
         }
-        if (result.result === "error" && presentation >= lastPresentation) {
+        if (
+          result.result === "error" && presentation >= lastPresentation &&
+          actionGeneration === generation
+        ) {
           lastPresentation = presentation;
           publish({
             failed: true,
@@ -339,7 +351,7 @@ export function createActiveContextController(
     });
   }
   function hostMayHoldContext() {
-    return state.selections.length > 0 || hostWriteUnconfirmed;
+    return owners.has(owner);
   }
   // Fences the old scope: previews and local-only intent are discarded at once.
   // The host is only cleared if this controller's own acknowledged or possibly
@@ -713,6 +725,7 @@ export function createActiveContextController(
       // Root intent is cleared immediately. Confirmed old chips remain until
       // the clear ACK, including when the clear fails and can be retried.
       transaction(() => {
+        if (state.failed || state.error !== null) publish({ failed: false, error: null });
         scopeClear = clearInactiveScope();
       });
     },

@@ -616,3 +616,65 @@ Deno.test("a nested root change keeps the latest cleanup promise pending until i
   assertEquals(await cleanup, "cleared");
   assertEquals(c.getSnapshot().selections, []);
 });
+
+Deno.test("cleanup does not erase another view's acknowledged replacement", async () => {
+  for (const dispose of [false, true]) {
+    const h = sharedHost();
+    const a = createActiveContextController(h.app, "one", createActiveContextPolicy(config));
+    const b = createActiveContextController(h.app, "other", createActiveContextPolicy(config));
+    assertEquals(await a.actionsForScope("one").activate(item("mine")), "context");
+    assertEquals(await b.actionsForScope("other").activate(item("theirs")), "context");
+    if (dispose) assertEquals(await a.dispose(), "cleared");
+    else {
+      a.setScope("two");
+      assertEquals(await a.clearPreviousScope(), "cleared");
+    }
+    assertEquals(h.calls.length, 2);
+    assertEquals(b.getSnapshot().selections.map((s) => s.item.id), ["theirs"]);
+  }
+});
+
+Deno.test("an old failure is reset in the scope transaction, so a subscriber cannot retry it", async () => {
+  const h = sharedHost();
+  const { c, a } = await emptyAcknowledged(h);
+  const other = createActiveContextController(h.app, "other", createActiveContextPolicy(config));
+  const resource = { uri: "local:x", mimeType: "text/plain", bytes: new Uint8Array(21) };
+  assertEquals(await a.activate({ ...item("big"), resource }), "none");
+  assertEquals(c.getSnapshot().failed, true);
+  const gate = h.gate(3);
+  const theirs = other.actionsForScope("other").activate(item("theirs"));
+  const mine = a.activate(item("mine"));
+  const seen: boolean[] = [];
+  let retried = false;
+  c.subscribe((s) => {
+    seen.push(s.failed);
+    if (s.failed && !retried) {
+      retried = true;
+      c.retry();
+    }
+  });
+  c.setScope("two");
+  gate.resolve({});
+  assertEquals(await theirs, "context");
+  assertEquals(await mine, "superseded");
+  await c.clearPreviousScope();
+  await c.settled();
+  assertEquals(seen.includes(true), false);
+  assertEquals(h.calls.length, 3);
+  assertEquals(other.getSnapshot().selections.map((s) => s.item.id), ["theirs"]);
+});
+
+Deno.test("a late error from the old scope does not mark the new scope failed", async () => {
+  const h = sharedHost();
+  const gate = h.gate(1);
+  const c = createActiveContextController(h.app, "one", createActiveContextPolicy(config));
+  const pin = c.actionsForScope("one").activate(item("a"));
+  await tick();
+  c.setScope("two");
+  gate.resolve({ isError: true });
+  await pin;
+  assertEquals(c.getSnapshot().failed, false);
+  await c.clearPreviousScope();
+  assertEquals(c.getSnapshot().failed, false);
+  assertEquals(c.getSnapshot().error, null);
+});

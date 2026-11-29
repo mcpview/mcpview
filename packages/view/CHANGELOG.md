@@ -10,6 +10,12 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Scope cleanup and disposal clear the host only if the departing controller may still own the host
+  context, tracked by one per-App ownership ledger next to the shared queue: the writer of the
+  latest acknowledged non-empty replacement plus writers of later unconfirmed writes, emptied by an
+  acknowledged empty write. A view's cleanup therefore no longer erases another view's acknowledged
+  pin. A scope change resets the old failure inside its transaction, and a late status from the old
+  scope no longer marks the new scope failed, so a subscriber cannot retry an obsolete failure.
 - A root scope change or disposal no longer sends a clear when the host already acknowledged an
   empty basket, so it cannot replace context shared by another view. The controller still clears
   when a selection, a pending write or an unconfirmed write remains, including after a dismissed
