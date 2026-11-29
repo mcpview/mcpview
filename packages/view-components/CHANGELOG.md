@@ -8,6 +8,59 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- Visual item gestures: a pending click no longer opens a row that became disabled or was detached
+  from the document before its timer fired or before it was flushed. A click separated from its
+  second click by a long press on another item is flushed (activated) by the next click on that same
+  item, and an explicit disclosure or immediate activation cancels the item's pending click so it
+  cannot open the same detail twice. A long press no longer toggles an item that became disabled
+  while it was held, Enter rechecks the item after flushing a pending click, and Space toggles a
+  pin-only `<a href>` item (anchors have no native Space activation).
+- `visualItemProps` for pin-only items (a `pinned`/`pressed` state without `activation`) exposes
+  `aria-pressed` again, and those items toggle on Enter, Space and assistive-technology clicks
+  (`detail` 0). Pointer clicks still do nothing; double-click and long press toggle. Items with an
+  activation never get `aria-pressed`. Only elements that carry `aria-pressed` (buttons) toggle from
+  the keyboard: context-only table rows keep native Enter and Space, and holding Enter on a native
+  pin button no longer toggles once per repeat.
+- Visual item gestures: flushing a pending click no longer activates a target that was detached or
+  recycled by the flushed callback (click and Enter/Space paths). A long press on one item makes an
+  earlier pending click ineligible for double-click pairing, and a long press on a recycled node
+  only cancels a pending click when both the element and the item id match.
+- README pin-status example uses `hidden` nodes with a `useId()` prefix instead of ids built from
+  item names.
+
+### Changed
+
+- `visualItemProps` no longer sets `aria-pressed` on items that have an `activation`. A row that
+  opens a detail on click, Enter or Space and pins on Shift+Space, double-click or long press is not
+  a toggle button, so the pressed state misdescribed it. It now sets
+  `data-visual-pinned="true|mixed|false"` and, with the new `pinnedStatusId`, `aria-describedby` so
+  the app can expose the pin status as text. Offer the accessible toggle with `ContextPinButton`
+  beside the item. The `pressed` option is renamed `pinned`; `pressed` still works but is
+  deprecated. Update CSS or tests that read `aria-pressed` on these items.
+- `MCP_VIEW_CONTEXT_ROW_CSS` outlines `.mcp-view-context-row-outline` from `data-visual-pinned` as
+  well as `aria-pressed`.
+
+### Added
+
+- `bindVisualItemGestures`, `useVisualItemGestures` and `DataTable.contextSelection` accept
+  `doubleClickDelayMs` (default 500, `0` disables double-click toggling) and `holdDelayMs` (default
+  550). Values must be finite and at most 2_147_483_647 ms; only `undefined` selects the default,
+  and anything else invalid (including `null`) throws a `RangeError`.
+- `VISUAL_ITEM_DOUBLE_CLICK_DELAY_MS` and `VISUAL_ITEM_HOLD_DELAY_MS` are exported from
+  `@mcpview/components/preact/controls`.
+
+### Fixed
+
+- A long press on one item no longer cancels another item's pending click.
+- A binding detached from inside an activation callback no longer fires a stale activation for the
+  next clicked item.
+- `visualItemProps` omits `aria-describedby` when there is no pin status instead of returning
+  `undefined`, so spreading it no longer erases a caller's own description.
+
+- The README gestures example no longer puts `aria-pressed` on a button that opens a detail.
+
 ## [0.14.0] - 2026-11-27
 
 ### Added
@@ -16,8 +69,19 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   context with a double-click or long press, and add visible items by dragging a rectangle. Adjacent
   table rows share an outline, leaving the business columns their full width.
 - `DataTable.contextSelection` exposes confirmed context membership to assistive technology and
-  supports localized selection descriptions. Activating a row and its disclosure in quick succession
-  opens its detail once.
+  supports localized selection descriptions. An explicit disclosure click cancels a still-pending
+  click on the same row.
+- New `@mcpview/components/preact/controls` entry point (also in the npm exports map) exporting
+  `ContextPinButton`, `DisclosureChevron` (with `ContextPinButtonProps`, `DisclosureChevronProps`),
+  `installMcpViewInteractionStyles`, `MCP_VIEW_INTERACTION_CSS`, `bindVisualItemGestures`
+  (`VisualItemGestureOptions`), `useVisualItemGestures`, `CONTEXT_ROW_OUTLINE`,
+  `MCP_VIEW_CONTEXT_ROW_CSS` and `visualItemProps` (`VisualItemPropsOptions`).
+- `DataTable` gains `getDisclosure` (type `DataTableDisclosure`, also exported) and
+  `contextSelection`. `MCP_VIEW_THEME_CSS` now includes the interaction styles.
+
+### Changed
+
+- `TreeList` and drill hints use `DisclosureChevron`.
 
 ## [0.13.1] - 2026-11-26
 

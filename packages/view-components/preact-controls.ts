@@ -8,7 +8,11 @@ export {
   installMcpViewInteractionStyles,
   MCP_VIEW_INTERACTION_CSS,
 } from "./src/interaction-styles.ts";
-export { bindVisualItemGestures } from "./src/visual-item-gestures.ts";
+export {
+  bindVisualItemGestures,
+  VISUAL_ITEM_DOUBLE_CLICK_DELAY_MS,
+  VISUAL_ITEM_HOLD_DELAY_MS,
+} from "./src/visual-item-gestures.ts";
 export type { VisualItemGestureOptions } from "./src/visual-item-gestures.ts";
 export { useVisualItemGestures } from "./src/preact/visual-item-gestures.ts";
 export { CONTEXT_ROW_OUTLINE, MCP_VIEW_CONTEXT_ROW_CSS } from "./src/context-row-styles.ts";
