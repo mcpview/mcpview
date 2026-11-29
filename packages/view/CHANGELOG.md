@@ -12,8 +12,8 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
-- In the npm build of 0.11.3, `bindRefreshTriggers` without a `window` option threw
-  "Illegal invocation" in browsers. The default is now the real `window`.
+- In the npm build of 0.11.3, `bindRefreshTriggers` without a `window` option threw "Illegal
+  invocation" in browsers. The default is now the real `window`.
 
 ## [0.11.3] - 2026-11-29
 
