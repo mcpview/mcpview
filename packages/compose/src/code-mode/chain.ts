@@ -329,7 +329,8 @@ export function createSnippetChain(
             throw new CodeModeError(
               "PROVIDER_UNAVAILABLE",
               `The ${alias} provider could not complete the request`,
-              "Retry once; the failure may be transient",
+              // The request was sent: the provider may have acted before the failure.
+              "Check whether the operation took effect before retrying; the failure may be transient",
               { context: { provider: alias } },
             );
           }
@@ -557,8 +558,8 @@ export function createSnippetChain(
         signal?.throwIfAborted();
         const result = await execute(input.code, params, context, status);
         signal?.throwIfAborted();
-        status.saving = true;
         const ref = catalog.recordSuccess(scope, input.code, params);
+        status.saving = true;
         const saved = await catalog.save(scope, ref, name);
         status.saved = true;
         // The name stays counted: the chain exists even if the caller gave up meanwhile.

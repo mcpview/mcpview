@@ -138,7 +138,42 @@ export function nodeWorkerExecArgv(execArgv: readonly string[]): string[] {
  * `--max-old-space-size` there would break it just like in `execArgv`.
  */
 export function nodeWorkerNodeOptions(options: string | undefined): string {
-  return nodeWorkerExecArgv(options?.split(/\s+/).filter(Boolean) ?? []).join(" ");
+  return nodeWorkerExecArgv(parseNodeOptions(options ?? "")).map(quoteNodeOption).join(" ");
+}
+
+/**
+ * Split `NODE_OPTIONS` the way Node does: whitespace separates options, double
+ * quotes group (and are dropped), and inside quotes a backslash escapes the next
+ * character.
+ */
+export function parseNodeOptions(options: string): string[] {
+  const tokens: string[] = [];
+  let current = "";
+  let started = false;
+  let quoted = false;
+  for (let index = 0; index < options.length; index++) {
+    const char = options[index];
+    if (quoted && char === "\\" && index + 1 < options.length) {
+      current += options[++index];
+    } else if (char === '"') {
+      quoted = !quoted;
+      started = true;
+    } else if (!quoted && /\s/.test(char)) {
+      if (started) tokens.push(current);
+      current = "";
+      started = false;
+    } else {
+      current += char;
+      started = true;
+    }
+  }
+  if (started) tokens.push(current);
+  return tokens.filter(Boolean);
+}
+
+/** One option in `NODE_OPTIONS` syntax: quoted when it holds whitespace, a quote or a backslash. */
+function quoteNodeOption(option: string): string {
+  return /[\s"\\]/.test(option) ? `"${option.replace(/["\\]/g, "\\$&")}"` : option;
 }
 
 /** The host's environment with `NODE_OPTIONS` reduced for a worker. */
@@ -350,24 +385,33 @@ export function runInWorker(input: WorkerRunInput): Promise<unknown> {
           return;
         case "call": {
           const { id } = message;
+          // Building a reply runs host-controlled code (a provider error's own
+          // methods): any failure settles the run instead of escaping as a rejection.
+          const reply = (build: () => HostMessage) => {
+            if (settled) return;
+            try {
+              send(build());
+            } catch {
+              finish(() => reject(sandboxFailed()));
+            }
+          };
           input.call(message.operation, message.args).then(
-            (value) => {
-              if (settled) return;
-              send(encodeReply(id, message.operation, value, input.limits.valueLength));
-            },
-            (error) => {
-              if (settled) return;
-              send({
+            (value) =>
+              reply(() => encodeReply(id, message.operation, value, input.limits.valueLength)),
+            (error) =>
+              reply(() => ({
                 type: "reply",
                 id,
                 ok: false,
-                error: (error instanceof CodeModeError ? error : new CodeModeError(
-                  "OPERATION_FAILED",
-                  `api.${message.operation} failed`,
-                  "Check the arguments, then retry once",
-                )).toJSON(),
-              });
-            },
+                // The base serializer reads plain fields: a subclass cannot override it.
+                error: CodeModeError.prototype.toJSON.call(
+                  error instanceof CodeModeError ? error : new CodeModeError(
+                    "OPERATION_FAILED",
+                    `api.${message.operation} failed`,
+                    "Check the arguments, then retry once",
+                  ),
+                ),
+              })),
           );
           return;
         }

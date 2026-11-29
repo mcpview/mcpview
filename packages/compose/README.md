@@ -139,6 +139,13 @@ configuration with `SANDBOX_UNAVAILABLE`); the Node worker adapter is loaded at 
 bundlers do not resolve `node:worker_threads`. `NODE_OPTIONS` that a worker cannot start with (such
 as `--input-type`) are not passed to it either.
 
+**Breaking change: calls dispatch in the order they are awaited.** A call reaches the provider when
+the program starts it, not where it is written. A program that stores
+`const write =
+api.runSnippet(...)`, awaits a read and only then awaits `write` now sends the read
+first; before, the provider received the write first. Await calls in the order they must run,
+including in saved chains: edit any saved chain that relied on declaration order and save it again.
+
 Every api call is lazy: it reaches the host once the program starts it (awaits it or attaches a
 handler). A started call is committed like an in-flight promise and runs before the program
 completes, even if `Promise.race` moved on. A call the program never started never runs and the
@@ -151,12 +158,15 @@ host that forwards `error.message` keeps the code. Inside the program, a failed 
 `effects: "possible"` and never repeat guest, provider or transport text. A program's result is
 serialized once at the end, and calls its `toJSON` starts are run before the program completes.
 
-A caller abort is not a `CodeModeError`: `execute` rejects with a `DOMException` (`AbortError`, or
-`TimeoutError` for a timeout) so a host can tell a cancelled task from a failed one. A
-`DOMException` has no `effects` field: after a provider call was dispatched, or after a chain was
-saved, its message reads `[execute] INTERRUPTED: ... Recovery: ...` and says to check the effects or
-call `listSaved`. A save the store confirmed after the caller aborted is still saved. A failure of
-the catalog write itself is `SAVE_FAILED`, whatever exception the store threw.
+A caller abort is not a `CodeModeError`: once a provider was dispatched or a save confirmed,
+`execute` rejects with a `DOMException` (`AbortError`, or `TimeoutError` for a timeout) so a host
+can tell a cancelled task from a failed one. Before any provider dispatch, `execute` preserves the
+caller's original abort reason, whatever its type (for example `new Error("stop")`), so detect a
+cancellation through your own `AbortSignal`, not through `DOMException` alone. A `DOMException` has
+no `effects` field: after a provider call was dispatched, or after a chain was saved, its message
+reads `[execute] INTERRUPTED: ... Recovery: ...` and says to check the effects or call `listSaved`.
+A save the store confirmed after the caller aborted is still saved. A failure of the catalog write
+itself is `SAVE_FAILED`, whatever exception the store threw.
 
 In the board's MCP Apps tool-result handler, call `composeSnippetBoard(result, { layout: "split" })`
 from `@mcpview/compose/code-mode/board`. Each selected receipt has its own component ID, including

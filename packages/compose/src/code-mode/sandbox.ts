@@ -271,12 +271,14 @@ export async function runProgram(
     return value;
   } catch (error) {
     if (stopped()) throw signal.reason;
-    if (error instanceof CodeModeError) throw error;
-    throw new CodeModeError(
+    const failure = error instanceof CodeModeError ? error : new CodeModeError(
       "SANDBOX_FAILED",
       "The sandbox failed while running the program",
       "Run the program again",
     );
+    // A worker that died leaves provider calls in flight: cancel them, but keep this outcome.
+    if (failure.code === "SANDBOX_FAILED") controller.abort(failure);
+    throw failure;
   } finally {
     clearTimeout(timer);
     callerSignal?.removeEventListener("abort", abort);

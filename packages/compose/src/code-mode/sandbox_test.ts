@@ -348,6 +348,20 @@ for (const isolation of ["worker", "inline"] as SandboxIsolation[]) {
     assertEquals(error.code, "RESULT_INVALID");
   });
 
+  Deno.test(`${isolation}: a never-started call is reported before an invalid return value`, async () => {
+    const calls: string[] = [];
+    const error = await codeOf(run(
+      "api.listSnippets('p'); return function () {};",
+      (operation) => {
+        calls.push(operation);
+        return Promise.resolve(null);
+      },
+    ));
+    assertEquals([error.code, error.context.count], ["UNAWAITED_OPERATION", 1]);
+    assertEquals(calls, []);
+    assertEquals((await codeOf(run("return function () {};"))).code, "RESULT_INVALID");
+  });
+
   Deno.test(`${isolation}: a guest error whose getter crosses the CPU limit is TIME_LIMIT`, async () => {
     const error = await codeOf(run(
       "const e = new Error('x'); Object.defineProperty(e, 'message', { get() { while (true) {} } }); throw e;",
@@ -439,4 +453,97 @@ Deno.test("untilAborted gives up on a stalled promise at abort and observes its 
   assertEquals(await untilAborted(Promise.resolve(1), new AbortController().signal), 1);
   const aborted = AbortSignal.abort(reason);
   assertEquals(await untilAborted(Promise.reject(new Error("x")), aborted).catch((e) => e), reason);
+});
+
+Deno.test("worker: a host error whose toJSON throws still reaches the guest, without an unhandled rejection", async () => {
+  class Hostile extends CodeModeError {
+    override toJSON(): never {
+      throw new Error("hostile toJSON");
+    }
+  }
+  const unhandled: unknown[] = [];
+  const onUnhandled = (event: PromiseRejectionEvent) => {
+    event.preventDefault();
+    unhandled.push(event.reason);
+  };
+  globalThis.addEventListener("unhandledrejection", onUnhandled);
+  try {
+    const value = await runProgram(
+      "try { await api.runSnippet('p','bad',{}); } catch (e) { return e.code; }",
+      {},
+      () => Promise.reject(new Hostile("OPERATION_FAILED", "bad", "retry")),
+      undefined,
+      { isolation: "worker", limits: { wallMs: 5000 } },
+    );
+    assertEquals(value, "OPERATION_FAILED");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assertEquals(unhandled, []);
+  } finally {
+    globalThis.removeEventListener("unhandledrejection", onUnhandled);
+  }
+});
+
+Deno.test("worker: an unexpected worker failure aborts in-flight provider work and still reports SANDBOX_FAILED", async () => {
+  const NativeWorker = globalThis.Worker;
+  const workers: Worker[] = [];
+  // deno-lint-ignore no-explicit-any
+  (globalThis as any).Worker = class extends NativeWorker {
+    constructor(...args: ConstructorParameters<typeof Worker>) {
+      super(...args);
+      workers.push(this);
+    }
+  };
+  const controller = new AbortController();
+  try {
+    let providerSignal: AbortSignal | undefined;
+    const pending = runProgram(
+      "await api.runSnippet('p','hang',{});",
+      {},
+      (_operation, _args, signal) => {
+        providerSignal = signal;
+        // The worker dies while the provider is still waiting for I/O.
+        queueMicrotask(() => workers[0].dispatchEvent(new ErrorEvent("error")));
+        return new Promise(() => {});
+      },
+      controller.signal,
+      { isolation: "worker", limits: { wallMs: 5000 } },
+    );
+    const error = await codeOf(pending);
+    assertEquals(error.code, "SANDBOX_FAILED");
+    assertEquals(providerSignal?.aborted, true);
+    controller.abort(new Error("late"));
+  } finally {
+    // deno-lint-ignore no-explicit-any
+    (globalThis as any).Worker = NativeWorker;
+    for (const worker of workers) worker.terminate();
+  }
+});
+
+Deno.test("worker: a reply the host cannot build settles the run with SANDBOX_FAILED", async () => {
+  const hostile = new CodeModeError("OPERATION_FAILED", "bad", "retry");
+  Object.defineProperty(hostile, "detail", {
+    get() {
+      throw new Error("hostile getter");
+    },
+  });
+  const unhandled: unknown[] = [];
+  const onUnhandled = (event: PromiseRejectionEvent) => {
+    event.preventDefault();
+    unhandled.push(event.reason);
+  };
+  globalThis.addEventListener("unhandledrejection", onUnhandled);
+  try {
+    const error = await codeOf(runProgram(
+      "await api.runSnippet('p','bad',{});",
+      {},
+      () => Promise.reject(hostile),
+      undefined,
+      { isolation: "worker", limits: { wallMs: 5000 } },
+    ));
+    assertEquals(error.code, "SANDBOX_FAILED");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assertEquals(unhandled, []);
+  } finally {
+    globalThis.removeEventListener("unhandledrejection", onUnhandled);
+  }
 });

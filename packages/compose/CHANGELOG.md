@@ -5,6 +5,21 @@ documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- A host error whose serializer throws no longer causes an unhandled rejection in the host: replies
+  are built from the error's base fields and any failure settles the run with `SANDBOX_FAILED`.
+- An unexpected worker exit aborts in-flight provider calls (their signal), and still reports
+  `SANDBOX_FAILED`.
+- Quoted values in `NODE_OPTIONS` (for example `--conditions="custom condition"`) are parsed and
+  forwarded to the worker with Node's quoting rules.
+- `PROVIDER_UNAVAILABLE` after a dispatch tells the guest to check whether the operation took effect
+  before retrying.
+- A never-started call is reported as `UNAWAITED_OPERATION` before an invalid return value.
+- A parameter rejected before the store write is reported as such, not as an uncertain
+  `SAVE_FAILED`.
+- README: before provider dispatch, `execute` preserves the caller's original abort reason.
+
 ### Changed
 
 - Code Mode programs run in a short-lived worker by default, so a CPU-bound program no longer blocks
@@ -24,6 +39,10 @@ documented in this file.
   `Chain execution failed.`. Inside a program, a failed api call throws an `Error` that carries the
   same fields, so `e.code` works in a `catch`. Once a provider call was dispatched, errors carry
   `effects: "possible"` and keep hiding guest, provider and transport text.
+- **Breaking:** api calls are dispatched in the order the program awaits them, not in declaration
+  order. A saved chain that assigns `const write = api.runSnippet(...)`, awaits a read, then awaits
+  `write` now runs the read first and can return stale data. Migration: await calls in the order
+  they must run, and re-save any chain that depended on declaration order.
 - An api call reaches the host once the program starts it (awaits it or attaches a handler). A call
   that was started is committed, like an in-flight promise: it runs before the program completes,
   even when `Promise.race` or a failed `Promise.all` moved on or the program returned without

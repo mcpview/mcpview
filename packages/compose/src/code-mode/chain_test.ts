@@ -637,3 +637,37 @@ Deno.test("a caller's abort reason survives a catalog lookup that fails meanwhil
   );
   assertEquals(error, reason);
 });
+
+Deno.test("a provider failure after dispatch tells the guest to check effects before retrying", async () => {
+  const run = forTestAccount(
+    new Map([["p", {
+      names: ["mutate"],
+      call: () => Promise.reject(new Error("ack lost")),
+    }]]),
+  );
+  const result = await run({
+    code:
+      "try { await api.runSnippet('p', 'mutate', {}); } catch (e) { return { message: String(e.message), recovery: String(e.recovery) }; }",
+  });
+  const text = JSON.stringify(result.structuredContent);
+  assertEquals(/Retry once/.test(text), false, text);
+  assertEquals(/Check/i.test(text), true, text);
+});
+
+Deno.test("a parameter rejected before the write is not reported as an uncertain save", async () => {
+  let writes = 0;
+  const run = forTestAccount(new Map(), {
+    list: () => Promise.resolve([]),
+    get: () => Promise.resolve(undefined),
+    putIfAbsent: (_scope, snippet) => {
+      writes++;
+      return Promise.resolve(snippet);
+    },
+  });
+  const error = await assertRejects(
+    () => run({ code: "return 1;", saveAs: "bad", params: JSON.parse('{"x":1e999}') }),
+    CodeModeError,
+  );
+  assertEquals(writes, 0);
+  assertEquals(error.code === "SAVE_FAILED", false, error.message);
+});

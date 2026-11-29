@@ -490,7 +490,6 @@ export function runVm(options: RunVmOptions): Promise<unknown> {
           }
           continue;
         }
-        if ("failure" in result) throw result.failure;
         // Only calls that were never started are left: nothing triggered them.
         const unawaited = declared.size;
         if (unawaited) {
@@ -503,6 +502,7 @@ export function runVm(options: RunVmOptions): Promise<unknown> {
             { context: { count: unawaited } },
           );
         }
+        if ("failure" in result) throw result.failure;
         return result.value;
       }
       if (vm.runtime.hasPendingJob()) {

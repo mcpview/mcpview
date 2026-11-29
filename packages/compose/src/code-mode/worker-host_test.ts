@@ -5,6 +5,7 @@ import {
   nodeWorkerExecArgv,
   nodeWorkerNodeOptions,
   nodeWorkerPermission,
+  parseNodeOptions,
   workerIsolationUnavailable,
   workerSpawnFailure,
 } from "./worker-host.ts";
@@ -104,4 +105,21 @@ Deno.test("a browser has no Code Mode worker: configuration points to inline iso
     true,
   );
   assertEquals(workerIsolationUnavailable({})?.includes("not available"), true);
+});
+
+Deno.test("quoted NODE_OPTIONS values keep their spaces and escapes for a worker", () => {
+  const quoted = '--conditions="custom condition" --max-old-space-size=1';
+  assertEquals(parseNodeOptions(quoted), [
+    "--conditions=custom condition",
+    "--max-old-space-size=1",
+  ]);
+  assertEquals(parseNodeOptions('-C "a \\"b\\" c"'), ["-C", 'a "b" c']);
+  const kept = nodeWorkerNodeOptions(quoted);
+  assertEquals(parseNodeOptions(kept), ["--conditions=custom condition"]);
+  const tricky = nodeWorkerNodeOptions('--conditions="a \\"b\\" \\\\c"');
+  assertEquals(parseNodeOptions(tricky), ['--conditions=a "b" \\c']);
+  assertEquals(
+    nodeWorkerNodeOptions("-C dev  --enable-source-maps"),
+    "-C dev --enable-source-maps",
+  );
 });
