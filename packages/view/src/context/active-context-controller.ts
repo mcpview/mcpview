@@ -252,8 +252,10 @@ export function createActiveContextController(
           // scopes, and the new scope may have recorded pins since it was queued.
           const stale = presentation >= lastPresentation;
           if (stale) lastPresentation = presentation;
-          if (state.evictedLabel !== null || (stale && state.failed)) {
+          if (state.selections.length || state.evictedLabel !== null || (stale && state.failed)) {
             publish({
+              // Another view replaced the host context: these are no longer confirmed.
+              selections: [],
               evictedLabel: null,
               ...(stale ? { failed: false, error: null } : {}),
             });
@@ -373,8 +375,11 @@ export function createActiveContextController(
       journal = [];
       setDesired([]);
       const supported = policy.canReplaceActiveContext(app.getHostCapabilities());
-      if (state.supported !== supported || state.evictedLabel !== null || state.failed) {
-        publish({ supported, evictedLabel: null, failed: false, error: null });
+      if (
+        state.supported !== supported || state.selections.length || state.evictedLabel !== null ||
+        state.failed
+      ) {
+        publish({ supported, selections: [], evictedLabel: null, failed: false, error: null });
       }
       return Promise.resolve(supported ? "cleared" : "unsupported");
     }

@@ -631,7 +631,23 @@ Deno.test("cleanup does not erase another view's acknowledged replacement", asyn
     }
     assertEquals(h.calls.length, 2);
     assertEquals(b.getSnapshot().selections.map((s) => s.item.id), ["theirs"]);
+    assertEquals(a.getSnapshot().selections, []);
   }
+});
+
+Deno.test("a queued cleanup that loses ownership drops its stale confirmed chips", async () => {
+  const h = sharedHost();
+  const a = createActiveContextController(h.app, "one", createActiveContextPolicy(config));
+  const b = createActiveContextController(h.app, "other", createActiveContextPolicy(config));
+  assertEquals(await a.actionsForScope("one").activate(item("mine")), "context");
+  const gate = h.gate(2);
+  const theirs = b.actionsForScope("other").activate(item("theirs"));
+  a.setScope("two");
+  gate.resolve({});
+  assertEquals(await theirs, "context");
+  assertEquals(await a.clearPreviousScope(), "cleared");
+  assertEquals(h.calls.length, 2);
+  assertEquals(a.getSnapshot().selections, []);
 });
 
 Deno.test("an old failure is reset in the scope transaction, so a subscriber cannot retry it", async () => {
