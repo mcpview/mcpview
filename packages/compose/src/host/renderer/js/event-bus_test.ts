@@ -1171,3 +1171,11 @@ Deno.test("the cap warning fires once while a viewer keeps growing past it", () 
   [2400, 2450, 2460, 2470].forEach((height) => report(0, height));
   assertEquals(codes(), ["VIEWER_HEIGHT_CAPPED"]);
 });
+
+Deno.test("the cap warning stays once per viewer across width changes", () => {
+  const { report, setWidth, codes } = mountBoard([450]);
+  report(0, 2500);
+  setWidth(640);
+  report(0, 2500);
+  assertEquals(codes(), ["VIEWER_HEIGHT_CAPPED"]);
+});

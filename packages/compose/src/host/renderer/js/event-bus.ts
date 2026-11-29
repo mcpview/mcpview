@@ -135,6 +135,8 @@ export function generateEventBusScript(
       const rect = iframes.get(slot)?.getBoundingClientRect?.();
       const width = Math.round(Number(rect?.width)) || 0;
       let last = viewerHeights.get(slot);
+      // The cap warning is per viewer, whatever its width.
+      const warned = last?.capped === true;
       // Heights measured at another width say nothing about this one: a
       // responsive layout may legitimately need more room after a resize.
       if (last && last.width !== width) {
@@ -146,8 +148,8 @@ export function generateEventBusScript(
         viewerHeights.set(slot, state);
         return state;
       };
-      const capped = last?.capped === true || height < wanted;
-      if (height < wanted && !last?.capped) {
+      const capped = warned || height < wanted;
+      if (height < wanted && !warned) {
         console.warn('[mcp-compose] Viewer height capped', {
           code: 'VIEWER_HEIGHT_CAPPED', slot, reported: wanted, max: MAX_VIEWER_HEIGHT
         });
