@@ -453,3 +453,61 @@ Deno.test("a skipped scope clear keeps the pins made in the new scope", async ()
   assertEquals(c.getSnapshot().selections.map((s) => s.item.id), ["b1", "b2"]);
   assertEquals(c.getSnapshot().desiredSelections.map((s) => s.item.id), ["b1", "b2"]);
 });
+
+Deno.test("a skipped immediate scope clear drops the old root's failure without a host write", async () => {
+  const h = sharedHost();
+  const { c, a } = await emptyAcknowledged(h);
+  const other = createActiveContextController(h.app, "other", createActiveContextPolicy(config));
+  assertEquals(await other.actionsForScope("other").activate(item("theirs")), "context");
+  const resource = { uri: "local:x", mimeType: "text/plain", bytes: new Uint8Array(21) };
+  assertEquals(await a.activate({ ...item("big"), resource }), "none");
+  c.setScope("two");
+  assertEquals(await c.clearPreviousScope(), "cleared");
+  assertEquals(c.getSnapshot().failed, false);
+  assertEquals(c.getSnapshot().error, null);
+  assertEquals(h.calls.length, 3);
+});
+
+Deno.test("a skipped deferred scope clear drops the old root's failure but keeps a newer one", async () => {
+  const h = sharedHost();
+  const { c, a } = await emptyAcknowledged(h);
+  const other = createActiveContextController(h.app, "other", createActiveContextPolicy(config));
+  const resource = { uri: "local:x", mimeType: "text/plain", bytes: new Uint8Array(21) };
+  assertEquals(await a.activate({ ...item("big"), resource }), "none");
+  const gate = h.gate(3);
+  const theirs = other.actionsForScope("other").activate(item("theirs"));
+  const mine = a.activate(item("mine"));
+  c.setScope("two");
+  gate.resolve({});
+  await theirs;
+  await mine;
+  assertEquals(await c.clearPreviousScope(), "cleared");
+  assertEquals(c.getSnapshot().failed, false);
+  // A failure raised by the new root after the clear is not erased.
+  assertEquals(await c.actionsForScope("two").activate({ ...item("big2"), resource }), "none");
+  assertEquals(c.getSnapshot().error?.code, "resource-too-large");
+});
+
+Deno.test("a subscriber pinning in the new root during a scope change is queued behind cleanup", async () => {
+  const h = sharedHost();
+  const { c, a } = await emptyAcknowledged(h);
+  const other = createActiveContextController(h.app, "other", createActiveContextPolicy(config));
+  const gate = h.gate(3);
+  const theirs = other.actionsForScope("other").activate(item("theirs"));
+  const mine = a.activate(item("mine"));
+  let pinned: Promise<unknown> | undefined;
+  c.subscribe((s) => {
+    if (!pinned && s.desiredSelections.length === 0) {
+      pinned = c.actionsForScope("two").activate(item("fresh"));
+    }
+  });
+  c.setScope("two");
+  gate.resolve({});
+  await theirs;
+  await mine;
+  await c.clearPreviousScope();
+  await pinned;
+  assertEquals(c.getSnapshot().selections.map((s) => s.item.id), ["fresh"]);
+  const last = h.calls[h.calls.length - 1] as { structuredContent?: unknown };
+  assertEquals(JSON.stringify(last).includes("fresh"), true);
+});

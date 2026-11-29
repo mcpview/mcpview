@@ -113,8 +113,18 @@ export function createActiveContextController(
     error: null,
     evictedLabel: null,
   };
+  // While held, state still advances but subscribers hear about it afterwards.
+  let holding = false;
+  let heldDirty = false;
   function publish(patch: Partial<ActiveContextState>) {
     state = { ...state, ...patch };
+    if (holding) {
+      heldDirty = true;
+      return;
+    }
+    notify();
+  }
+  function notify() {
     for (const listener of listeners) {
       // A UI listener is not part of a host transaction. A render exception must
       // never turn an acknowledged host write into a rejection or retry.
@@ -218,7 +228,14 @@ export function createActiveContextController(
         if (onlyIfHostMayHoldContext && !hostMayHoldContext()) {
           // Keep the journal: the clear's empty mutation already separates the
           // scopes, and the new scope may have recorded pins since it was queued.
-          if (state.evictedLabel !== null) publish({ evictedLabel: null });
+          const stale = presentation >= lastPresentation;
+          if (stale) lastPresentation = presentation;
+          if (state.evictedLabel !== null || (stale && state.failed)) {
+            publish({
+              evictedLabel: null,
+              ...(stale ? { failed: false, error: null } : {}),
+            });
+          }
           return "cleared";
         }
         const unconfirmedBefore = hostWriteUnconfirmed;
@@ -318,16 +335,25 @@ export function createActiveContextController(
       journal = [];
       setDesired([]);
       const supported = policy.canReplaceActiveContext(app.getHostCapabilities());
-      if (state.supported !== supported || state.evictedLabel !== null) {
-        publish({ supported, evictedLabel: null });
+      if (state.supported !== supported || state.evictedLabel !== null || state.failed) {
+        publish({ supported, evictedLabel: null, failed: false, error: null });
       }
       return Promise.resolve(supported ? "cleared" : "unsupported");
     }
+    // Subscribers are told only after the cleanup holds its place in the shared
+    // queue, so a write they make for the new root can never land before it.
+    holding = true;
     try {
       record(() => []);
       return write([], generation, null, true);
     } catch (cause) {
       return Promise.resolve(failure(cause));
+    } finally {
+      holding = false;
+      if (heldDirty) {
+        heldDirty = false;
+        notify();
+      }
     }
   }
   function actionsForScope(actionScope: string): ActiveContextActions {

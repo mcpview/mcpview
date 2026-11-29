@@ -16,7 +16,10 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   transport error. The decision is made when the clear reaches the shared transport queue, so a
   superseded queued pin, an unsent preview, a local validation error or an unsupported retry no
   longer causes a clear that erases another view's selection. Disposal revokes public actions before
-  publishing teardown state, so a subscriber cannot pin during `dispose()`.
+  publishing teardown state, so a subscriber cannot pin during `dispose()`. A skipped clear also
+  drops the previous root's visible failure, so Retry cannot erase another view's selection, and
+  subscribers are notified of a scope change only after the cleanup holds its place in the shared
+  queue, so a pin they make for the new root cannot be cleared by it.
 
 ## [0.11.1] - 2026-11-26
 
