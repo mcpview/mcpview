@@ -21,17 +21,27 @@ export interface VisualItemGestureOptions {
   holdDelayMs?: number;
 }
 
+/** Longest delay setTimeout honours; larger values fire after about 1 ms. */
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
+
 /** Throws a RangeError when a timing option is invalid. Returns the resolved delays. */
 export function resolveVisualItemGestureDelays(
   options: Pick<VisualItemGestureOptions, "doubleClickDelayMs" | "holdDelayMs">,
 ): { doubleClickDelayMs: number; holdDelayMs: number } {
   const doubleClickDelayMs = options.doubleClickDelayMs ?? VISUAL_ITEM_DOUBLE_CLICK_DELAY_MS;
   const holdDelayMs = options.holdDelayMs ?? VISUAL_ITEM_HOLD_DELAY_MS;
-  if (!Number.isFinite(doubleClickDelayMs) || doubleClickDelayMs < 0) {
-    throw new RangeError("doubleClickDelayMs must be a finite non-negative number");
+  if (
+    !Number.isFinite(doubleClickDelayMs) || doubleClickDelayMs < 0 ||
+    doubleClickDelayMs > MAX_TIMER_DELAY_MS
+  ) {
+    throw new RangeError(
+      `doubleClickDelayMs must be a finite non-negative number of at most ${MAX_TIMER_DELAY_MS} ms`,
+    );
   }
-  if (!Number.isFinite(holdDelayMs) || holdDelayMs <= 0) {
-    throw new RangeError("holdDelayMs must be a finite number greater than 0");
+  if (!Number.isFinite(holdDelayMs) || holdDelayMs <= 0 || holdDelayMs > MAX_TIMER_DELAY_MS) {
+    throw new RangeError(
+      `holdDelayMs must be a finite number greater than 0 and at most ${MAX_TIMER_DELAY_MS} ms`,
+    );
   }
   return { doubleClickDelayMs, holdDelayMs };
 }

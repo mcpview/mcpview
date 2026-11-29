@@ -351,14 +351,14 @@ Deno.test("invalid timing options throw a RangeError when binding", async () => 
   const { parseHTML } = await import("npm:linkedom@0.18.12");
   const root = (parseHTML("<html><body><section></section></body></html>")
     .document as unknown as Document).querySelector("section")!;
-  for (const doubleClickDelayMs of [Number.NaN, -1, Infinity]) {
+  for (const doubleClickDelayMs of [Number.NaN, -1, Infinity, 2 ** 31]) {
     assertThrows(
       () => bindVisualItemGestures(root, { doubleClickDelayMs }),
       RangeError,
       "doubleClickDelayMs must be a finite non-negative number",
     );
   }
-  for (const holdDelayMs of [0, -5, Number.NaN, Infinity]) {
+  for (const holdDelayMs of [0, -5, Number.NaN, Infinity, 3e9]) {
     assertThrows(
       () => bindVisualItemGestures(root, { holdDelayMs }),
       RangeError,
