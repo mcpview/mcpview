@@ -36,9 +36,10 @@ double-click does not retract a replacement that has already started.
 The chip and debug panel show acknowledged selections. Rows use `selectionState(itemOrId)`
 (`selected | adding | removing | none`) for immediate local feedback; `isSelected(item)` continues
 to mean confirmed membership. Queued intent and failure are separate; retry resends the latest
-desired snapshot. Changing root queues a clear and invalidates old actions. Opening detail and
-returning keep the same root/controller. Teardown attempts a clear before the App transport closes;
-abrupt iframe removal may prevent delivery.
+desired snapshot. Changing root invalidates old actions and discards unsent previews; it queues a
+clear only if this controller still has an acknowledged selection or a write that may have reached
+the host. Opening detail and returning keep the same root/controller. Teardown attempts a clear
+before the App transport closes; abrupt iframe removal may prevent delivery.
 
 ## API used here
 
@@ -60,9 +61,11 @@ function. `actionsForScope(scope)` captures a generation: `select(items, mode = 
 `reconcileGroup(group, candidates)`, `selectionState(itemOrId)` and `isSelected(item)` are bound to
 it. Use `onPreview: () => context.previewToggle(item)` in the click intent alongside
 `onSingle: () => context.toggle(item)` for keyboard/assistive activation. `setScope(next)`
-invalidates old actions and queues the old root's clear. `retry()` resubmits current desired intent;
-`settled()` waits for queued writes. Read the public entry types for all optional projections,
-resource limits and reconciliation operations.
+invalidates old actions and discards unsent previews. The old root's clear is sent only if the
+controller holds an acknowledged selection or a possibly delivered write, checked when the clear
+reaches the shared queue; otherwise another view's context is left untouched. `retry()` resubmits
+current desired intent; `settled()` waits for queued writes. Read the public entry types for all
+optional projections, resource limits and reconciliation operations.
 
 `ActiveContextChip` takes `selections`, `labels`, `onClear` and optional `pending`, `failed`,
 `evictedLabel`, `onRemove`, `onRetry`, and caller-projected `entries`/`onRemoveGroup`. Install

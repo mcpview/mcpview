@@ -290,6 +290,12 @@ export function installPanelResizing(container, signal, createReflow = createPan
     place();
     schedule();
   }, { signal });
+  // Entering intrinsic layout drops the row floors of committed placements.
+  container.addEventListener("compose-layout-intrinsic", () => {
+    if (projectDrag) projectDrag();
+    else place();
+    schedule();
+  }, { signal });
   container.addEventListener("compose-layout-change", () => {
     placements = placementsAfterSwap();
     manualPreview = undefined;

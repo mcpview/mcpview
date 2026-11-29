@@ -1,6 +1,10 @@
 import type { RefCallback } from "preact";
 import { useCallback, useRef } from "preact/hooks";
-import { bindVisualItemGestures, type VisualItemGestureOptions } from "../visual-item-gestures.ts";
+import {
+  bindVisualItemGestures,
+  resolveVisualItemGestureDelays,
+  type VisualItemGestureOptions,
+} from "../visual-item-gestures.ts";
 
 /** A stable callback ref that delegates to the latest gesture callbacks. */
 export function useVisualItemGestures<T extends Element = HTMLElement>(
@@ -8,6 +12,7 @@ export function useVisualItemGestures<T extends Element = HTMLElement>(
 ): RefCallback<T> {
   const current = useRef(options);
   const detach = useRef<() => void>();
+  resolveVisualItemGestureDelays(options);
   current.current = options;
 
   return useCallback((root: T | null) => {
@@ -28,6 +33,12 @@ export function useVisualItemGestures<T extends Element = HTMLElement>(
         },
         get intersectsItem() {
           return current.current.intersectsItem;
+        },
+        get doubleClickDelayMs() {
+          return current.current.doubleClickDelayMs;
+        },
+        get holdDelayMs() {
+          return current.current.holdDelayMs;
         },
       })
       : undefined;

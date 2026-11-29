@@ -5,6 +5,115 @@ documented in this file.
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-11-29
+
+**Breaking** (0.x minor): Code Mode now runs programs in a worker by default (runtimes without
+workers must pass `isolation: "inline"` or fail with `SANDBOX_UNAVAILABLE`); failures are coded
+`CodeModeError`s instead of prose messages; and api calls are lazy, dispatched in the order the
+program awaits them, with never-started calls failing as `UNAWAITED_OPERATION`. See the **Changed**
+section below for the migration notes.
+
+### Changed
+
+- Code Mode programs run in a short-lived worker by default, so a CPU-bound program no longer blocks
+  the server's event loop for up to 2 s. A shared flag stops the guest within milliseconds on abort
+  or timeout. `createSnippetChain` and `runProgram` accept `isolation: "worker" | "inline"`.
+  Runtimes or bundles without workers must pass `"inline"` explicitly; otherwise configuration fails
+  with `SANDBOX_UNAVAILABLE`. Under Deno the worker inherits the host's permissions and needs read
+  access to the whole `code-mode` directory (or import access from JSR) and to the QuickJS WASM file
+  of `quickjs-emscripten`. Configuration only checks the worker module, so a missing grant for the
+  other files shows up at the first run as `SANDBOX_FAILED`. The npm package ships the worker as an
+  internal file; it is not a public export. Node options such as `--max-old-space-size` and
+  `--input-type` no longer reach the worker, whether they come from `execArgv` or `NODE_OPTIONS`.
+  Browsers cannot run the worker guest: configuring `"worker"` there fails with
+  `SANDBOX_UNAVAILABLE`, so use `"inline"`.
+- Code Mode failures are `CodeModeError`s with a stable `code`, `recovery` and `context`, rendered
+  as `[execute] CODE: detail. Recovery: hint.` instead of prose such as `JavaScript failed.` or
+  `Chain execution failed.`. Inside a program, a failed api call throws an `Error` that carries the
+  same fields, so `e.code` works in a `catch`. Once a provider call was dispatched, errors carry
+  `effects: "possible"` and keep hiding guest, provider and transport text.
+- **Breaking:** api calls are dispatched in the order the program awaits them, not in declaration
+  order. A saved chain that assigns `const write = api.runSnippet(...)`, awaits a read, then awaits
+  `write` now runs the read first and can return stale data. Migration: await calls in the order
+  they must run, and re-save any chain that depended on declaration order.
+- An api call reaches the host once the program starts it (awaits it or attaches a handler). A call
+  that was started is committed, like an in-flight promise: it runs before the program completes,
+  even when `Promise.race` or a failed `Promise.all` moved on or the program returned without
+  waiting. A call that was never started no longer runs in the background; the program fails with
+  `UNAWAITED_OPERATION` and nothing was sent for it. Arguments are copied when the call is made.
+- `panel` and `sync` no longer consume the provider budget: a program can make 16 provider calls and
+  48 board operations, so a board is no longer capped at 8 panels. `CODE_MODE_LIMITS` exports the
+  defaults, and `limits` overrides them.
+
+### Added
+
+- `CodeModeError`, `CODE_MODE_ERROR_CODES`, `formatCodeModeError`, `isCodeModeError`,
+  `CODE_MODE_LIMITS`, `assertSandboxIsolation` and the `SnippetChainOptions` type from
+  `@mcpview/compose/code-mode`.
+- ADR 0006 records how Compose runs agent-written Code Mode programs.
+
+### Fixed
+
+- Cap the height a viewer can claim with `ui/notifications/size-changed` at 2400 px, advertised as
+  `containerDimensions.maxHeight`. A report such as `1e12` no longer stretches the board, and a
+  viewer whose content follows its own frame (`min-height: 100vh` plus padding) stops growing there.
+  `VIEWER_HEIGHT_CAPPED` is logged once per viewer.
+- Keep the template height of a viewer that never reports its height once the board sizes its rows
+  from content, instead of dropping it to 200 px.
+- Apply viewer heights at once, as before, even while an embedded board's MCP Apps handshake is
+  pending, so plain iframe embeds keep resizing their viewers. Only an enclosing host that
+  explicitly refuses `ui/initialize` (an error reply or another protocol version) makes the board
+  fill its frame again, drop its native heights and ignore later viewer reports for sizing. The
+  refusal is logged as `CARD_HANDSHAKE_FAILED` with the expected and received protocol versions.
+  Committed panel placements are recomputed when the board changes layout mode. If ChatGPT's height
+  bridge appears after a refusal, the board is sized through it again.
+- A host error whose serializer throws no longer causes an unhandled rejection in the host: replies
+  are built from the error's base fields and any failure settles the run with `SANDBOX_FAILED`.
+- An unexpected worker exit aborts in-flight provider calls (their signal), and still reports
+  `SANDBOX_FAILED`.
+- Quoted values in `NODE_OPTIONS` (for example `--conditions="custom condition"`) are parsed and
+  forwarded to the worker with Node's quoting rules.
+- `PROVIDER_UNAVAILABLE` after a dispatch tells the guest to check whether the operation took effect
+  before retrying.
+- A never-started call is reported as `UNAWAITED_OPERATION` before an invalid return value.
+- A parameter rejected before the store write is reported as such, not as an uncertain
+  `SAVE_FAILED`.
+- README: before provider dispatch, `execute` preserves the caller's original abort reason.
+- Code Mode never starts a provider call after the wall deadline, even when a slow `names` lookup
+  held the event loop; inline startup of QuickJS is cancellable; calls started by a `toJSON` that
+  then fails are still run before `RESULT_INVALID`; a guest error property read that crosses the CPU
+  limit reports `TIME_LIMIT`; a store's own `AbortError` is `CATALOG_ERROR` and a caller's abort
+  reason is kept when a catalog lookup fails meanwhile.
+- A provider error with code `UNAVAILABLE` is reported as such instead of a generic execution error.
+- `listSnippets` counts as a provider dispatch: guest text is redacted and errors carry
+  `effects: "possible"` after a catalogue read, as after `runSnippet`.
+- The wall deadline is checked right before a provider call starts, so work queued behind a busy
+  event loop no longer begins after the deadline.
+- A host result that decodes past the VM's memory reports `RESOURCE_LIMIT` instead of
+  `OPERATION_FAILED`. The host also rejects a result over `valueLength` before posting it to the
+  worker.
+- A save whose acknowledgement is lost reports `SAVE_FAILED` (check `listSaved` before retrying)
+  even when the program called no provider. A caller's own abort reason is preserved before any
+  provider call.
+- `memoryBytes` and `stackBytes` above 2 GiB - 1 are rejected instead of wrapping at the WASM
+  boundary. Values too small for the VM to start (under 64 KiB of memory or 16 KiB of stack) are
+  rejected at configuration instead of failing every run with `SANDBOX_FAILED`.
+- A stack or memory overflow while serializing a program's result or an api argument (a recursive
+  `toJSON`) reports `RESOURCE_LIMIT` instead of `RESULT_INVALID` or `ARGUMENT_INVALID`.
+- A call started by a result's `toJSON` runs before the program completes, and a call it declared
+  without starting reports `UNAWAITED_OPERATION`, like any other call.
+- A browser-targeted bundle that selects `isolation: "inline"` no longer fails to resolve
+  `node:worker_threads`: the Node worker adapter loads it at run time.
+- Under Node's permission model without `--allow-worker`, worker isolation fails with
+  `SANDBOX_UNAVAILABLE` (at configuration, or when the worker constructor is refused) instead of
+  `SANDBOX_FAILED`. Audit mode is not treated as a denial.
+- A catalog write that the store confirmed after the caller aborted is reported as interrupted (the
+  message says the chain was saved and to call `listSaved`); the name stays counted. A store that
+  fails with a `DOMException` while writing reports `SAVE_FAILED`, not the raw exception.
+- Documented: a caller abort rejects with a `DOMException` (`AbortError` or `TimeoutError`), not a
+  `CodeModeError`, so it carries no `effects` field. The 128 KiB value limit counts UTF-16 code
+  units of the JSON text, not UTF-8 bytes.
+
 ## [0.13.1] - 2026-11-27
 
 ### Added

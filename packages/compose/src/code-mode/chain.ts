@@ -11,7 +11,15 @@ import {
 } from "./sync.ts";
 import { SNIPPET_PANELS_META_KEY } from "./board.ts";
 import { isSnippetName, type SnippetChainContext, type SnippetProvider } from "./providers.ts";
-import { encodeValue, runProgram } from "./sandbox.ts";
+import { CodeModeError, POSSIBLE_EFFECTS_RECOVERY, withPossibleEffects } from "./errors.ts";
+import {
+  assertSandboxIsolation,
+  encodeValue,
+  resolveSandboxLimits,
+  runProgram,
+  type SandboxIsolation,
+  type SandboxLimits,
+} from "./sandbox.ts";
 
 type RecordValue = Record<string, unknown>;
 /** Selected native result, available only to the MCP App in result metadata. */
@@ -24,40 +32,78 @@ export interface SnippetPanelReceipt {
   events?: ViewComponentEventPorts;
 }
 
+/** Options of {@link createSnippetChain}. */
+export interface SnippetChainOptions {
+  /**
+   * Where programs run. Defaults to `"worker"`, which keeps the host
+   * responsive. Use `"inline"` explicitly in runtimes or bundles without
+   * workers. An unavailable isolation fails here with `SANDBOX_UNAVAILABLE`.
+   */
+  readonly isolation?: SandboxIsolation;
+  /** Override some limits of each program (see `CODE_MODE_LIMITS`). */
+  readonly limits?: Partial<SandboxLimits>;
+}
+
 const maxNativeSize = 4 * 1024 * 1024;
 const maxNativeBytes = 6 * 1024 * 1024;
 const maxSavedChains = 64;
-const afterDispatch =
-  "One or more upstream operations may have completed. Check their effects before replaying the chain.";
+const maxPanelTitle = 120;
 interface ExecutionStatus {
   dispatched: boolean;
+  /** The catalog write was attempted: its outcome is unknown unless `saved`. */
   saving: boolean;
-  diagnostic?: string;
+  /** The store confirmed the write. */
+  saved: boolean;
 }
 
 function isRecord(value: unknown): value is RecordValue {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-const providerErrors = new Map([
-  ["INVALID_INPUT", "Check the snippet input against its declared schema."],
-  ["ARTIFACT_UNAVAILABLE", "The input artifact is unavailable. Regenerate it before retrying."],
-  ["PROFILE_INVALID", "The configured provider profile is invalid or unavailable."],
-  ["UPSTREAM_ERROR", "The upstream operation failed."],
-  ["TIMEOUT", "The upstream operation timed out."],
+const providerErrors = new Map<string, readonly [detail: string, recovery: string]>([
+  ["INVALID_INPUT", [
+    "the provider rejected the input",
+    "Check the input against the snippet's inputSchema from api.listSnippets",
+  ]],
+  ["ARTIFACT_UNAVAILABLE", [
+    "the input artifact is unavailable",
+    "Regenerate the artifact before retrying",
+  ]],
+  ["PROFILE_INVALID", [
+    "the configured provider profile is invalid or unavailable",
+    "Ask the operator to fix the provider profile; retrying will fail again",
+  ]],
+  ["UPSTREAM_ERROR", ["the upstream operation failed", "Retry once, then report the failure"]],
+  ["TIMEOUT", ["the upstream operation timed out", "Retry once with a smaller input"]],
+  ["UNAVAILABLE", ["the provider is unavailable", "Retry later"]],
 ]);
 
-function providerError(result: CallToolResult): string {
+function providerError(provider: string, snippet: string, result: CallToolResult): CodeModeError {
   const data = result.structuredContent;
   const error = isRecord(data) ? data.error : undefined;
-  const code = isRecord(error) ? error.code : undefined;
-  return (typeof code === "string" ? providerErrors.get(code) : undefined) ??
-    "The provider reported an execution error.";
+  const code = isRecord(error) && typeof error.code === "string" ? error.code : undefined;
+  const known = code ? providerErrors.get(code) : undefined;
+  const [detail, recovery] = known ??
+    ["the provider reported an execution error", "Retry once, then report the failure"];
+  return new CodeModeError("PROVIDER_ERROR", `Snippet ${snippet}: ${detail}`, recovery, {
+    context: { provider, snippet, providerCode: known ? code! : "UNKNOWN" },
+  });
 }
 
 function validateParams(input: unknown, shape?: SnippetParameters): RecordValue {
-  if (!isRecord(input)) throw new Error("Supply params as a JSON object.");
-  encodeValue(input, 8192);
+  if (!isRecord(input)) {
+    throw new CodeModeError("PARAMS_INVALID", "Supply params as a JSON object", "Pass an object");
+  }
+  try {
+    encodeValue(input, 8192);
+  } catch {
+    throw new CodeModeError(
+      "PARAMS_INVALID",
+      "params must be JSON of at most 8192 characters",
+      "Pass fewer or smaller parameters",
+      { context: { limit: 8192 } },
+    );
+  }
   if (shape) {
     const keys = Object.keys(input);
     if (
@@ -68,10 +114,78 @@ function validateParams(input: unknown, shape?: SnippetParameters): RecordValue 
         return !Object.hasOwn(shape, key) || shape[key] !== kind;
       })
     ) {
-      throw new Error("Replay parameters must match the saved key names and JSON types.");
+      throw new CodeModeError(
+        "PARAMS_INVALID",
+        "Replay parameters must match the saved key names and JSON types",
+        "Pass the parameters listed by listSaved, with the same types",
+      );
     }
   }
   return input;
+}
+
+/** Map a catalog failure to a coded error. Catalog messages are constant strings. */
+function catalogError(error: unknown): unknown {
+  if (error instanceof CodeModeError) return error;
+  if (error instanceof TypeError || error instanceof RangeError || isCatalogError(error)) {
+    const catalogCode = isCatalogError(error) ? error.code : error.name;
+    return new CodeModeError(
+      "CATALOG_ERROR",
+      (error as Error).message,
+      "Call listSaved, then replay an existing name",
+      { context: { catalogCode } },
+    );
+  }
+  return new CodeModeError(
+    "CATALOG_ERROR",
+    "The saved chain catalog failed",
+    "Retry once, then report the failure",
+  );
+}
+
+function isCatalogError(error: unknown): error is Error & { code: string } {
+  return error instanceof Error && error.name === "SnippetCatalogError" &&
+    typeof (error as { code?: unknown }).code === "string";
+}
+
+/**
+ * Await a catalog operation. A failure while the caller's signal is aborted is the
+ * caller's cancellation and keeps its reason; any other failure, a store's own
+ * `AbortError` included, is a catalog failure.
+ */
+async function fromCatalog<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
+  try {
+    return await work;
+  } catch (error) {
+    if (signal?.aborted) throw signal.reason;
+    throw catalogError(error);
+  }
+}
+
+/** The store may have written the chain even though the write was not confirmed. */
+function saveFailed(): CodeModeError {
+  return new CodeModeError(
+    "SAVE_FAILED",
+    "Failed to confirm that the chain was saved",
+    "Call listSaved before saving again",
+  );
+}
+
+const SAVED_RECOVERY = "The chain was saved. Call listSaved before saving it again";
+
+/**
+ * The cancellation exception: a DOMException named after the caller's reason, so
+ * a host can tell a cancelled task from a failed one. Its message carries the
+ * advice that structured fields cannot (a DOMException has no `effects`).
+ */
+function interrupted(reason: unknown, advice: readonly string[]): DOMException {
+  const name = reason instanceof DOMException && reason.name === "TimeoutError"
+    ? "TimeoutError"
+    : "AbortError";
+  return new DOMException(
+    `[execute] INTERRUPTED: The chain was interrupted. Recovery: ${advice.join(". ")}.`,
+    name,
+  );
 }
 
 function output(
@@ -105,11 +219,27 @@ export type SnippetChainExecutor = (
  * Run JavaScript against host-configured snippet providers. Selected results stay
  * out of guest memory except for their declared JSON value. Supplying a catalog
  * enables named chains for calls with a trusted scope.
+ *
+ * Failures are {@link CodeModeError}s whose message reads
+ * `[execute] CODE: detail. Recovery: hint.`; a caller abort rejects with a
+ * DOMException. Once an upstream snippet call was dispatched, errors carry
+ * `effects: "possible"` and never repeat guest, provider or transport text.
+ *
+ * @example
+ * ```ts
+ * const execute = createSnippetChain(providers, catalog, { isolation: "worker" });
+ * const result = await execute({ code: "return 1;" }, { scope: "user-1" });
+ * ```
  */
 export function createSnippetChain(
   providers: ReadonlyMap<string, SnippetProvider>,
   catalog?: SnippetCatalog,
+  options: SnippetChainOptions = {},
 ): SnippetChainExecutor {
+  const isolation = options.isolation ?? "worker";
+  assertSandboxIsolation(isolation);
+  const limits = resolveSandboxLimits(options.limits);
+  const aliases = [...providers.keys()];
   // Keep admission state only while saves overlap. Persistent catalogs are read again
   // on the next save so a completed tenant leaves no resident quota state here.
   const activeSaves = new Map<string, {
@@ -129,95 +259,188 @@ export function createSnippetChain(
     const exposedPorts = new Map<string, ViewComponentEventPorts | undefined>();
     const sync = new Map<string, UiSyncRule>();
     let totalBytes = 0;
-    const value = await runProgram(code, params, async (operation, args, signal) => {
-      signal.throwIfAborted();
-      const [first, second, input] = args;
-      if (operation === "panel") {
-        const panel = typeof first === "string" ? receipts.get(first) : undefined;
-        if (!panel || args.length > 2) throw new Error("Select a receipt from this execution.");
-        if (second !== undefined && (typeof second !== "string" || second.length > 120)) {
-          throw new Error("Panel titles may contain at most 120 characters.");
-        }
-        selected.set(panel.id, { ...panel, title: second ?? panel.title });
-        exposedPorts.set(panel.id, panel.events);
-        return null;
-      }
-      if (operation === "sync") {
-        const rule = args.length === 1 ? parseSnippetSyncRule(first) : undefined;
-        if (!rule || !supportsSnippetSync(rule, exposedPorts)) {
-          status.diagnostic =
-            "Sync requires distinct selected panel receipts and their declared event and action.";
-          throw new Error(status.diagnostic);
-        }
-        const key = snippetSyncKey(rule);
-        sync.set(key, rule);
-        return null;
-      }
-      const provider = typeof first === "string" ? providers.get(first) : undefined;
-      if (!provider) throw new Error("Unknown snippet provider.");
-      if (operation === "listSnippets" && args.length === 1) {
-        const catalog = await provider.call("list_snippets", {}, signal, context);
+    const value = await runProgram(
+      code,
+      params,
+      async (operation, args, signal, stopped) => {
         signal.throwIfAborted();
-        const snippets = isRecord(catalog.structuredContent)
-          ? catalog.structuredContent.snippets
-          : undefined;
-        if (catalog.isError || !Array.isArray(snippets)) {
-          throw new Error("Provider snippet catalog is unavailable.");
+        const [first, second, input] = args;
+        if (operation === "panel") {
+          const panel = typeof first === "string" ? receipts.get(first) : undefined;
+          if (!panel || args.length > 2) {
+            throw new CodeModeError(
+              "PANEL_INVALID",
+              "Select a receipt returned by api.runSnippet in this execution",
+              "Pass receipt.id from this run",
+            );
+          }
+          if (
+            second !== undefined && (typeof second !== "string" || second.length > maxPanelTitle)
+          ) {
+            throw new CodeModeError(
+              "PANEL_INVALID",
+              `Panel titles may contain at most ${maxPanelTitle} characters`,
+              "Shorten the title",
+              { context: { maxTitleLength: maxPanelTitle } },
+            );
+          }
+          selected.set(panel.id, { ...panel, title: second ?? panel.title });
+          exposedPorts.set(panel.id, panel.events);
+          return null;
         }
-        return snippets.filter((item) =>
-          isRecord(item) && typeof item.name === "string" && provider.names.includes(item.name)
-        ).map(({ name, description, inputSchema }) => ({ name, description, inputSchema }));
-      }
-      if (
-        operation !== "runSnippet" || args.length !== 3 || typeof second !== "string" ||
-        !provider.names.includes(second) || !isRecord(input)
-      ) {
-        throw new Error("Choose an approved named snippet and supply its input object.");
-      }
-      status.dispatched = true;
-      status.diagnostic = undefined;
-      const result = await provider.call("run_snippet", { name: second, input }, signal, context);
-      signal.throwIfAborted();
-      if (result.isError) {
-        status.diagnostic = `Snippet ${second}: ${providerError(result)}`;
-        throw new Error(status.diagnostic);
-      }
-      if (
-        !isRecord(result.structuredContent) || !Object.hasOwn(result.structuredContent, "value")
-      ) {
-        status.diagnostic = `Snippet ${second} returned an invalid result.`;
-        throw new Error(status.diagnostic);
-      }
-      const value = result.structuredContent.value;
-      encodeValue(value);
-      totalBytes += new TextEncoder().encode(encodeValue(result, maxNativeSize)).byteLength;
-      if (totalBytes > maxNativeBytes) {
-        throw new Error("Native snippet receipts exceed the board size limit.");
-      }
-      const id = crypto.randomUUID();
-      const events = snippetPorts(provider.events, second);
-      receipts.set(id, {
-        id,
-        provider: first as string,
-        name: second,
-        title: second,
-        result,
-        ...(events ? { events } : {}),
-      });
-      return { id, value };
-    }, context.signal);
+        if (operation === "sync") {
+          const rule = args.length === 1 ? parseSnippetSyncRule(first) : undefined;
+          if (!rule || !supportsSnippetSync(rule, exposedPorts)) {
+            throw new CodeModeError(
+              "SYNC_INVALID",
+              "Sync requires distinct selected panel receipts and their declared event and action",
+              "Select both panels first, then use the source's declared event and the target's declared action",
+            );
+          }
+          sync.set(snippetSyncKey(rule), rule);
+          return null;
+        }
+        const provider = typeof first === "string" ? providers.get(first) : undefined;
+        if (!provider) {
+          throw new CodeModeError(
+            "PROVIDER_UNKNOWN",
+            "No snippet provider is configured under this alias",
+            "Use one of the configured provider aliases",
+            { context: { available: aliases } },
+          );
+        }
+        const alias = first as string;
+        const callProvider = async (
+          tool: "list_snippets" | "run_snippet",
+          args: RecordValue,
+        ): Promise<CallToolResult> => {
+          // Any provider call may have effects, and its text may echo into guest
+          // errors: redact from here on, not only after runSnippet.
+          // Reading `provider.names` may have held the event loop past the wall
+          // deadline: check the clock right before the provider can act.
+          if (stopped()) throw signal.reason;
+          status.dispatched = true;
+          try {
+            return await provider.call(tool, args, signal, context);
+          } catch {
+            signal.throwIfAborted();
+            // Provider and transport errors, typed or not, may carry credentials or
+            // paths: keep only the fact.
+            throw new CodeModeError(
+              "PROVIDER_UNAVAILABLE",
+              `The ${alias} provider could not complete the request`,
+              // The request was sent: the provider may have acted before the failure.
+              "Check whether the operation took effect before retrying; the failure may be transient",
+              { context: { provider: alias } },
+            );
+          }
+        };
+        if (operation === "listSnippets" && args.length === 1) {
+          const catalog = await callProvider("list_snippets", {});
+          signal.throwIfAborted();
+          const snippets = isRecord(catalog.structuredContent)
+            ? catalog.structuredContent.snippets
+            : undefined;
+          if (catalog.isError || !Array.isArray(snippets)) {
+            throw new CodeModeError(
+              "PROVIDER_UNAVAILABLE",
+              `The ${alias} provider could not list its snippets`,
+              "Retry once; the failure may be transient",
+              { context: { provider: alias } },
+            );
+          }
+          return snippets.filter((item) =>
+            isRecord(item) && typeof item.name === "string" && provider.names.includes(item.name)
+          ).map(({ name, description, inputSchema }) => ({ name, description, inputSchema }));
+        }
+        if (operation !== "runSnippet" || args.length !== 3 || !isRecord(input)) {
+          throw new CodeModeError(
+            "ARGUMENT_INVALID",
+            "Call api.runSnippet(provider, name, input) with an input object, or api.listSnippets(provider)",
+            "Pass exactly the documented arguments",
+          );
+        }
+        if (typeof second !== "string" || !provider.names.includes(second)) {
+          throw new CodeModeError(
+            "SNIPPET_NOT_APPROVED",
+            "The requested snippet is not approved for this provider",
+            "Call api.listSnippets(provider) and use one of its names",
+            { context: { provider: alias, allowed: [...provider.names] } },
+          );
+        }
+        const result = await callProvider("run_snippet", { name: second, input });
+        signal.throwIfAborted();
+        if (result.isError) throw providerError(alias, second, result);
+        if (
+          !isRecord(result.structuredContent) || !Object.hasOwn(result.structuredContent, "value")
+        ) {
+          throw new CodeModeError(
+            "PROVIDER_RESULT_INVALID",
+            `Snippet ${second} returned an invalid result`,
+            "Report the provider bug; retrying will fail again",
+            { context: { provider: alias, snippet: second } },
+          );
+        }
+        const value = result.structuredContent.value;
+        const tooLarge = (limit: number) =>
+          new CodeModeError(
+            "RECEIPT_TOO_LARGE",
+            `Snippet ${second} returned more than the board accepts`,
+            "Select smaller results or fewer panels",
+            { context: { provider: alias, snippet: second, limit } },
+          );
+        try {
+          encodeValue(value, limits.valueLength);
+        } catch {
+          throw tooLarge(limits.valueLength);
+        }
+        let receiptSize: number;
+        try {
+          receiptSize = new TextEncoder().encode(encodeValue(result, maxNativeSize)).byteLength;
+        } catch {
+          throw tooLarge(maxNativeSize);
+        }
+        totalBytes += receiptSize;
+        if (totalBytes > maxNativeBytes) throw tooLarge(maxNativeBytes);
+        const id = crypto.randomUUID();
+        const events = snippetPorts(provider.events, second);
+        receipts.set(id, {
+          id,
+          provider: alias,
+          name: second,
+          title: second,
+          result,
+          ...(events ? { events } : {}),
+        });
+        return { id, value };
+      },
+      context.signal,
+      { isolation, limits },
+    );
     return { value, panels: [...selected.values()], sync: [...sync.values()] };
   }
 
   async function call(input: RecordValue, context: SnippetChainContext, status: ExecutionStatus) {
     const { signal, scope } = context;
     signal?.throwIfAborted();
-    if (!isRecord(input)) throw new Error("Supply execute inputs as a JSON object.");
+    if (!isRecord(input)) {
+      throw new CodeModeError(
+        "INVALID_INPUT",
+        "Supply execute inputs as a JSON object",
+        "Pass an object with code, replay or listSaved",
+      );
+    }
     const has = (key: string) => Object.hasOwn(input, key);
     const keysAllowed = (...keys: string[]) =>
       Object.keys(input).every((key) => keys.includes(key));
     if (has("code") && !has("saveAs") && keysAllowed("code", "params")) {
-      if (typeof input.code !== "string") throw new Error("Supply a JavaScript function body.");
+      if (typeof input.code !== "string") {
+        throw new CodeModeError(
+          "INVALID_INPUT",
+          "Supply code as a JavaScript function body",
+          "Pass code as a string",
+        );
+      }
       const result = await execute(
         input.code,
         validateParams(input.params === undefined ? {} : input.params),
@@ -228,22 +451,29 @@ export function createSnippetChain(
       return output(result.value, result.panels, undefined, result.sync);
     }
     if (!catalog || typeof scope !== "string" || !scope.trim()) {
-      throw new Error("Saved chains require a configured catalog and a trusted scope.");
+      throw new CodeModeError(
+        "SAVED_CHAINS_UNAVAILABLE",
+        "Saved chains require a configured catalog and a trusted scope",
+        "Run the code directly, without saveAs, replay or listSaved",
+      );
     }
     if (input.listSaved === true && keysAllowed("listSaved")) {
-      const snippets = await catalog.list(scope);
+      const snippets = await fromCatalog(catalog.list(scope), signal);
       signal?.throwIfAborted();
       return output({ snippets });
     }
     if (isSnippetName(input.replay) && keysAllowed("replay", "params")) {
-      const result = await catalog.run(
-        scope,
-        input.replay,
-        input.params === undefined ? {} : input.params,
-        {
-          validate: validateParams,
-          execute: (code, params) => execute(code, params, context, status),
-        },
+      const result = await fromCatalog(
+        catalog.run(
+          scope,
+          input.replay,
+          input.params === undefined ? {} : input.params,
+          {
+            validate: validateParams,
+            execute: (code, params) => execute(code, params, context, status),
+          },
+        ),
+        signal,
       );
       signal?.throwIfAborted();
       return output(result.value, result.panels, undefined, result.sync);
@@ -251,24 +481,38 @@ export function createSnippetChain(
     if (
       typeof input.code !== "string" || !has("saveAs") || !keysAllowed("code", "saveAs", "params")
     ) {
-      throw new Error("Supply code, replay, or listSaved.");
+      throw new CodeModeError(
+        "INVALID_INPUT",
+        "Supply code, replay, or listSaved",
+        "Pass exactly one of code (optionally with saveAs and params), replay (with params) or listSaved",
+      );
     }
     const name = input.saveAs;
     if (!isSnippetName(name)) {
-      throw new Error(
-        "Supply a nonempty saved chain name of up to 256 UTF-8 bytes without surrounding whitespace.",
+      throw new CodeModeError(
+        "SAVE_NAME_INVALID",
+        "Supply a nonempty saved chain name of up to 256 UTF-8 bytes without surrounding whitespace",
+        "Use a shorter, trimmed name",
+        { context: { maxBytes: 256 } },
       );
     }
     const params = validateParams(input.params === undefined ? {} : input.params);
     const keys = Object.keys(params);
     if (keys.length > 32 || keys.some((key) => new TextEncoder().encode(key).byteLength > 128)) {
-      throw new Error("Saved chain parameter contract exceeds its size limit.");
+      throw new CodeModeError(
+        "PARAMS_INVALID",
+        "Saved chain parameter contract exceeds its size limit",
+        "Use at most 32 parameters with names of up to 128 bytes",
+        { context: { maxKeys: 32, maxKeyBytes: 128 } },
+      );
     }
     let usage = activeSaves.get(scope);
     if (!usage) {
       usage = {
         users: 0,
-        stored: catalog.list(scope).then((entries) => new Set(entries.map((entry) => entry.name))),
+        stored: fromCatalog(catalog.list(scope)).then((entries) =>
+          new Set(entries.map((entry) => entry.name))
+        ),
         saving: new Set(),
       };
       activeSaves.set(scope, usage);
@@ -276,11 +520,24 @@ export function createSnippetChain(
     usage.users++;
     let reserved = false;
     try {
-      const savedNames = await usage.stored;
+      const savedNames = await fromCatalog(usage.stored, signal);
       signal?.throwIfAborted();
-      if (usage.saving.has(name)) throw new Error("A save for this chain is already in progress.");
+      if (usage.saving.has(name)) {
+        throw new CodeModeError(
+          "SAVE_NAME_CONFLICT",
+          "A save for this chain is already in progress",
+          "Wait for it to finish, then call listSaved",
+        );
+      }
       if (!savedNames.has(name)) {
-        if (savedNames.size >= maxSavedChains) throw new Error("The saved chain catalog is full.");
+        if (savedNames.size >= maxSavedChains) {
+          throw new CodeModeError(
+            "SAVE_CATALOG_FULL",
+            "The saved chain catalog is full",
+            "Reuse an existing name, or run the code without saveAs",
+            { context: { max: maxSavedChains } },
+          );
+        }
         savedNames.add(name);
         reserved = true;
       }
@@ -288,17 +545,27 @@ export function createSnippetChain(
       usage.saving.add(name);
       try {
         if (!reserved) {
-          const previous = await catalog.inspect(scope, name);
-          if (previous.code !== input.code) throw new Error("Snippet name already in use.");
+          const previous = await fromCatalog(catalog.inspect(scope, name), signal);
+          if (previous.code !== input.code) {
+            throw new CodeModeError(
+              "SAVE_NAME_CONFLICT",
+              "Snippet name already in use",
+              "Pick another name, or replay the saved chain",
+            );
+          }
           validateParams(params, previous.parameters);
         }
         signal?.throwIfAborted();
         const result = await execute(input.code, params, context, status);
         signal?.throwIfAborted();
-        status.saving = true;
         const ref = catalog.recordSuccess(scope, input.code, params);
+        status.saving = true;
         const saved = await catalog.save(scope, ref, name);
+        status.saved = true;
+        // The name stays counted: the chain exists even if the caller gave up meanwhile.
         reserved = false;
+        // A confirmed write after the caller aborted is not a success the caller waited for.
+        if (signal?.aborted) throw signal.reason;
         return output(result.value, result.panels, saved.name, result.sync);
       } finally {
         usage.saving.delete(name);
@@ -310,26 +577,54 @@ export function createSnippetChain(
   }
 
   return async (input, context = {}) => {
-    const status: ExecutionStatus = { dispatched: false, saving: false };
+    const status: ExecutionStatus = { dispatched: false, saving: false, saved: false };
     try {
       return await call(input, context, status);
     } catch (error) {
-      if (!status.dispatched) throw error;
-      if (context.signal?.aborted) {
-        const reason = context.signal.reason;
-        const name = reason instanceof DOMException && reason.name === "TimeoutError"
-          ? "TimeoutError"
-          : "AbortError";
-        throw new DOMException(`Chain interrupted. ${afterDispatch}`, name);
+      const signal = context.signal;
+      if (status.saving) {
+        // A catalog write was attempted: classify it before the exception type, since a
+        // store may fail with a DOMException (a lost acknowledgement). Say to look before
+        // retrying. Only a write the store confirmed is reported as saved.
+        if (status.saved && signal?.aborted) {
+          throw interrupted(signal.reason, [
+            SAVED_RECOVERY,
+            ...(status.dispatched ? [POSSIBLE_EFFECTS_RECOVERY] : []),
+          ]);
+        }
+        throw status.dispatched ? withPossibleEffects(saveFailed()) : saveFailed();
       }
-      // Preserve only diagnostics derived from known provider codes. A transport,
-      // guest or storage exception may contain credentials, paths or native data.
-      const message = status.saving
-        ? "Failed to confirm that the chain was saved."
-        : status.diagnostic && error instanceof Error && error.message === status.diagnostic
-        ? status.diagnostic
-        : "Chain execution failed.";
-      throw new Error(`${message} ${afterDispatch}`);
+      if (!status.dispatched) {
+        if (error instanceof CodeModeError || error instanceof DOMException) throw error;
+        // The caller's own reason, whatever its type.
+        if (signal?.aborted) throw signal.reason;
+        throw new CodeModeError(
+          "EXECUTION_FAILED",
+          "The chain failed before calling any provider",
+          "Retry once, then report the failure",
+        );
+      }
+      if (signal?.aborted) throw interrupted(signal.reason, [POSSIBLE_EFFECTS_RECOVERY]);
+      if (error instanceof CodeModeError) {
+        // After a dispatch, guest text might echo upstream values: keep only the kind.
+        throw withPossibleEffects(
+          error.code === "GUEST_ERROR"
+            ? new CodeModeError(
+              "GUEST_ERROR",
+              `The program threw ${error.context.name ?? "an exception"}`,
+              error.recovery,
+              { context: error.context },
+            )
+            : error,
+        );
+      }
+      throw withPossibleEffects(
+        new CodeModeError(
+          "EXECUTION_FAILED",
+          "The chain failed after calling a provider",
+          "Report the failure",
+        ),
+      );
     }
   };
 }

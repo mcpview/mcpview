@@ -50,6 +50,9 @@ await build({
     { name: "./code-mode/layout", path: "./src/code-mode/layout.ts" },
     { name: "./code-mode/layout-runs", path: "./src/code-mode/layout-runs.ts" },
     { name: "./code-mode/board", path: "./src/code-mode/board.ts" },
+    // Not imported statically: worker-host.ts loads it as a worker by URL. It is built
+    // as a file next to the other modules, but kept out of the public export map below.
+    { name: "./code-mode/guest-worker", path: "./src/code-mode/guest-worker.ts" },
     { name: "./sdk", path: "./src/sdk/mod.ts" },
     { name: "./host", path: "./src/host/mod.ts" },
     { name: "./runtime", path: "./src/runtime/mod.ts" },
@@ -109,6 +112,9 @@ for (const format of ["esm", "script"]) {
 const pkgPath = "dist-node/package.json";
 const pkg = JSON.parse(await Deno.readTextFile(pkgPath));
 pkg.types = "./esm/mod.d.ts";
+// The worker module is an internal file, found by relative URL. A public subpath would
+// have no `@casys/mcp-compose` counterpart and break the alias export parity.
+delete pkg.exports?.["./code-mode/guest-worker"];
 await Deno.writeTextFile(pkgPath, JSON.stringify(pkg, null, 2) + "\n");
 
 for (const asset of ["README.md", "LICENSE", "CHANGELOG.md"] as const) {

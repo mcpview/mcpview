@@ -232,10 +232,13 @@ Deno.test("provisional context - scope replacement, clear, and disposal invalida
     assertEquals(f.actions.selectionState("A"), "none");
     receipt.cancel();
     await receipt.commit();
-    await f.accept(0);
+    // An unsent preview never reached the host: only an explicit clear writes.
+    if (action === "clear") {
+      await f.accept(0);
+      assertEquals(f.sent(0), []);
+    }
     await operation;
-    assertEquals(f.sent(0), []);
-    assertEquals(f.calls.length, 1);
+    assertEquals(f.calls.length, action === "clear" ? 1 : 0);
     assertEquals(f.controller.getSnapshot().pending, false);
   }
 });

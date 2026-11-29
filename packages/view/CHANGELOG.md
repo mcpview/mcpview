@@ -8,6 +8,38 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.11.2] - 2026-11-29
+
+### Fixed
+
+- Scope cleanup and disposal clear the host only if the departing controller may still own the host
+  context, tracked by one per-App ownership ledger next to the shared queue: the writer of the
+  latest acknowledged non-empty replacement plus writers of later unconfirmed writes, emptied by an
+  acknowledged empty write. A view's cleanup therefore no longer erases another view's acknowledged
+  pin. A scope change resets the old failure inside its transaction, and a late status from the old
+  scope no longer marks the new scope failed, so a subscriber cannot retry an obsolete failure.
+- A root scope change or disposal no longer sends a clear when the host already acknowledged an
+  empty basket, so it cannot replace context shared by another view. The controller still clears
+  when a selection, a pending write or an unconfirmed write remains, including after a dismissed
+  transport error. The decision is made when the clear reaches the shared transport queue, so a
+  superseded queued pin, an unsent preview, a local validation error or an unsupported retry no
+  longer causes a clear that erases another view's selection. Disposal revokes public actions before
+  publishing teardown state, so a subscriber cannot pin during `dispose()`. A skipped clear also
+  drops the previous root's visible failure, so Retry cannot erase another view's selection, and
+  subscribers are notified of a scope change only after the cleanup holds its place in the shared
+  queue, so a pin they make for the new root cannot be cleared by it. The whole scope transition
+  (`setScope` and `dispose`) is now atomic for subscribers: previews, failure state and local intent
+  are reset and the cleanup is queued before anyone is notified, so reentrant calls see the final
+  state, `clearPreviousScope()` returns the latest cleanup, and a new-root validation error is not
+  erased by the old root's cleanup. Disposal also invalidates the view's queued, not yet sent
+  actions (they resolve `"superseded"`) while its own cleanup stays eligible, so a closing view
+  cannot overwrite another view's pin.
+
+- A scope cleanup that is unsupported or fails keeps conversation actions blocked until a write
+  reaches the host or the cleanup is skipped, even after the scope change reset the displayed error.
+  Disposal now resets the previous failure inside its transaction, and a disposed controller leaves
+  the App ownership ledger when its teardown settles, including on failure.
+
 ## [0.11.1] - 2026-11-26
 
 ### Added

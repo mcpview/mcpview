@@ -54,7 +54,8 @@ local ownership without exposing child DOM.
 A2UI describes host-native widgets. This contract addresses a different boundary: composition of
 domain components whose renderer and state remain inside an MCP App. Compose will not execute
 agent-generated JavaScript or reimplement A2UI. A future adapter may translate a safe compatible
-subset at the edge.
+subset at the edge. This boundary concerns the board's UI; ADR 0006 records how Code Mode runs
+agent-written orchestration programs on the server.
 
 ## Acceptance criteria
 

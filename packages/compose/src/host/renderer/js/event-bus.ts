@@ -19,6 +19,19 @@ import {
   CASYS_COMPONENT_CATALOG_CAPABILITY_KEY,
   CASYS_SURFACE_CONTEXT_KEY,
 } from "../../components-contract.ts";
+import { generateIntrinsicLayoutFunction } from "./intrinsic-layout.ts";
+
+/**
+ * Tallest height, in CSS pixels, a viewer can claim with
+ * `ui/notifications/size-changed`. Taller content scrolls inside the viewer's
+ * iframe. Advertised to each viewer as `containerDimensions.maxHeight`.
+ *
+ * The cap also bounds a viewer whose content follows its own iframe
+ * (`min-height: 100vh` plus padding): it stops growing here. Compose does not
+ * guess such loops from equal increments, which a list gaining rows produces
+ * too.
+ */
+export const MAX_VIEWER_HEIGHT = 2_400;
 
 /**
  * Generate the event bus JavaScript for a composite UI.
@@ -80,6 +93,31 @@ export function generateEventBusScript(
     const lastHostContexts = new Map();
     const COMPONENT_CAPABILITY = '${CASYS_COMPONENT_CATALOG_CAPABILITY_KEY}';
     const SURFACE_CONTEXT = '${CASYS_SURFACE_CONTEXT_KEY}';
+    const MAX_VIEWER_HEIGHT = ${MAX_VIEWER_HEIGHT};
+    // Viewers already warned about the cap.
+    const cappedViewers = new Set();
+    ${generateIntrinsicLayoutFunction()}
+
+    // Viewer reports apply at once, as for any embed. Only an enclosing host
+    // that explicitly refused ui/initialize marks the board as refused: it
+    // fills its frame again and later reports no longer size it.
+    function handleViewerReport(slot, reported) {
+      const panel = iframes.get(slot)?.closest?.('.compose-viewer');
+      if (!panel) return;
+      const board = panel.parentElement;
+      if (board?.hasAttribute?.('data-compose-card-refused')) return;
+      const wanted = Math.ceil(reported);
+      if (wanted > MAX_VIEWER_HEIGHT && !cappedViewers.has(slot)) {
+        cappedViewers.add(slot);
+        console.warn('[mcp-compose] Viewer height capped', {
+          code: 'VIEWER_HEIGHT_CAPPED', slot, reported: wanted, max: MAX_VIEWER_HEIGHT
+        });
+      }
+      enterIntrinsicLayout(board);
+      panel.style.setProperty(
+        '--compose-native-height', Math.min(MAX_VIEWER_HEIGHT, wanted) + 'px'
+      );
+    }
 
     // Build slot -> iframe map + reverse lookup. The fallback lookup matters
     // when the iframe's WindowProxy becomes available after this script runs.
@@ -176,7 +214,7 @@ export function generateEventBusScript(
       const panel = iframe.closest?.('.compose-viewer');
       // A fixed height in the handshake makes responsive Apps stretch to the
       // track before they can report the height of their own content.
-      if (panel) return { width };
+      if (panel) return { width, maxHeight: MAX_VIEWER_HEIGHT };
       return { width, height };
     }
 
@@ -508,6 +546,10 @@ export function generateEventBusScript(
         ];
         const catalog = validComponentCatalog(advertisedCatalog);
         if (catalog) componentCatalogs.set(sourceSlot, catalog);
+        // A reloaded viewer starts a new document: forget its height history,
+        // including the height the previous document reported. The captured
+        // template height stays as the fallback.
+        cappedViewers.delete(sourceSlot);
         const hostContext = hostContextForSlot(sourceSlot);
         lastHostContexts.set(sourceSlot, JSON.stringify(hostContext));
         respond(event.source, message.id, {
@@ -552,13 +594,13 @@ export function generateEventBusScript(
       }
 
       if (message.method === 'ui/notifications/size-changed') {
-        const height = message.params?.height;
-        if (initializationResponded.has(sourceSlot) && Number.isFinite(height) && height > 0) {
-          // Width belongs to the board. Only the child can measure its own document.
-          const panel = iframes.get(sourceSlot)?.closest?.('.compose-viewer');
-          panel?.style.setProperty('--compose-native-height', Math.ceil(height) + 'px');
-          panel?.parentElement?.setAttribute('data-compose-intrinsic', '');
-        }
+        const reported = message.params?.height;
+        // Width belongs to the board. Only the child can measure its own document.
+        const panel = iframes.get(sourceSlot)?.closest?.('.compose-viewer');
+        if (
+          panel && initializationResponded.has(sourceSlot) &&
+          Number.isFinite(reported) && reported > 0
+        ) handleViewerReport(sourceSlot, reported);
         ackIfRequested(event.source, message, targetOrigin);
         return;
       }

@@ -1,9 +1,57 @@
+/** Default wait for a possible second click before a mouse click activates. */
+export const VISUAL_ITEM_DOUBLE_CLICK_DELAY_MS = 500;
+/** Default pointer hold duration that toggles an item. */
+export const VISUAL_ITEM_HOLD_DELAY_MS = 550;
+
 export interface VisualItemGestureOptions {
   onActivate?: (id: string) => void;
   onToggle?: (id: string) => void;
   onAdd?: (ids: readonly string[]) => void;
   getItemBounds?: (item: Element) => DOMRectReadOnly;
   intersectsItem?: (item: Element, rect: DOMRectReadOnly) => boolean;
+  /**
+   * Mouse and pen clicks on toggle-capable items wait this long for a second click before they
+   * activate. Default 500. `0` activates immediately and a double-click never toggles. Keep it
+   * equal to the `@mcpview/view` arbiter's `doubleClickDelayMs` when an App combines both.
+   * Keyboard, touch taps and items that cannot toggle always activate immediately.
+   * Must be finite, >= 0 and <= 2_147_483_647 (the longest delay `setTimeout` honours).
+   * Only `undefined` selects the default.
+   */
+  doubleClickDelayMs?: number;
+  /**
+   * Pointer hold duration that toggles a toggle-capable item. Default 550. Finite, > 0 and
+   * <= 2_147_483_647. Only `undefined` selects the default.
+   */
+  holdDelayMs?: number;
+}
+
+/** Longest delay setTimeout honours; larger values fire after about 1 ms. */
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
+
+/** Throws a RangeError when a timing option is invalid. Returns the resolved delays. */
+export function resolveVisualItemGestureDelays(
+  options: Pick<VisualItemGestureOptions, "doubleClickDelayMs" | "holdDelayMs">,
+): { doubleClickDelayMs: number; holdDelayMs: number } {
+  const doubleClickDelayMs = options.doubleClickDelayMs === undefined
+    ? VISUAL_ITEM_DOUBLE_CLICK_DELAY_MS
+    : options.doubleClickDelayMs;
+  const holdDelayMs = options.holdDelayMs === undefined
+    ? VISUAL_ITEM_HOLD_DELAY_MS
+    : options.holdDelayMs;
+  if (
+    !Number.isFinite(doubleClickDelayMs) || doubleClickDelayMs < 0 ||
+    doubleClickDelayMs > MAX_TIMER_DELAY_MS
+  ) {
+    throw new RangeError(
+      `doubleClickDelayMs must be a finite non-negative number of at most ${MAX_TIMER_DELAY_MS} ms`,
+    );
+  }
+  if (!Number.isFinite(holdDelayMs) || holdDelayMs <= 0 || holdDelayMs > MAX_TIMER_DELAY_MS) {
+    throw new RangeError(
+      `holdDelayMs must be a finite number greater than 0 and at most ${MAX_TIMER_DELAY_MS} ms`,
+    );
+  }
+  return { doubleClickDelayMs, holdDelayMs };
 }
 
 const itemSelector = "[data-visual-item]";
@@ -11,8 +59,6 @@ const surfaceSelector = "[data-visual-selection-surface]";
 const nativeControl = "button, a[href], input, select, textarea, summary, [contenteditable=true]";
 const interactiveControl = `${nativeControl}, [role=button], [role=link]`;
 const excluded = "[data-visual-ignore], [disabled], [aria-disabled=true]";
-const ordinaryClickDelay = 500;
-const holdDelay = 550;
 const movementThreshold = 8;
 const boundRoots = new WeakSet<Element>();
 
@@ -35,6 +81,8 @@ interface PendingClick {
   item: Element;
   id: string;
   timer: ReturnType<typeof setTimeout>;
+  /** False once another gesture completed in between: a second click must not pair with it. */
+  pairable: boolean;
 }
 
 function isModified(event: MouseEvent | KeyboardEvent): boolean {
@@ -145,6 +193,7 @@ export function bindVisualItemGestures(
   root: Element,
   options: VisualItemGestureOptions,
 ): () => void {
+  resolveVisualItemGestureDelays(options);
   const doc = root.ownerDocument;
   const listeners = new AbortController();
   const capture = { capture: true, signal: listeners.signal };
@@ -153,6 +202,7 @@ export function bindVisualItemGestures(
   let press: Press | undefined;
   let pending: PendingClick | undefined;
   let suppressClick = false;
+  let disposed = false;
   let pointerType = "";
   let overlay: HTMLDivElement | undefined;
 
@@ -188,18 +238,35 @@ export function bindVisualItemGestures(
     return options.onActivate !== undefined && !item.hasAttribute("data-visual-no-activate");
   }
 
+  /** A pin-only button: `visualItemProps` marks it `aria-pressed`. Rows and other roles never are. */
+  function isPinButton(item: Element): boolean {
+    return canToggle(item) && !canActivate(item) && item.hasAttribute("aria-pressed") &&
+      (item.localName === "button" || item.getAttribute("role") === "button");
+  }
+
   function id(item: Element): string {
     return item.getAttribute("data-visual-item") ?? "";
   }
 
-  function clearPending(activate = false) {
-    const click = pending;
-    pending = undefined;
-    if (!click) return;
+  function settle(click: PendingClick, activate: boolean) {
+    if (pending === click) pending = undefined;
     clearTimeout(click.timer);
-    if (activate && owns(click.item) && id(click.item) === click.id && canActivate(click.item)) {
+    if (activate && !stale(click.item, click.id) && canActivate(click.item)) {
       options.onActivate?.(click.id);
     }
+  }
+
+  function clearPending(activate = false) {
+    if (pending) settle(pending, activate);
+  }
+
+  /**
+   * True when the binding was detached, the item no longer is the one that was targeted, or it
+   * is no longer attached to the document or became disabled in the meantime.
+   */
+  function stale(item: Element, targetId: string): boolean {
+    return disposed || !owns(item) || id(item) !== targetId || !item.isConnected ||
+      item.closest(excluded) !== null;
   }
 
   function clearPress() {
@@ -236,11 +303,15 @@ export function bindVisualItemGestures(
     if (item && canToggle(item)) {
       const pressedId = id(item);
       active.hold = setTimeout(() => {
-        if (press !== active || !owns(item) || id(item) !== pressedId || !canToggle(item)) return;
-        clearPending();
+        if (press !== active || stale(item, pressedId) || !canToggle(item)) return;
+        if (pending) {
+          // Match the element AND the id: virtualized lists recycle nodes.
+          if (pending.item === item && pending.id === pressedId) clearPending();
+          else pending.pairable = false;
+        }
         suppressClick = true;
         options.onToggle?.(pressedId);
-      }, holdDelay);
+      }, resolveVisualItemGestureDelays(options).holdDelayMs);
     }
   }
 
@@ -361,20 +432,42 @@ export function bindVisualItemGestures(
     }
     if (!item || (!canActivate(item) && !canToggle(item))) return;
     consume(event);
-    if (event.detail === 0 || pointerType === "touch" || !canToggle(item)) {
+    const targetId = id(item);
+    const { doubleClickDelayMs } = resolveVisualItemGestureDelays(options);
+    if (
+      event.detail === 0 || pointerType === "touch" || !canToggle(item) || doubleClickDelayMs === 0
+    ) {
       clearPending(pending?.item !== item);
-      if (canActivate(item)) options.onActivate?.(id(item));
-    } else if (pending?.item === item && pending.id === id(item)) {
+      // Flushing may have run a callback that detached or recycled this target.
+      if (stale(item, targetId)) return;
+      if (canActivate(item)) options.onActivate?.(targetId);
+      // Assistive technology and Enter or Space on a native button: a toggle-only item is a
+      // true toggle button. Pointer clicks still need a double-click or a long press.
+      else if (event.detail === 0 && isPinButton(item)) options.onToggle?.(targetId);
+    } else if (pending?.pairable && pending.item === item && pending.id === targetId) {
       clearPending();
-      options.onToggle?.(id(item));
+      options.onToggle?.(targetId);
     } else {
+      // A click that a hold made unpairable is flushed here: the same item is activated now
+      // instead of at its deadline. Only one click per item can be pending.
       clearPending(true);
-      pending = {
+      if (stale(item, targetId)) return;
+      const click: PendingClick = {
         item,
-        id: id(item),
-        timer: setTimeout(() => clearPending(true), ordinaryClickDelay),
+        id: targetId,
+        timer: setTimeout(() => settle(click, true), doubleClickDelayMs),
+        pairable: true,
       };
+      pending = click;
     }
+  }
+
+  /** True when a native control turns this key into its own click. */
+  function ownsKey(key: string, element: Element, item: Element): boolean {
+    const control = element.closest(nativeControl);
+    if (!control) return false;
+    // An anchor has no native Space activation: a pin-only anchor item handles Space itself.
+    return !(key === " " && control === item && control.localName === "a" && !canActivate(item));
   }
 
   function onKeyDown(event: KeyboardEvent) {
@@ -390,10 +483,18 @@ export function bindVisualItemGestures(
       consume(event);
       clearPending();
       if (!event.repeat) options.onToggle?.(id(item));
-    } else if (!isModified(event) && !element.closest(nativeControl) && canActivate(item)) {
+    } else if (!isModified(event) && ownsKey(event.key, element, item)) {
+      // Holding Enter on a native pin button would click, and toggle, once per repeat.
+      if (event.repeat && isPinButton(item)) event.preventDefault();
+    } else if (!isModified(event)) {
+      if (!canActivate(item) && !isPinButton(item)) return;
       consume(event);
+      const targetId = id(item);
       clearPending(pending?.item !== item);
-      if (!event.repeat) options.onActivate?.(id(item));
+      // Flushing may have run a callback that disabled or recycled this target.
+      if (event.repeat || stale(item, targetId)) return;
+      if (canActivate(item)) options.onActivate?.(targetId);
+      else if (isPinButton(item)) options.onToggle?.(targetId);
     }
   }
 
@@ -430,6 +531,7 @@ export function bindVisualItemGestures(
   }, { signal: listeners.signal });
 
   return () => {
+    disposed = true;
     listeners.abort();
     boundRoots.delete(root);
     clearPress();

@@ -1,3 +1,5 @@
+import { VIEWER_FALLBACK_HEIGHT } from "../js/intrinsic-layout.ts";
+
 /** Shared styles for the controls around mounted Compose viewers. */
 export function getPanelControlsCss(): string {
   return `
@@ -17,7 +19,10 @@ export function getPanelControlsCss(): string {
       grid-auto-rows: auto;
     }
     #container[data-compose-intrinsic] > .compose-viewer {
-      height: var(--compose-native-height, 200px);
+      height: var(
+        --compose-native-height,
+        var(--compose-template-height, ${VIEWER_FALLBACK_HEIGHT}px)
+      );
     }
     .compose-viewer > iframe {
       display: block; width: 100%; height: 100%; border: 0;

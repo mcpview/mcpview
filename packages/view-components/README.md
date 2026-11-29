@@ -597,7 +597,7 @@ local checkout); the `/surface` entry is derived from the latter unless
 `MCP_VIEW_COMPONENTS_SURFACE_MODULE` names it. Run the generator from JSR:
 
 ```sh
-deno run -A jsr:@mcpview/components@0.14.0/scaffold result-viewer ./result-viewer
+deno run -A jsr:@mcpview/components@0.15.0/scaffold result-viewer ./result-viewer
 ```
 
 The npm package contains only the runtime and presentation entry points. It does not export or ship
@@ -615,20 +615,34 @@ viewer adds those identities to its current context and uses its acknowledged st
 outline and update the basket.
 
 ```tsx
+import { useId } from "preact/hooks";
+
 const gestures = useVisualItemGestures({
   onActivate: openInvoice,
   onToggle: contextSupported ? toggleInvoice : undefined,
   onAdd: contextSupported ? addInvoices : undefined,
 });
+const statusId = useId();
 
 return (
   <div ref={gestures} data-visual-selection-surface style={{ touchAction: "pan-y" }}>
+    {contextSupported && (
+      <>
+        <span hidden id={`${statusId}-pinned`}>Pinned to context</span>
+        <span hidden id={`${statusId}-unpinned`}>Not pinned</span>
+      </>
+    )}
     {invoices.map((invoice) => (
       <button
         key={invoice.name}
+        type="button"
         data-visual-item={invoice.name}
         data-visual-selection-start
-        aria-pressed={contextSupported ? isSelected(invoice.name) : undefined}
+        data-visual-pinned={contextSupported ? String(isSelected(invoice.name)) : undefined}
+        aria-label={`Open ${invoice.name}`}
+        aria-describedby={contextSupported
+          ? `${statusId}-${isSelected(invoice.name) ? "pinned" : "unpinned"}`
+          : undefined}
         aria-keyshortcuts={contextSupported ? "Shift+Space" : undefined}
       >
         {invoice.name}
@@ -637,6 +651,35 @@ return (
   </div>
 );
 ```
+
+`visualItemProps({ id, activation, pinned, pinnedStatusId })` returns these attributes for you. It
+accepts `pinned: true | false | "mixed"` (`pressed` is a deprecated alias).
+
+Accessibility contract: an element that carries `data-visual-item` and opens a detail is never
+`aria-pressed`: a toggle button flips on its own click, Enter and Space, and this one does not. An
+item that can toggle but has no activation (`visualItemProps({ id, pinned })` without `activation`)
+is a true toggle button. Enter, Space and assistive-technology clicks toggle it, and
+`visualItemProps` exposes `aria-pressed` for it only. Pointer behaviour is unchanged: a single click
+does nothing, and double-click or a long press toggles. Expose the pin through `data-visual-pinned`
+for styling, and state it as text: render two `hidden` nodes ("Pinned to context" / "Not pinned",
+localized) with a `useId()` prefix (`DataTable` does this), and point `aria-describedby` (or
+`pinnedStatusId`) at it. When the element already has its own description, join the ids after the
+spread (`aria-describedby={`help ${statusId}-${isSelected(invoice.name) ? "pinned" :
+"unpinned"}`}`): `visualItemProps` omits the attribute when it has no pin status, so it never
+overwrites yours. Keep the label stable. Offer the explicit toggle with a `ContextPinButton` placed
+beside the item, never inside it, because the children of `role="button"` are presentational and the
+pin would become unreachable. Shift+Space is announced through `aria-keyshortcuts`.
+
+Timing is configurable on `useVisualItemGestures`, `bindVisualItemGestures` and
+`DataTable.contextSelection`. `doubleClickDelayMs` (default 500, exported as
+`VISUAL_ITEM_DOUBLE_CLICK_DELAY_MS`) is how long a mouse or pen click on a toggle-capable item waits
+for a second click before it activates. Use `0` to activate immediately and never toggle on
+double-click. Keyboard, touch taps and items that cannot toggle always activate immediately. Keep it
+equal to the `@mcpview/view` arbiter's `doubleClickDelayMs` when an App combines both. `holdDelayMs`
+(default 550, `VISUAL_ITEM_HOLD_DELAY_MS`) is the long-press duration. Invalid values throw a
+`RangeError`: `doubleClickDelayMs` must be finite, at least 0 and at most 2_147_483_647 ms,
+`holdDelayMs` finite, above 0 and at most 2_147_483_647 ms (the longest delay `setTimeout` honours).
+Only an omitted or `undefined` value selects the default; `null` throws.
 
 Rectangles can start in the collection background or on a mark with `data-visual-selection-start`.
 For draggable cards, leave the mark unflagged so the background starts a rectangle and the card
