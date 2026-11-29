@@ -6,6 +6,7 @@ import {
   runProgram,
   type SandboxIsolation,
   type SandboxOptions,
+  untilAborted,
   waitForOperation,
 } from "./sandbox.ts";
 
@@ -346,6 +347,15 @@ for (const isolation of ["worker", "inline"] as SandboxIsolation[]) {
     const error = await codeOf(run("return 'x'.repeat(131080);"));
     assertEquals(error.code, "RESULT_INVALID");
   });
+
+  Deno.test(`${isolation}: a guest error whose getter crosses the CPU limit is TIME_LIMIT`, async () => {
+    const error = await codeOf(run(
+      "const e = new Error('x'); Object.defineProperty(e, 'message', { get() { while (true) {} } }); throw e;",
+      echo,
+      { limits: { cpuMs: 100 } },
+    ));
+    assertEquals(error.code, "TIME_LIMIT");
+  });
 }
 
 Deno.test("worker isolation keeps the host event loop responsive during a CPU-bound guest", async () => {
@@ -414,4 +424,19 @@ Deno.test("an operation is not invoked once the wall deadline passed, even if th
   ).catch((e) => e);
   assertEquals(error, reason);
   assertEquals(invoked, false);
+});
+
+Deno.test("untilAborted gives up on a stalled promise at abort and observes its late rejection", async () => {
+  const controller = new AbortController();
+  let fail!: (error: unknown) => void;
+  const stalled = new Promise<number>((_resolve, reject) => fail = reject);
+  const waiting = untilAborted(stalled, controller.signal);
+  const reason = new Error("stop");
+  controller.abort(reason);
+  assertEquals(await waiting.catch((e) => e), reason);
+  fail(new Error("late"));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assertEquals(await untilAborted(Promise.resolve(1), new AbortController().signal), 1);
+  const aborted = AbortSignal.abort(reason);
+  assertEquals(await untilAborted(Promise.reject(new Error("x")), aborted).catch((e) => e), reason);
 });

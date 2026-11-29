@@ -323,6 +323,9 @@ export function runVm(options: RunVmOptions): Promise<unknown> {
         const guestName = readString(handle, "name");
         if (guestName && STANDARD_ERROR_NAMES.has(guestName)) name = guestName;
         message = readString(handle, "message") ?? "";
+        // Reading a property runs guest getters: they may have crossed the limits.
+        const late = halted();
+        if (late) return late;
       } else if (vm.typeof(handle) === "string") {
         message = vm.getString(handle);
       }
@@ -444,7 +447,7 @@ export function runVm(options: RunVmOptions): Promise<unknown> {
     if (evaluated.error) throw fromGuest(keep(evaluated.error));
     const promise = keep(evaluated.value);
 
-    let result: { value: unknown } | undefined;
+    let result: { value: unknown } | { failure: unknown } | undefined;
     for (;;) {
       const stop = halted();
       if (stop) throw stop;
@@ -468,19 +471,26 @@ export function runVm(options: RunVmOptions): Promise<unknown> {
         // Serialize once, before the final checks: `toJSON` is guest code and may start
         // or declare calls. Loop again so those are drained and counted like the rest.
         if (!result) {
-          result = {
-            value: vm.typeof(settled) === "undefined"
-              ? null
-              : readJson(settled, () =>
-                new CodeModeError(
-                  "RESULT_INVALID",
-                  `The program must return JSON within ${limits.valueLength} characters`,
-                  "Return a small JSON summary",
-                  { context: { limit: limits.valueLength } },
-                )),
-          };
+          // A failed serialization is kept, not thrown: calls `toJSON` started still
+          // run before the program completes, then the failure is reported.
+          try {
+            result = {
+              value: vm.typeof(settled) === "undefined"
+                ? null
+                : readJson(settled, () =>
+                  new CodeModeError(
+                    "RESULT_INVALID",
+                    `The program must return JSON within ${limits.valueLength} characters`,
+                    "Return a small JSON summary",
+                    { context: { limit: limits.valueLength } },
+                  )),
+            };
+          } catch (failure) {
+            result = { failure };
+          }
           continue;
         }
+        if ("failure" in result) throw result.failure;
         // Only calls that were never started are left: nothing triggered them.
         const unawaited = declared.size;
         if (unawaited) {

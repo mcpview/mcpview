@@ -1,8 +1,11 @@
 import { assertEquals } from "@std/assert";
 import {
   encodeReply,
+  nodeWorkerEnv,
   nodeWorkerExecArgv,
+  nodeWorkerNodeOptions,
   nodeWorkerPermission,
+  workerIsolationUnavailable,
   workerSpawnFailure,
 } from "./worker-host.ts";
 
@@ -78,4 +81,27 @@ Deno.test("a worker the permission model refuses to create is SANDBOX_UNAVAILABL
   assertEquals(denied.recovery.includes("--allow-worker"), true);
   assertEquals(workerSpawnFailure(new Error("other")).code, "SANDBOX_FAILED");
   assertEquals(workerSpawnFailure(undefined).code, "SANDBOX_FAILED");
+});
+
+Deno.test("a Node worker does not inherit NODE_OPTIONS it cannot start with", () => {
+  assertEquals(
+    nodeWorkerNodeOptions("--input-type=module --max-old-space-size=512 --conditions=deno"),
+    "--conditions=deno",
+  );
+  assertEquals(nodeWorkerNodeOptions("--input-type=module"), "");
+  assertEquals(nodeWorkerNodeOptions(undefined), "");
+  assertEquals(nodeWorkerEnv({ A: "1", NODE_OPTIONS: "--input-type=module" }), { A: "1" });
+  assertEquals(nodeWorkerEnv({ A: "1", NODE_OPTIONS: "--enable-source-maps -C dev" }), {
+    A: "1",
+    NODE_OPTIONS: "--enable-source-maps -C dev",
+  });
+});
+
+Deno.test("a browser has no Code Mode worker: configuration points to inline isolation", () => {
+  class FakeWorker {}
+  assertEquals(
+    workerIsolationUnavailable({ Worker: FakeWorker })?.includes("Browser workers"),
+    true,
+  );
+  assertEquals(workerIsolationUnavailable({})?.includes("not available"), true);
 });

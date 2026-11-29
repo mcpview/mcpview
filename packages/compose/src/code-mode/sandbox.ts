@@ -127,6 +127,20 @@ function jsonParams(params: unknown, limit: number): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
+/** Wait for `work`, but give up as soon as `signal` aborts. A late rejection of `work` is observed. */
+export function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      work.catch(() => {});
+      reject(signal.reason);
+      return;
+    }
+    const abort = () => reject(signal.reason);
+    signal.addEventListener("abort", abort, { once: true });
+    work.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
+  });
+}
+
 /** Wait for host I/O without allowing a provider that ignores cancellation to hold the VM open. */
 export function waitForOperation(
   invoke: () => Promise<unknown>,
@@ -169,7 +183,13 @@ export function waitForOperation(
 export async function runProgram(
   code: string,
   params: Record<string, unknown>,
-  invoke: (operation: string, args: unknown[], signal: AbortSignal) => Promise<unknown>,
+  invoke: (
+    operation: string,
+    args: unknown[],
+    signal: AbortSignal,
+    /** True once the caller aborted or the wall deadline passed: check it right before any effect. */
+    stopped: () => boolean,
+  ) => Promise<unknown>,
   callerSignal?: AbortSignal,
   options: SandboxOptions = {},
 ): Promise<unknown> {
@@ -208,7 +228,11 @@ export async function runProgram(
   };
   const call = async (operation: string, args: unknown[]) => {
     try {
-      return await waitForOperation(() => invoke(operation, args, signal), signal, stopped);
+      return await waitForOperation(
+        () => invoke(operation, args, signal, stopped),
+        signal,
+        stopped,
+      );
     } catch (error) {
       if (error instanceof CodeModeError) throw error;
       if (signal.aborted) {
@@ -228,7 +252,7 @@ export async function runProgram(
   };
   try {
     if (isolation === "inline") {
-      const quickjs = await getQuickJS();
+      const quickjs = await untilAborted(getQuickJS(), signal);
       signal.throwIfAborted();
       const value = await runVm({
         quickjs,

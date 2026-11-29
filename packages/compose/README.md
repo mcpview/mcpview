@@ -133,19 +133,23 @@ calls (`listSnippets`, `runSnippet`) and 48 board operations (`panel`, `sync`) p
 `limits` to override some of them (`memoryBytes` must be at least 64 KiB and `stackBytes` at least
 16 KiB, or configuration throws a `RangeError`). `valueLength` counts UTF-16 code units of the JSON
 text, not UTF-8 bytes. Under Node's permission model, workers need `--allow-worker`; without it
-configuration fails with `SANDBOX_UNAVAILABLE` (audit mode does not count). A browser-targeted
-bundle can use `isolation: "inline"`: the Node worker adapter is loaded at run time, so bundlers do
-not resolve `node:worker_threads`.
+configuration fails with `SANDBOX_UNAVAILABLE` (audit mode does not count). Browsers have no worker
+guest: a browser-targeted bundle must use `isolation: "inline"` (the default `"worker"` fails at
+configuration with `SANDBOX_UNAVAILABLE`); the Node worker adapter is loaded at run time, so
+bundlers do not resolve `node:worker_threads`. `NODE_OPTIONS` that a worker cannot start with (such
+as `--input-type`) are not passed to it either.
 
 Every api call is lazy: it reaches the host once the program starts it (awaits it or attaches a
 handler). A started call is committed like an in-flight promise and runs before the program
 completes, even if `Promise.race` moved on. A call the program never started never runs and the
-program fails with `UNAWAITED_OPERATION`. Failures are `CodeModeError`s whose message reads
-`[execute] CODE: detail. Recovery: hint.`, so a host that forwards `error.message` keeps the code.
-Inside the program, a failed api call throws an `Error` with `code`, `recovery` and `context`. Once
-a provider call was dispatched, errors carry `effects: "possible"` and never repeat guest, provider
-or transport text. A program's result is serialized once at the end, and calls its `toJSON` starts
-are run before the program completes.
+program fails with `UNAWAITED_OPERATION`; that check applies when the program returns, so a program
+that throws or stalls reports `GUEST_ERROR` or `GUEST_STALLED` instead. A provider call never starts
+after the wall limit has passed, and an exhausted CPU or wall limit wins over a guest error.
+Failures are `CodeModeError`s whose message reads `[execute] CODE: detail. Recovery: hint.`, so a
+host that forwards `error.message` keeps the code. Inside the program, a failed api call throws an
+`Error` with `code`, `recovery` and `context`. Once a provider call was dispatched, errors carry
+`effects: "possible"` and never repeat guest, provider or transport text. A program's result is
+serialized once at the end, and calls its `toJSON` starts are run before the program completes.
 
 A caller abort is not a `CodeModeError`: `execute` rejects with a `DOMException` (`AbortError`, or
 `TimeoutError` for a timeout) so a host can tell a cancelled task from a failed one. A

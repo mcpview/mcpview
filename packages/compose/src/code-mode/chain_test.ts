@@ -555,3 +555,85 @@ Deno.test("a store failure with a DOMException is still SAVE_FAILED when the cal
   assertEquals(error.recovery.includes("listSaved"), true);
   assertEquals(error.message.includes("ack lost"), false);
 });
+
+for (const isolation of ["worker", "inline"] as const) {
+  Deno.test(`${isolation}: a provider is not called once a slow lookup carried the program past its wall deadline`, async () => {
+    let called = false;
+    const provider: SnippetProvider = {
+      get names() {
+        const end = performance.now() + 200;
+        while (performance.now() < end);
+        return ["plate-stl"];
+      },
+      call: () => {
+        called = true;
+        return Promise.resolve({ content: [], structuredContent: { value: 1 } });
+      },
+    };
+    const run = createSnippetChain(new Map([["cad", provider]]), undefined, {
+      isolation,
+      limits: { wallMs: 100 },
+    });
+    const error = await assertRejects(
+      () => run({ code: "return await api.runSnippet('cad', 'plate-stl', {});" }),
+      CodeModeError,
+    );
+    assertEquals(error.code, "TIME_LIMIT");
+    assertEquals(called, false);
+  });
+
+  Deno.test(`${isolation}: calls started by a failing toJSON still run before RESULT_INVALID`, async () => {
+    let listed = 0;
+    const run = createSnippetChain(
+      new Map([["cad", {
+        names: ["plate-stl"],
+        call: () => {
+          listed++;
+          return Promise.resolve({ content: [], structuredContent: { snippets: [] } });
+        },
+      }]]),
+      undefined,
+      { isolation },
+    );
+    const error = await assertRejects(
+      () =>
+        run({
+          code:
+            "return { toJSON() { api.listSnippets('cad').then(() => {}); return undefined; } };",
+        }),
+      CodeModeError,
+    );
+    assertEquals(error.code, "RESULT_INVALID");
+    assertEquals(listed, 1);
+  });
+}
+
+Deno.test("a store's own AbortError is a catalog failure while the caller is still active", async () => {
+  const run = forTestAccount(new Map(), {
+    list: () => Promise.reject(new DOMException("store gave up", "AbortError")),
+    get: () => Promise.reject(new DOMException("store gave up", "AbortError")),
+    putIfAbsent: () => Promise.reject(new Error("unused")),
+  });
+  const error = await assertRejects(() => run({ listSaved: true }), CodeModeError);
+  assertEquals(error.code, "CATALOG_ERROR");
+  assertEquals(error.message.includes("store gave up"), false);
+});
+
+Deno.test("a caller's abort reason survives a catalog lookup that fails meanwhile", async () => {
+  const controller = new AbortController();
+  const reason = new Error("stop");
+  const run = forTestAccount(new Map(), {
+    list: () => Promise.resolve([]),
+    get: () => {
+      controller.abort(reason);
+      return Promise.reject(new Error("boom"));
+    },
+    putIfAbsent: () => Promise.reject(new Error("unused")),
+  });
+  const error = await assertRejects(
+    () => run({ replay: "saved" }, controller.signal),
+    Error,
+    "stop",
+  );
+  assertEquals(error, reason);
+});

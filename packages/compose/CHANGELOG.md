@@ -16,7 +16,9 @@ documented in this file.
   of `quickjs-emscripten`. Configuration only checks the worker module, so a missing grant for the
   other files shows up at the first run as `SANDBOX_FAILED`. The npm package ships the worker as an
   internal file; it is not a public export. Node options such as `--max-old-space-size` and
-  `--input-type` no longer reach the worker.
+  `--input-type` no longer reach the worker, whether they come from `execArgv` or `NODE_OPTIONS`.
+  Browsers cannot run the worker guest: configuring `"worker"` there fails with
+  `SANDBOX_UNAVAILABLE`, so use `"inline"`.
 - Code Mode failures are `CodeModeError`s with a stable `code`, `recovery` and `context`, rendered
   as `[execute] CODE: detail. Recovery: hint.` instead of prose such as `JavaScript failed.` or
   `Chain execution failed.`. Inside a program, a failed api call throws an `Error` that carries the
@@ -30,6 +32,14 @@ documented in this file.
 - `panel` and `sync` no longer consume the provider budget: a program can make 16 provider calls and
   48 board operations, so a board is no longer capped at 8 panels. `CODE_MODE_LIMITS` exports the
   defaults, and `limits` overrides them.
+
+### Fixed
+
+- Code Mode never starts a provider call after the wall deadline, even when a slow `names` lookup
+  held the event loop; inline startup of QuickJS is cancellable; calls started by a `toJSON` that
+  then fails are still run before `RESULT_INVALID`; a guest error property read that crosses the CPU
+  limit reports `TIME_LIMIT`; a store's own `AbortError` is `CATALOG_ERROR` and a caller's abort
+  reason is kept when a catalog lookup fails meanwhile.
 
 ### Added
 

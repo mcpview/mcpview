@@ -16,25 +16,33 @@ import type { GuestMessage, HostMessage } from "./worker-protocol.ts";
 /** Time a stopped guest has to report before the host gives up on it. */
 const STOP_GRACE_MS = 250;
 
-type WorkerRuntime = "web" | "node";
+type WorkerRuntime = "deno" | "node" | "browser";
 
-function workerRuntime(): WorkerRuntime | undefined {
-  const deno = (globalThis as { Deno?: { version?: { deno?: unknown } } }).Deno;
+function workerRuntime(scope: object = globalThis): WorkerRuntime | undefined {
+  const { Deno: deno, process, Worker } = scope as {
+    Deno?: { version?: { deno?: unknown } };
+    process?: { versions?: { node?: unknown } };
+    Worker?: unknown;
+  };
   if (typeof deno?.version?.deno === "string") {
-    return typeof (globalThis as { Worker?: unknown }).Worker === "function" ? "web" : undefined;
+    return typeof Worker === "function" ? "deno" : undefined;
   }
-  const process = (globalThis as { process?: { versions?: { node?: unknown } } }).process;
   if (typeof process?.versions?.node === "string") return "node";
-  return typeof (globalThis as { Worker?: unknown }).Worker === "function" ? "web" : undefined;
+  return typeof Worker === "function" ? "browser" : undefined;
 }
 
-/** Why worker isolation cannot run here, or undefined when it can. */
-export function workerIsolationUnavailable(): string | undefined {
+/**
+ * Why worker isolation cannot run here, or undefined when it can. `scope` is the
+ * global object to inspect.
+ */
+export function workerIsolationUnavailable(scope: object = globalThis): string | undefined {
   if (typeof SharedArrayBuffer !== "function") return "SharedArrayBuffer is not available";
-  const runtime = workerRuntime();
+  const runtime = workerRuntime(scope);
   if (!runtime) return "Workers are not available in this runtime";
+  // The guest entry connects through Deno's Web Worker port or node:worker_threads.
+  if (runtime === "browser") return "Browser workers are not supported by the Code Mode guest";
   if (runtime === "node") {
-    return nodeWorkerPermission((globalThis as { process?: NodeProcessLike }).process);
+    return nodeWorkerPermission((scope as { process?: NodeProcessLike }).process);
   }
   return denoWorkerPermission();
 }
@@ -124,6 +132,24 @@ export function nodeWorkerExecArgv(execArgv: readonly string[]): string[] {
   return kept;
 }
 
+/**
+ * The host's `NODE_OPTIONS` reduced to what a Code Mode worker can start with. A
+ * worker inherits the environment by default, so `--input-type` or
+ * `--max-old-space-size` there would break it just like in `execArgv`.
+ */
+export function nodeWorkerNodeOptions(options: string | undefined): string {
+  return nodeWorkerExecArgv(options?.split(/\s+/).filter(Boolean) ?? []).join(" ");
+}
+
+/** The host's environment with `NODE_OPTIONS` reduced for a worker. */
+export function nodeWorkerEnv(
+  env: Readonly<Record<string, string | undefined>>,
+): Record<string, string | undefined> {
+  const { NODE_OPTIONS: options, ...rest } = env;
+  const kept = nodeWorkerNodeOptions(options);
+  return kept ? { ...rest, NODE_OPTIONS: kept } : rest;
+}
+
 interface GuestPort {
   post(message: HostMessage): void;
   terminate(): void;
@@ -153,9 +179,10 @@ async function spawn(
     const { Worker } = await importNodeBuiltin<typeof import("node:worker_threads")>(
       "worker_threads",
     );
-    const process = (globalThis as { process?: { execArgv?: string[] } }).process;
+    const process = (globalThis as { process?: NodeProcessLike }).process;
     const worker = new Worker(guestUrl(), {
       execArgv: nodeWorkerExecArgv(process?.execArgv ?? []),
+      env: nodeWorkerEnv(process?.env ?? {}),
     });
     worker.on("message", onMessage);
     worker.on("error", onFailure);

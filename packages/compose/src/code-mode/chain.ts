@@ -126,7 +126,7 @@ function validateParams(input: unknown, shape?: SnippetParameters): RecordValue 
 
 /** Map a catalog failure to a coded error. Catalog messages are constant strings. */
 function catalogError(error: unknown): unknown {
-  if (error instanceof CodeModeError || error instanceof DOMException) return error;
+  if (error instanceof CodeModeError) return error;
   if (error instanceof TypeError || error instanceof RangeError || isCatalogError(error)) {
     const catalogCode = isCatalogError(error) ? error.code : error.name;
     return new CodeModeError(
@@ -148,10 +148,16 @@ function isCatalogError(error: unknown): error is Error & { code: string } {
     typeof (error as { code?: unknown }).code === "string";
 }
 
-async function fromCatalog<T>(work: Promise<T>): Promise<T> {
+/**
+ * Await a catalog operation. A failure while the caller's signal is aborted is the
+ * caller's cancellation and keeps its reason; any other failure, a store's own
+ * `AbortError` included, is a catalog failure.
+ */
+async function fromCatalog<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
   try {
     return await work;
   } catch (error) {
+    if (signal?.aborted) throw signal.reason;
     throw catalogError(error);
   }
 }
@@ -256,7 +262,7 @@ export function createSnippetChain(
     const value = await runProgram(
       code,
       params,
-      async (operation, args, signal) => {
+      async (operation, args, signal, stopped) => {
         signal.throwIfAborted();
         const [first, second, input] = args;
         if (operation === "panel") {
@@ -310,6 +316,9 @@ export function createSnippetChain(
         ): Promise<CallToolResult> => {
           // Any provider call may have effects, and its text may echo into guest
           // errors: redact from here on, not only after runSnippet.
+          // Reading `provider.names` may have held the event loop past the wall
+          // deadline: check the clock right before the provider can act.
+          if (stopped()) throw signal.reason;
           status.dispatched = true;
           try {
             return await provider.call(tool, args, signal, context);
@@ -448,20 +457,23 @@ export function createSnippetChain(
       );
     }
     if (input.listSaved === true && keysAllowed("listSaved")) {
-      const snippets = await fromCatalog(catalog.list(scope));
+      const snippets = await fromCatalog(catalog.list(scope), signal);
       signal?.throwIfAborted();
       return output({ snippets });
     }
     if (isSnippetName(input.replay) && keysAllowed("replay", "params")) {
-      const result = await fromCatalog(catalog.run(
-        scope,
-        input.replay,
-        input.params === undefined ? {} : input.params,
-        {
-          validate: validateParams,
-          execute: (code, params) => execute(code, params, context, status),
-        },
-      ));
+      const result = await fromCatalog(
+        catalog.run(
+          scope,
+          input.replay,
+          input.params === undefined ? {} : input.params,
+          {
+            validate: validateParams,
+            execute: (code, params) => execute(code, params, context, status),
+          },
+        ),
+        signal,
+      );
       signal?.throwIfAborted();
       return output(result.value, result.panels, undefined, result.sync);
     }
@@ -507,7 +519,7 @@ export function createSnippetChain(
     usage.users++;
     let reserved = false;
     try {
-      const savedNames = await usage.stored;
+      const savedNames = await fromCatalog(usage.stored, signal);
       signal?.throwIfAborted();
       if (usage.saving.has(name)) {
         throw new CodeModeError(
@@ -532,7 +544,7 @@ export function createSnippetChain(
       usage.saving.add(name);
       try {
         if (!reserved) {
-          const previous = await fromCatalog(catalog.inspect(scope, name));
+          const previous = await fromCatalog(catalog.inspect(scope, name), signal);
           if (previous.code !== input.code) {
             throw new CodeModeError(
               "SAVE_NAME_CONFLICT",
