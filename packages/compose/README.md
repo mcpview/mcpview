@@ -119,6 +119,22 @@ per call. The host derives this scope from the authenticated user and integratio
 the program and its parameter types. `replay` runs it with fresh inputs and the caller's current
 provider permissions.
 
+Each program runs in QuickJS with no host bindings. By default it runs in a short-lived worker, so a
+CPU-bound program cannot block the server: `createSnippetChain(providers, catalog, { isolation })`
+accepts `"worker"` (default) or `"inline"`. Use `"inline"` explicitly in runtimes or bundles that
+cannot start the worker module. An unavailable isolation fails at configuration with
+`SANDBOX_UNAVAILABLE`, never by falling back silently. `CODE_MODE_LIMITS` gives the defaults: 2 s of
+guest CPU (host calls excluded), 30 s of wall time, 12 MiB of memory, 16 provider calls
+(`listSnippets`, `runSnippet`) and 48 board operations (`panel`, `sync`) per program. Pass `limits`
+to override some of them.
+
+Every api call is lazy: it reaches the host only when the program awaits it, so a call the program
+forgets to await never runs and the program fails with `UNAWAITED_OPERATION`. Failures are
+`CodeModeError`s whose message reads `[execute] CODE: detail. Recovery: hint.`, so a host that
+forwards `error.message` keeps the code. Inside the program, a failed api call throws an `Error`
+with `code`, `recovery` and `context`. Once a provider call was dispatched, errors carry
+`effects: "possible"` and never repeat guest, provider or transport text.
+
 In the board's MCP Apps tool-result handler, call `composeSnippetBoard(result, { layout: "split" })`
 from `@mcpview/compose/code-mode/board`. Each selected receipt has its own component ID, including
 two instances of the same viewer. The board renders each child from `child.context.panel.result`.
@@ -637,6 +653,9 @@ acknowledgement; notifications without an `id` receive no response. This follows
 | `MISSING_RESOURCE_URI`  | Missing resourceUri in UI metadata     |
 | `NO_UI_METADATA`        | Tool result has no UI metadata         |
 | `EMPTY_RESOURCES`       | No resources provided to composer      |
+
+**Code Mode errors (`CodeModeErrorCode`):** see `CODE_MODE_ERROR_CODES` in
+`@mcpview/compose/code-mode`. Messages read `[execute] CODE: detail. Recovery: hint.`
 
 **Runtime errors (`RuntimeErrorCode`):**
 

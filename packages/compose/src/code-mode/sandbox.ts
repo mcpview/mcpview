@@ -1,17 +1,75 @@
-import { getQuickJS, type QuickJSHandle, Scope } from "quickjs-emscripten";
+/**
+ * Run a Code Mode program: QuickJS isolation, resource limits, cancellation and
+ * machine-readable errors. By default the guest runs in a worker, so a
+ * CPU-bound program cannot block the host's event loop.
+ *
+ * @module code-mode/sandbox
+ */
 
-/** Maximum source length accepted by the code-mode execute tool. */
-export const maxCodeLength = 16_384;
-const maxValueLength = 128 * 1024;
-const maxOperations = 16;
+import { getQuickJS } from "quickjs-emscripten";
+import { CodeModeError } from "./errors.ts";
+import { CODE_MODE_LIMITS, maxCodeLength, runVm, type SandboxLimits } from "./sandbox-core.ts";
+import { runInWorker, workerIsolationUnavailable } from "./worker-host.ts";
 
-/** Serialize data crossing the QuickJS boundary within the supplied limit. */
-export function encodeValue(value: unknown, limit = maxValueLength): string {
-  const text = JSON.stringify(value);
-  if (text === undefined || text.length > limit) {
-    throw new Error("Expected a JSON value within the size limit.");
+export {
+  CODE_MODE_LIMITS,
+  encodeValue,
+  maxCodeLength,
+  type SandboxLimits,
+} from "./sandbox-core.ts";
+
+/**
+ * Where the guest runs. `worker` (default) keeps the host responsive during a
+ * CPU-bound program. `inline` runs it on the calling thread, for runtimes or
+ * bundles without workers; a guest can then block that thread for up to
+ * `cpuMs`.
+ */
+export type SandboxIsolation = "worker" | "inline";
+
+/** Options of {@link runProgram}. */
+export interface SandboxOptions {
+  readonly isolation?: SandboxIsolation;
+  /** Override some of {@link CODE_MODE_LIMITS}. Each value must be a positive integer. */
+  readonly limits?: Partial<SandboxLimits>;
+}
+
+/**
+ * Resolve and validate limits. Throws a RangeError for a value that is not a
+ * positive integer.
+ */
+export function resolveSandboxLimits(overrides: Partial<SandboxLimits> = {}): SandboxLimits {
+  const limits = { ...CODE_MODE_LIMITS, ...overrides };
+  for (const [name, value] of Object.entries(limits)) {
+    if (!Number.isSafeInteger(value) || value <= 0) {
+      throw new RangeError(`Code Mode limit ${name} must be a positive integer.`);
+    }
   }
-  return text;
+  return Object.freeze(limits);
+}
+
+/**
+ * Throw `SANDBOX_UNAVAILABLE` when the isolation cannot run in this runtime.
+ * Call it at configuration time to fail before the first program.
+ *
+ * @example
+ * ```ts
+ * assertSandboxIsolation("worker");
+ * ```
+ */
+export function assertSandboxIsolation(isolation: SandboxIsolation): void {
+  if (isolation !== "worker" && isolation !== "inline") {
+    throw new RangeError('Code Mode isolation must be "worker" or "inline".');
+  }
+  if (isolation === "inline") return;
+  const reason = workerIsolationUnavailable();
+  if (reason) {
+    throw new CodeModeError(
+      "SANDBOX_UNAVAILABLE",
+      `Worker isolation is unavailable: ${reason}`,
+      'Configure isolation: "inline" explicitly for this runtime',
+      { context: { isolation } },
+    );
+  }
 }
 
 /** Wait for host I/O without allowing a provider that ignores cancellation to hold the VM open. */
@@ -31,135 +89,101 @@ function waitForOperation(
 }
 
 /**
- * Run a function body in an isolated QuickJS context. Only JSON and explicit snippet
- * operations cross into the host. Execute host requests when the guest yields.
+ * Run a function body in an isolated QuickJS context. Only JSON and explicit
+ * snippet operations cross into the host. Host operations run one at a time,
+ * when the guest awaits them; their time does not count as guest CPU.
+ *
+ * Failures are {@link CodeModeError}s, except that a caller abort rejects with
+ * the caller signal's reason. `invoke` should reject with a CodeModeError;
+ * any other rejection reaches the guest as `OPERATION_FAILED`, without its
+ * message.
+ *
+ * @example
+ * ```ts
+ * const value = await runProgram(
+ *   "const r = await api.runSnippet('cad', 'plate-stl', {}); return r.value;",
+ *   {},
+ *   (operation, args) => myHost(operation, args),
+ * );
+ * ```
  */
 export async function runProgram(
   code: string,
   params: Record<string, unknown>,
   invoke: (operation: string, args: unknown[], signal: AbortSignal) => Promise<unknown>,
   callerSignal?: AbortSignal,
+  options: SandboxOptions = {},
 ): Promise<unknown> {
   if (typeof code !== "string" || !code.trim() || code.length > maxCodeLength) {
-    throw new Error("Supply a JavaScript function body of at most 16 KiB.");
+    throw new CodeModeError(
+      "INVALID_INPUT",
+      `Supply a JavaScript function body of 1 to ${maxCodeLength} characters`,
+      "Send a shorter function body",
+      { context: { limit: maxCodeLength } },
+    );
   }
-  callerSignal?.throwIfAborted();
-  const wasm = await getQuickJS();
+  const isolation = options.isolation ?? "worker";
+  assertSandboxIsolation(isolation);
+  const limits = resolveSandboxLimits(options.limits);
   callerSignal?.throwIfAborted();
   const controller = new AbortController();
   const signal = controller.signal;
   const abort = () => controller.abort(callerSignal?.reason);
   callerSignal?.addEventListener("abort", abort, { once: true });
   const timer = setTimeout(
-    () => controller.abort(new Error("JavaScript exceeded its time limit.")),
-    30_000,
+    () =>
+      controller.abort(
+        new CodeModeError(
+          "TIME_LIMIT",
+          `The program ran for more than ${limits.wallMs} ms`,
+          "Split the work into several execute calls",
+          { context: { limit: "wall", ms: limits.wallMs } },
+        ),
+      ),
+    limits.wallMs,
   );
+  const call = async (operation: string, args: unknown[]) => {
+    try {
+      return await waitForOperation(() => invoke(operation, args, signal), signal);
+    } catch (error) {
+      if (error instanceof CodeModeError) throw error;
+      if (signal.aborted) {
+        throw new CodeModeError(
+          "INTERRUPTED",
+          `api.${operation} was interrupted`,
+          "Run the program again if the result is still needed",
+        );
+      }
+      throw new CodeModeError(
+        "OPERATION_FAILED",
+        `api.${operation} failed`,
+        "Check the arguments, then retry once",
+        { context: { operation } },
+      );
+    }
+  };
   try {
-    return await Scope.withScopeAsync(async (scope) => {
-      const vm = scope.manage(wasm.newContext());
-      let cpuDeadline = performance.now() + 2000;
-      vm.runtime.setMemoryLimit(12 * 1024 * 1024);
-      vm.runtime.setMaxStackSize(192 * 1024);
-      vm.runtime.setInterruptHandler(() => signal.aborted || performance.now() >= cpuDeadline);
-      const stringify = scope.manage(vm.unwrapResult(vm.evalCode("JSON.stringify.bind(JSON)")));
-      const parse = scope.manage(vm.unwrapResult(vm.evalCode("JSON.parse.bind(JSON)")));
-      const pending: Array<() => Promise<void>> = [];
-      let calls = 0;
-
-      function read(handle: QuickJSHandle): unknown {
-        const encoded = vm.unwrapResult(vm.callFunction(stringify, vm.undefined, handle));
-        try {
-          if (vm.typeof(encoded) !== "string") throw new Error("Expected a JSON value.");
-          const text = vm.getString(encoded);
-          if (text.length > maxValueLength) throw new Error("JSON value exceeds the size limit.");
-          return JSON.parse(text);
-        } finally {
-          encoded.dispose();
-        }
-      }
-      function decode(value: unknown): QuickJSHandle {
-        const encoded = vm.newString(encodeValue(value));
-        try {
-          return scope.manage(vm.unwrapResult(vm.callFunction(parse, vm.undefined, encoded)));
-        } finally {
-          encoded.dispose();
-        }
-      }
-
-      const dispatch = scope.manage(vm.newFunction("dispatch", (name, args) => {
-        if (++calls > maxOperations || vm.typeof(name) !== "string") {
-          throw new Error("Snippet operation limit exceeded.");
-        }
-        const operation = vm.getString(name);
-        const arguments_ = read(args);
-        if (!Array.isArray(arguments_)) throw new Error("Expected snippet arguments.");
-        const deferred = scope.manage(vm.newPromise());
-        pending.push(async () => {
-          try {
-            const result = await waitForOperation(
-              () => invoke(operation, arguments_, signal),
-              signal,
-            );
-            signal.throwIfAborted();
-            deferred.resolve(decode(result));
-          } catch (error) {
-            const message = scope.manage(
-              vm.newString(error instanceof Error ? error.message : "Snippet failed."),
-            );
-            deferred.reject(message);
-          }
-        });
-        return deferred.handle.dup();
-      }));
-      vm.setProp(vm.global, "dispatch", dispatch);
-      vm.setProp(vm.global, "params", decode(params));
-      const promise = scope.manage(vm.unwrapResult(vm.evalCode(
-        `(() => {
-        const call = globalThis.dispatch, params = globalThis.params;
-        delete globalThis.dispatch;
-        delete globalThis.params;
-        const api = Object.freeze({
-          params,
-          listSnippets: (...args) => call("listSnippets", args),
-          runSnippet: (...args) => call("runSnippet", args),
-          panel: (...args) => call("panel", args),
-          sync: (...args) => call("sync", args),
-        });
-        return (async function(api) { "use strict";\n${code}\n})(api);
-      })()`,
-        "mcpview-code-mode.js",
-        { type: "global" },
-      )));
-      for (;;) {
-        signal.throwIfAborted();
-        if (performance.now() >= cpuDeadline) {
-          throw new Error("JavaScript exceeded its time limit.");
-        }
-        const state = vm.getPromiseState(promise);
-        if (state.type === "fulfilled") {
-          const value = scope.manage(state.value);
-          if (pending.length) {
-            throw new Error("Await every snippet operation, including api.panel() and api.sync().");
-          }
-          return vm.typeof(value) === "undefined" ? null : read(value);
-        }
-        if (state.type === "rejected") {
-          const reason = scope.manage(state.error);
-          throw new Error(
-            vm.typeof(reason) === "string" ? vm.getString(reason) : "JavaScript failed.",
-          );
-        }
-        if (vm.runtime.hasPendingJob()) {
-          vm.unwrapResult(vm.runtime.executePendingJobs(1));
-        } else if (pending.length) {
-          const before = performance.now();
-          await pending.shift()!();
-          cpuDeadline += performance.now() - before;
-        } else {
-          throw new Error("JavaScript is waiting on an unresolved promise.");
-        }
-      }
-    });
+    if (isolation === "inline") {
+      const quickjs = await getQuickJS();
+      signal.throwIfAborted();
+      return await runVm({
+        quickjs,
+        code,
+        params,
+        limits,
+        call,
+        isCancelled: () => signal.aborted,
+      });
+    }
+    return await runInWorker({ code, params, limits, call, signal });
+  } catch (error) {
+    if (signal.aborted) throw signal.reason;
+    if (error instanceof CodeModeError) throw error;
+    throw new CodeModeError(
+      "SANDBOX_FAILED",
+      "The sandbox failed while running the program",
+      "Run the program again",
+    );
   } finally {
     clearTimeout(timer);
     callerSignal?.removeEventListener("abort", abort);

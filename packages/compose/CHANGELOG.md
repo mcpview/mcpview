@@ -5,6 +5,37 @@ documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- Code Mode programs run in a short-lived worker by default, so a CPU-bound program no longer blocks
+  the server's event loop for up to 2 s. A shared flag stops the guest within milliseconds on abort
+  or timeout. `createSnippetChain` and `runProgram` accept `isolation: "worker" | "inline"`.
+  Runtimes or bundles without workers must pass `"inline"` explicitly; otherwise configuration fails
+  with `SANDBOX_UNAVAILABLE`. The npm package ships the worker module as
+  `@mcpview/compose/code-mode/guest-worker`.
+- Code Mode failures are `CodeModeError`s with a stable `code`, `recovery` and `context`, rendered
+  as `[execute] CODE: detail. Recovery: hint.` instead of prose such as `JavaScript failed.` or
+  `Chain execution failed.`. Inside a program, a failed api call throws an `Error` that carries the
+  same fields, so `e.code` works in a `catch`. Once a provider call was dispatched, errors carry
+  `effects: "possible"` and keep hiding guest, provider and transport text.
+- An api call reaches the host only when the program awaits it. A call that is never awaited no
+  longer runs in the background; the program fails with `UNAWAITED_OPERATION` and nothing was sent.
+  Arguments are copied when the call is made.
+- `panel` and `sync` no longer consume the provider budget: a program can make 16 provider calls and
+  48 board operations, so a board is no longer capped at 8 panels. `CODE_MODE_LIMITS` exports the
+  defaults, and `limits` overrides them.
+
+### Added
+
+- `CodeModeError`, `CODE_MODE_ERROR_CODES`, `formatCodeModeError`, `isCodeModeError`,
+  `CODE_MODE_LIMITS`, `assertSandboxIsolation` and the `SnippetChainOptions` type from
+  `@mcpview/compose/code-mode`.
+- ADR 0006 records how Compose runs agent-written Code Mode programs.
+
+### Fixed
+
+- A provider error with code `UNAVAILABLE` is reported as such instead of a generic execution error.
+
 ## [0.13.1] - 2026-11-27
 
 ### Added

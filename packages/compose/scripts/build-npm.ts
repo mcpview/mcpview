@@ -50,6 +50,8 @@ await build({
     { name: "./code-mode/layout", path: "./src/code-mode/layout.ts" },
     { name: "./code-mode/layout-runs", path: "./src/code-mode/layout-runs.ts" },
     { name: "./code-mode/board", path: "./src/code-mode/board.ts" },
+    // Not imported statically: worker-host.ts loads it as a worker by URL.
+    { name: "./code-mode/guest-worker", path: "./src/code-mode/guest-worker.ts" },
     { name: "./sdk", path: "./src/sdk/mod.ts" },
     { name: "./host", path: "./src/host/mod.ts" },
     { name: "./runtime", path: "./src/runtime/mod.ts" },

@@ -2,8 +2,25 @@
 export {
   createSnippetChain,
   type SnippetChainExecutor,
+  type SnippetChainOptions,
   type SnippetPanelReceipt,
 } from "./chain.ts";
+export {
+  CODE_MODE_ERROR_CODES,
+  CodeModeError,
+  type CodeModeErrorCode,
+  type CodeModeErrorContext,
+  type CodeModeErrorEffects,
+  type CodeModeErrorFields,
+  formatCodeModeError,
+  isCodeModeError,
+} from "./errors.ts";
+export {
+  assertSandboxIsolation,
+  CODE_MODE_LIMITS,
+  type SandboxIsolation,
+  type SandboxLimits,
+} from "./sandbox.ts";
 export {
   connectSnippetProviders,
   type SnippetMcpClient,

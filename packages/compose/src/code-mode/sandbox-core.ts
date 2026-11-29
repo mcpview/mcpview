@@ -1,0 +1,417 @@
+/**
+ * QuickJS driver for Code Mode programs. Runs identically on the main thread
+ * and inside a worker: it has no runtime-specific code and reaches the host only
+ * through the `call` function it is given.
+ *
+ * @module code-mode/sandbox-core
+ */
+
+import { type QuickJSHandle, type QuickJSWASMModule, Scope } from "quickjs-emscripten";
+import { CodeModeError } from "./errors.ts";
+
+/** Resource limits of one program. */
+export interface SandboxLimits {
+  /** Guest CPU time. Time spent waiting for host operations is not counted. */
+  readonly cpuMs: number;
+  /** Wall-clock time of the whole program, host operations included. */
+  readonly wallMs: number;
+  readonly memoryBytes: number;
+  readonly stackBytes: number;
+  /** `listSnippets` and `runSnippet` calls: upstream, possibly side-effecting work. */
+  readonly providerCalls: number;
+  /** `panel` and `sync` calls: board choices kept in host memory. */
+  readonly boardOperations: number;
+  /** Maximum length of the JSON text of a value crossing the sandbox boundary. */
+  readonly valueLength: number;
+}
+
+/** Default limits of a Code Mode program. */
+export const CODE_MODE_LIMITS: SandboxLimits = Object.freeze({
+  cpuMs: 2_000,
+  wallMs: 30_000,
+  memoryBytes: 12 * 1024 * 1024,
+  stackBytes: 192 * 1024,
+  providerCalls: 16,
+  boardOperations: 48,
+  valueLength: 128 * 1024,
+});
+
+/** Maximum source length accepted by the code-mode execute tool. */
+export const maxCodeLength = 16_384;
+
+const PROVIDER_OPERATIONS: ReadonlySet<string> = new Set(["listSnippets", "runSnippet"]);
+const BOARD_OPERATIONS: ReadonlySet<string> = new Set(["panel", "sync"]);
+
+/** Serialize data crossing the QuickJS boundary within the supplied limit. */
+export function encodeValue(value: unknown, limit = CODE_MODE_LIMITS.valueLength): string {
+  const text = JSON.stringify(value);
+  if (text === undefined || text.length > limit) {
+    throw new RangeError("Expected a JSON value within the size limit.");
+  }
+  return text;
+}
+
+/** Inputs of {@link runVm}. */
+export interface RunVmOptions {
+  readonly quickjs: QuickJSWASMModule;
+  readonly code: string;
+  readonly params: Record<string, unknown>;
+  readonly limits: SandboxLimits;
+  /** Perform one host operation. Rejections should be {@link CodeModeError}s. */
+  call(operation: string, args: unknown[]): Promise<unknown>;
+  /** Polled by the QuickJS interrupt handler and between host operations. */
+  isCancelled(): boolean;
+}
+
+const GUEST_ERROR_FACTORY = `(() => {
+  "use strict";
+  const define = Object.defineProperty, freeze = Object.freeze, parse = JSON.parse;
+  class CodeModeError extends Error {
+    constructor(record) {
+      super(record.message);
+      define(this, "name", { value: "CodeModeError", writable: true, configurable: true });
+      this.code = record.code;
+      this.recovery = record.recovery;
+      this.context = freeze(record.context);
+      define(this, "ref", { value: record.ref });
+    }
+  }
+  return (json) => new CodeModeError(parse(json));
+})()`;
+
+function guestProgram(code: string): string {
+  // Each api call is a lazy thenable: it reaches the host only when awaited,
+  // so an operation the program forgets to await never runs.
+  return `(() => {
+  const declare = globalThis.__declare, start = globalThis.__start, params = globalThis.__params;
+  delete globalThis.__declare;
+  delete globalThis.__start;
+  delete globalThis.__params;
+  const freeze = Object.freeze;
+  const lazy = (id) => {
+    let promise;
+    const run = () => (promise ??= start(id));
+    return freeze({
+      then: (onFulfilled, onRejected) => run().then(onFulfilled, onRejected),
+      catch: (onRejected) => run().catch(onRejected),
+      finally: (onFinally) => run().finally(onFinally),
+    });
+  };
+  const operation = (name) => (...args) => lazy(declare(name, args));
+  const api = freeze({
+    params,
+    listSnippets: operation("listSnippets"),
+    runSnippet: operation("runSnippet"),
+    panel: operation("panel"),
+    sync: operation("sync"),
+  });
+  return (async function(api) { "use strict";\n${code}\n})(api);
+})()`;
+}
+
+function cap(text: string, length: number): string {
+  const flat = text.replace(/\s+/g, " ").trim();
+  return flat.length > length ? `${flat.slice(0, length - 1)}…` : flat;
+}
+
+/**
+ * Run a function body in an isolated QuickJS context. Only JSON and the four
+ * `api` operations cross into the host. Failures are {@link CodeModeError}s.
+ *
+ * @example
+ * ```ts
+ * const value = await runVm({
+ *   quickjs: await getQuickJS(),
+ *   code: "return api.params.n * 2;",
+ *   params: { n: 21 },
+ *   limits: CODE_MODE_LIMITS,
+ *   call: () => Promise.reject(new Error("unused")),
+ *   isCancelled: () => false,
+ * });
+ * ```
+ */
+export function runVm(options: RunVmOptions): Promise<unknown> {
+  const { quickjs, code, params, limits, call, isCancelled } = options;
+  return Scope.withScopeAsync(async (scope) => {
+    const keep = <T extends QuickJSHandle>(handle: T): T => scope.manage(handle);
+    const vm = scope.manage(quickjs.newContext());
+    let cpuDeadline = performance.now() + limits.cpuMs;
+    let cpuExpired = false;
+    vm.runtime.setMemoryLimit(limits.memoryBytes);
+    vm.runtime.setMaxStackSize(limits.stackBytes);
+    vm.runtime.setInterruptHandler(() => {
+      if (isCancelled()) return true;
+      if (performance.now() >= cpuDeadline) cpuExpired = true;
+      return cpuExpired;
+    });
+
+    function halted(): CodeModeError | undefined {
+      if (isCancelled()) {
+        return new CodeModeError(
+          "INTERRUPTED",
+          "The program was stopped before it finished",
+          "Run it again if the result is still needed",
+        );
+      }
+      if (cpuExpired || performance.now() >= cpuDeadline) {
+        return new CodeModeError(
+          "TIME_LIMIT",
+          `The program used its ${limits.cpuMs} ms of CPU time`,
+          "Do less work per run, or split it into several execute calls",
+          { context: { limit: "cpu", ms: limits.cpuMs } },
+        );
+      }
+      return undefined;
+    }
+
+    const stringify = keep(vm.unwrapResult(vm.evalCode("JSON.stringify.bind(JSON)")));
+    const parse = keep(vm.unwrapResult(vm.evalCode("JSON.parse.bind(JSON)")));
+    const makeError = keep(vm.unwrapResult(vm.evalCode(GUEST_ERROR_FACTORY)));
+
+    /** Errors handed to the guest, so an uncaught one maps back to the host record. */
+    const records: CodeModeError[] = [];
+    const declared = new Map<number, { operation: string; args: unknown[] }>();
+    const pending: Array<() => Promise<void>> = [];
+    let nextId = 0;
+    let providerCalls = 0;
+    let boardOperations = 0;
+
+    function readJson(handle: QuickJSHandle, fail: () => CodeModeError): unknown {
+      const result = vm.callFunction(stringify, vm.undefined, handle);
+      if (result.error) {
+        result.error.dispose();
+        throw halted() ?? fail();
+      }
+      const encoded = result.value;
+      try {
+        if (vm.typeof(encoded) !== "string") throw fail();
+        const text = vm.getString(encoded);
+        if (text.length > limits.valueLength) throw fail();
+        return JSON.parse(text);
+      } finally {
+        encoded.dispose();
+      }
+    }
+
+    function toGuest(value: unknown): QuickJSHandle {
+      const text = JSON.stringify(value ?? null);
+      if (text.length > limits.valueLength) {
+        throw new CodeModeError(
+          "RECEIPT_TOO_LARGE",
+          `The operation returned more than ${limits.valueLength} characters of JSON`,
+          "Select a smaller result",
+          { context: { limit: limits.valueLength } },
+        );
+      }
+      const encoded = vm.newString(text);
+      try {
+        return keep(vm.unwrapResult(vm.callFunction(parse, vm.undefined, encoded)));
+      } finally {
+        encoded.dispose();
+      }
+    }
+
+    function guestError(error: CodeModeError): QuickJSHandle {
+      const ref = records.push(error) - 1;
+      const json = vm.newString(JSON.stringify({
+        message: error.message,
+        code: error.code,
+        recovery: error.recovery,
+        context: error.context,
+        ref,
+      }));
+      try {
+        return keep(vm.unwrapResult(vm.callFunction(makeError, vm.undefined, json)));
+      } finally {
+        json.dispose();
+      }
+    }
+
+    function readString(handle: QuickJSHandle, key: string): string | undefined {
+      try {
+        const value = vm.getProp(handle, key);
+        try {
+          return vm.typeof(value) === "string" ? vm.getString(value) : undefined;
+        } finally {
+          value.dispose();
+        }
+      } catch {
+        return undefined;
+      }
+    }
+
+    /** Map a value thrown inside the guest to a host error. */
+    function fromGuest(handle: QuickJSHandle): CodeModeError {
+      const stop = halted();
+      if (stop) return stop;
+      let name = "Error";
+      let message = "";
+      if (vm.typeof(handle) === "object") {
+        try {
+          const refHandle = vm.getProp(handle, "ref");
+          try {
+            if (vm.typeof(refHandle) === "number") {
+              const record = records[vm.getNumber(refHandle)];
+              if (record) return record;
+            }
+          } finally {
+            refHandle.dispose();
+          }
+        } catch {
+          // A hostile getter: fall through to an untyped guest error.
+        }
+        const guestName = readString(handle, "name");
+        if (guestName && /^[A-Za-z]{1,40}$/.test(guestName)) name = guestName;
+        message = readString(handle, "message") ?? "";
+      } else if (vm.typeof(handle) === "string") {
+        message = vm.getString(handle);
+      }
+      if (/\b(out of memory|stack overflow)\b/i.test(message)) {
+        return new CodeModeError(
+          "RESOURCE_LIMIT",
+          `The program ran out of memory or stack (${cap(message, 80)})`,
+          "Process less data per run, or avoid deep recursion",
+          {
+            context: { memoryBytes: limits.memoryBytes, stackBytes: limits.stackBytes },
+          },
+        );
+      }
+      // The guest can only see values the model may also see (it can return
+      // them), so its own error text is safe to report, capped.
+      return new CodeModeError(
+        "GUEST_ERROR",
+        message ? `The program threw ${name}: ${cap(message, 300)}` : `The program threw ${name}`,
+        "Fix the program and run it again",
+        { context: { name } },
+      );
+    }
+
+    const declare = keep(vm.newFunction("declare", (nameHandle, argsHandle) => {
+      const operation = vm.typeof(nameHandle) === "string" ? vm.getString(nameHandle) : "";
+      const provider = PROVIDER_OPERATIONS.has(operation);
+      if (!provider && !BOARD_OPERATIONS.has(operation)) {
+        return {
+          error: guestError(
+            new CodeModeError(
+              "ARGUMENT_INVALID",
+              "Unknown api operation",
+              "Use api.listSnippets, api.runSnippet, api.panel or api.sync",
+            ),
+          ),
+        };
+      }
+      const used = provider ? ++providerCalls : ++boardOperations;
+      const limit = provider ? limits.providerCalls : limits.boardOperations;
+      if (used > limit) {
+        return {
+          error: guestError(
+            new CodeModeError(
+              "OPERATION_LIMIT",
+              provider
+                ? `A program can make at most ${limit} provider calls (listSnippets and runSnippet)`
+                : `A program can make at most ${limit} board operations (panel and sync)`,
+              "Split the work into several execute calls, or save the chain and replay it",
+              { context: { budget: provider ? "provider" : "board", limit } },
+            ),
+          ),
+        };
+      }
+      let args: unknown;
+      try {
+        args = readJson(argsHandle, () =>
+          new CodeModeError(
+            "ARGUMENT_INVALID",
+            `The arguments of api.${operation} are not JSON within ${limits.valueLength} characters`,
+            "Pass plain JSON values",
+            { context: { operation, limit: limits.valueLength } },
+          ));
+      } catch (error) {
+        return { error: guestError(error as CodeModeError) };
+      }
+      const id = nextId++;
+      // Arguments are copied now, so later changes by the program do not reach the host.
+      declared.set(id, { operation, args: args as unknown[] });
+      return vm.newNumber(id);
+    }));
+
+    const start = keep(vm.newFunction("start", (idHandle) => {
+      const id = vm.typeof(idHandle) === "number" ? vm.getNumber(idHandle) : -1;
+      const entry = declared.get(id);
+      if (!entry) {
+        return {
+          error: guestError(
+            new CodeModeError("ARGUMENT_INVALID", "Unknown operation", "Await each api call once"),
+          ),
+        };
+      }
+      declared.delete(id);
+      const deferred = scope.manage(vm.newPromise());
+      pending.push(async () => {
+        try {
+          deferred.resolve(toGuest(await call(entry.operation, entry.args)));
+        } catch (error) {
+          deferred.reject(guestError(
+            error instanceof CodeModeError ? error : new CodeModeError(
+              "OPERATION_FAILED",
+              `api.${entry.operation} failed`,
+              "Check the arguments, then retry once",
+              { context: { operation: entry.operation } },
+            ),
+          ));
+        }
+      });
+      return deferred.handle.dup();
+    }));
+
+    vm.setProp(vm.global, "__declare", declare);
+    vm.setProp(vm.global, "__start", start);
+    vm.setProp(vm.global, "__params", toGuest(params));
+
+    const evaluated = vm.evalCode(guestProgram(code), "mcpview-code-mode.js", { type: "global" });
+    if (evaluated.error) throw fromGuest(keep(evaluated.error));
+    const promise = keep(evaluated.value);
+
+    for (;;) {
+      const stop = halted();
+      if (stop) throw stop;
+      const state = vm.getPromiseState(promise);
+      if (state.type === "fulfilled") {
+        const value = keep(state.value);
+        const unawaited = declared.size + pending.length;
+        if (unawaited) {
+          throw new CodeModeError(
+            "UNAWAITED_OPERATION",
+            `The program finished with ${unawaited} api ${
+              unawaited === 1 ? "call" : "calls"
+            } it never awaited. They did not run`,
+            "Put await before every api call, or pass them to Promise.all",
+            { context: { count: unawaited } },
+          );
+        }
+        if (vm.typeof(value) === "undefined") return null;
+        return readJson(value, () =>
+          new CodeModeError(
+            "RESULT_INVALID",
+            `The program must return JSON within ${limits.valueLength} characters`,
+            "Return a small JSON summary",
+            { context: { limit: limits.valueLength } },
+          ));
+      }
+      if (state.type === "rejected") throw fromGuest(keep(state.error));
+      if (vm.runtime.hasPendingJob()) {
+        const job = vm.runtime.executePendingJobs(1);
+        if (job.error) throw fromGuest(keep(job.error));
+      } else if (pending.length) {
+        const before = performance.now();
+        await pending.shift()!();
+        cpuDeadline += performance.now() - before;
+      } else {
+        throw new CodeModeError(
+          "GUEST_STALLED",
+          "The program is waiting on a promise that nothing will resolve",
+          "Only await api calls and promises the program resolves itself",
+        );
+      }
+    }
+  });
+}

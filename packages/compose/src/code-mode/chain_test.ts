@@ -5,6 +5,7 @@ import {
   type SnippetStore,
 } from "@mcpview/server/snippets";
 import { createSnippetChain } from "./chain.ts";
+import { CodeModeError } from "./errors.ts";
 import {
   readSnippetPanels,
   readSnippetSyncRules,
@@ -126,11 +127,11 @@ Deno.test("rejects unapproved calls, forged panel receipts, and queued work with
     "approved",
   );
   await assertRejects(() => execute({ code: "await api.panel('forged-id');" }), Error, "receipt");
-  await assertRejects(
+  const unawaited = await assertRejects(
     () => execute({ code: "api.runSnippet('cad','plate-stl',{});" }),
-    Error,
-    "Await every",
+    CodeModeError,
   );
+  assertEquals([unawaited.code, unawaited.effects], ["UNAWAITED_OPERATION", "none"]);
   assertEquals(calls, []);
   const check = await execute({ code: "return [typeof fetch, typeof Deno, typeof process];" });
   assertEquals(check.structuredContent, {
@@ -191,16 +192,25 @@ Deno.test("distinguishes typed provider failures from malformed results without 
   );
   const run = () => execute({ code: 'return await api.runSnippet("slicer", "estimate", {});' });
   for (
-    const message of [
-      "Snippet estimate: The configured provider profile is invalid or unavailable.",
-      "Snippet estimate: The provider reported an execution error.",
-      "Snippet estimate returned an invalid result.",
+    const [code, providerCode] of [
+      ["PROVIDER_ERROR", "PROFILE_INVALID"],
+      ["PROVIDER_ERROR", "UNKNOWN"],
+      ["PROVIDER_RESULT_INVALID", undefined],
     ]
   ) {
-    const error = await assertRejects(run, Error);
+    const error = await assertRejects(run, CodeModeError);
+    assertEquals([error.code, error.context.providerCode, error.effects], [
+      code,
+      providerCode,
+      "possible",
+    ]);
+    assertEquals(error.message.startsWith(`[execute] ${code}: Snippet estimate`), true);
+    assertEquals(/private|Internal/.test(error.message), false);
     assertEquals(
-      error.message,
-      `${message} One or more upstream operations may have completed. Check their effects before replaying the chain.`,
+      error.message.endsWith(
+        "One or more upstream operations may have completed. Check their effects before replaying the chain.",
+      ),
+      true,
     );
   }
 });
