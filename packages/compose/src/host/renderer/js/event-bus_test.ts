@@ -261,12 +261,11 @@ Deno.test("a board whose host refused the card ignores viewer heights", () => {
   assertEquals(board.attributes.has("data-compose-intrinsic"), false);
 });
 
-Deno.test("a silent viewer does not inherit the previous document's height", () => {
-  const { board, report, reinitialize } = mountBoard([450]);
-  assertEquals(report(0, 120), "120px");
+Deno.test("a viewer that reconnects keeps the height it reported", () => {
+  const { report, reinitialize, board } = mountBoard([450]);
+  assertEquals(report(0, 730), "730px");
   reinitialize(0);
-  assertEquals(board.children[0].properties.get("--compose-native-height"), undefined);
-  assertEquals(board.children[0].properties.get("--compose-template-height"), "450px");
+  assertEquals(board.children[0].properties.get("--compose-native-height"), "730px");
 });
 
 Deno.test("viewers that never report keep their template height in an intrinsic board", () => {

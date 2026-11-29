@@ -550,8 +550,6 @@ export function generateEventBusScript(
         // including the height the previous document reported. The captured
         // template height stays as the fallback.
         cappedViewers.delete(sourceSlot);
-        iframes.get(sourceSlot)?.closest?.('.compose-viewer')?.style
-          ?.removeProperty?.('--compose-native-height');
         const hostContext = hostContextForSlot(sourceSlot);
         lastHostContexts.set(sourceSlot, JSON.stringify(hostContext));
         respond(event.source, message.id, {

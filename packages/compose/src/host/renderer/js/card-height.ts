@@ -40,6 +40,11 @@ export function generateCardHeightScript(): string {
       function reportHeight() {
         const notify = heightChannel();
         if (!notify) return;
+        if (board.hasAttribute('data-compose-card-refused')) {
+          // ChatGPT's bridge arrived after the refusal: it sizes the card.
+          board.removeAttribute('data-compose-card-refused');
+          observer.observe(board, { box: 'border-box' });
+        }
         enterIntrinsicLayout(board);
         // The viewport still has the previous height while a row disappears.
         // The grid's border box includes the skeleton, row gaps and padding.

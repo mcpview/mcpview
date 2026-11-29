@@ -18,9 +18,8 @@ documented in this file.
   explicitly refuses `ui/initialize` (an error reply or another protocol version) makes the board
   fill its frame again, drop its native heights and ignore later viewer reports for sizing. The
   refusal is logged as `CARD_HANDSHAKE_FAILED` with the expected and received protocol versions.
-  Committed panel placements are recomputed when the board changes layout mode.
-- A viewer document that initializes in an existing slot no longer inherits the height reported by
-  the previous document; it falls back to the captured template height.
+  Committed panel placements are recomputed when the board changes layout mode. If ChatGPT's height
+  bridge appears after a refusal, the board is sized through it again.
 
 ## [0.13.1] - 2026-11-27
 

@@ -65,6 +65,7 @@ function fixture(options: { chatgpt?: boolean; standalone?: boolean } = {}) {
   }
   return {
     host,
+    win,
     intrinsic: () => attributes.has("data-compose-intrinsic"),
     refused: () => attributes.has("data-compose-card-refused"),
     board,
@@ -173,4 +174,16 @@ Deno.test("a host answering with another protocol version is refused for good", 
     "[mcp-compose] Card height handshake failed",
     { code: "CARD_HANDSHAKE_FAILED", expected: MCP_APPS_PROTOCOL_VERSION, received: "unknown" },
   ]]);
+});
+
+Deno.test("ChatGPT's bridge arriving after a refusal sizes the card again", () => {
+  const f = fixture();
+  f.receive({ id: f.sent[0].message.id, error: { code: -32601, message: "no" } });
+  assertEquals(f.refused(), true);
+  const heights: number[] = [];
+  f.win.openai = { notifyIntrinsicHeight: (height: number) => heights.push(height) };
+  f.win.dispatchEvent(new Event("openai:set_globals"));
+  assertEquals(f.refused(), false);
+  f.resize(600);
+  assertEquals(heights, [200, 600]);
 });
