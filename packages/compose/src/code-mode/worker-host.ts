@@ -76,6 +76,20 @@ export function nodeWorkerPermission(process: NodeProcessLike | undefined): stri
 }
 
 /**
+ * The permission Deno needs to load the guest module, or undefined for schemes it does
+ * not gate. An import query must name the port: a bare `jsr.io` asks about every port
+ * and reads "prompt", although Deno grants `jsr.io:443` by default.
+ */
+export function guestModulePermission(
+  url: URL,
+): { name: "read"; path: URL } | { name: "import"; host: string } | undefined {
+  if (url.protocol === "file:") return { name: "read", path: url };
+  if (url.protocol !== "https:" && url.protocol !== "http:") return undefined;
+  const port = url.port || (url.protocol === "https:" ? "443" : "80");
+  return { name: "import", host: `${url.hostname}:${port}` };
+}
+
+/**
  * A Deno worker inherits the host's permissions and must be able to load its module.
  * Only the module itself is checked: its siblings and the QuickJS WASM file are not.
  */
@@ -90,11 +104,7 @@ function denoWorkerPermission(): string | undefined {
   const query = deno?.permissions?.querySync;
   if (!query) return undefined;
   const url = guestUrl();
-  const descriptor = url.protocol === "file:"
-    ? { name: "read", path: url }
-    : url.protocol === "https:" || url.protocol === "http:"
-    ? { name: "import", host: url.host }
-    : undefined;
+  const descriptor = guestModulePermission(url);
   if (!descriptor) return undefined;
   try {
     const { state } = query.call(deno.permissions, descriptor);

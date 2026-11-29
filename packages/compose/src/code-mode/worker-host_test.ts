@@ -1,6 +1,7 @@
 import { assertEquals } from "@std/assert";
 import {
   encodeReply,
+  guestModulePermission,
   nodeWorkerEnv,
   nodeWorkerExecArgv,
   nodeWorkerNodeOptions,
@@ -122,4 +123,21 @@ Deno.test("quoted NODE_OPTIONS values keep their spaces and escapes for a worker
     nodeWorkerNodeOptions("-C dev  --enable-source-maps"),
     "-C dev --enable-source-maps",
   );
+});
+
+Deno.test("the Deno import check names the port, as Deno grants jsr.io:443 by default", () => {
+  const host = (url: string) => {
+    const permission = guestModulePermission(new URL(url));
+    return permission?.name === "import" ? permission.host : permission;
+  };
+  assertEquals(
+    host("https://jsr.io/@mcpview/compose/0.14.0/src/code-mode/guest-worker.ts"),
+    "jsr.io:443",
+  );
+  assertEquals(host("http://example.com/guest-worker.ts"), "example.com:80");
+  assertEquals(host("http://localhost:8000/guest-worker.ts"), "localhost:8000");
+  assertEquals(host("https://[::1]/guest-worker.ts"), "[::1]:443");
+  const file = new URL("file:///pkg/src/code-mode/guest-worker.ts");
+  assertEquals(guestModulePermission(file), { name: "read", path: file });
+  assertEquals(guestModulePermission(new URL("data:text/javascript,0")), undefined);
 });

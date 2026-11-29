@@ -102,6 +102,8 @@ export function assertSandboxIsolation(isolation: SandboxIsolation): void {
       `Worker isolation is unavailable: ${reason}`,
       reason.includes("--allow-worker")
         ? 'Start Node with --allow-worker, or configure isolation: "inline"'
+        : reason.startsWith("Deno has no ")
+        ? 'Grant that Deno permission, or configure isolation: "inline"'
         : 'Configure isolation: "inline" explicitly for this runtime',
       { context: { isolation } },
     );
