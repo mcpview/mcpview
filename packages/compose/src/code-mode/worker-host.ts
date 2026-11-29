@@ -145,6 +145,13 @@ export function runInWorker(input: WorkerRunInput): Promise<unknown> {
     input.signal.addEventListener("abort", stop, { once: true });
 
     const early: GuestMessage[] = [];
+    const send = (message: HostMessage) => {
+      try {
+        port?.post(message);
+      } catch {
+        finish(() => reject(sandboxFailed()));
+      }
+    };
     const onMessage = (message: GuestMessage) => {
       if (settled) return;
       if (!port) {
@@ -153,7 +160,7 @@ export function runInWorker(input: WorkerRunInput): Promise<unknown> {
       }
       switch (message.type) {
         case "ready":
-          port.post({
+          send({
             type: "run",
             code: input.code,
             params: input.params,
@@ -165,11 +172,29 @@ export function runInWorker(input: WorkerRunInput): Promise<unknown> {
           const { id } = message;
           input.call(message.operation, message.args).then(
             (value) => {
-              if (!settled) port?.post({ type: "reply", id, ok: true, value });
+              if (settled) return;
+              let json: unknown;
+              try {
+                // Structured clone rejects functions; keep the inline JSON semantics.
+                json = JSON.parse(JSON.stringify(value ?? null));
+              } catch {
+                send({
+                  type: "reply",
+                  id,
+                  ok: false,
+                  error: new CodeModeError(
+                    "OPERATION_FAILED",
+                    `api.${message.operation} returned a value that is not JSON`,
+                    "Return plain JSON from the host operation",
+                  ).toJSON(),
+                });
+                return;
+              }
+              send({ type: "reply", id, ok: true, value: json });
             },
             (error) => {
               if (settled) return;
-              port?.post({
+              send({
                 type: "reply",
                 id,
                 ok: false,

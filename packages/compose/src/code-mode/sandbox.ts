@@ -8,7 +8,13 @@
 
 import { getQuickJS } from "quickjs-emscripten";
 import { CodeModeError } from "./errors.ts";
-import { CODE_MODE_LIMITS, maxCodeLength, runVm, type SandboxLimits } from "./sandbox-core.ts";
+import {
+  CODE_MODE_LIMITS,
+  encodeValue,
+  maxCodeLength,
+  runVm,
+  type SandboxLimits,
+} from "./sandbox-core.ts";
 import { runInWorker, workerIsolationUnavailable } from "./worker-host.ts";
 
 export {
@@ -72,6 +78,25 @@ export function assertSandboxIsolation(isolation: SandboxIsolation): void {
   }
 }
 
+/** A JSON copy of the params, identical in both isolations. */
+function jsonParams(params: unknown, limit: number): Record<string, unknown> {
+  let value: unknown;
+  try {
+    value = JSON.parse(encodeValue(params ?? {}, limit));
+  } catch {
+    value = undefined;
+  }
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new CodeModeError(
+      "PARAMS_INVALID",
+      `params must be a JSON object within ${limit} characters`,
+      "Pass a smaller plain object",
+      { context: { limit } },
+    );
+  }
+  return value as Record<string, unknown>;
+}
+
 /** Wait for host I/O without allowing a provider that ignores cancellation to hold the VM open. */
 function waitForOperation(
   invoke: () => Promise<unknown>,
@@ -125,6 +150,7 @@ export async function runProgram(
   const isolation = options.isolation ?? "worker";
   assertSandboxIsolation(isolation);
   const limits = resolveSandboxLimits(options.limits);
+  const input = jsonParams(params, limits.valueLength);
   callerSignal?.throwIfAborted();
   const controller = new AbortController();
   const signal = controller.signal;
@@ -169,13 +195,13 @@ export async function runProgram(
       return await runVm({
         quickjs,
         code,
-        params,
+        params: input,
         limits,
         call,
         isCancelled: () => signal.aborted,
       });
     }
-    return await runInWorker({ code, params, limits, call, signal });
+    return await runInWorker({ code, params: input, limits, call, signal });
   } catch (error) {
     if (signal.aborted) throw signal.reason;
     if (error instanceof CodeModeError) throw error;

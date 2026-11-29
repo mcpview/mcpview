@@ -109,6 +109,23 @@ function guestProgram(code: string): string {
 })()`;
 }
 
+/** Error names a program may report. Any other name is reported as `Error`. */
+const STANDARD_ERROR_NAMES: ReadonlySet<string> = new Set([
+  "Error",
+  "TypeError",
+  "RangeError",
+  "SyntaxError",
+  "ReferenceError",
+  "EvalError",
+  "URIError",
+  "InternalError",
+  "AggregateError",
+  "CodeModeError",
+]);
+
+/** Messages QuickJS itself uses when a program reaches its memory or stack limit. */
+const ENGINE_LIMITS = new Map([["out of memory", "memory"], ["stack overflow", "stack"]]);
+
 function cap(text: string, length: number): string {
   const flat = text.replace(/\s+/g, " ").trim();
   return flat.length > length ? `${flat.slice(0, length - 1)}…` : flat;
@@ -261,18 +278,25 @@ export function runVm(options: RunVmOptions): Promise<unknown> {
           // A hostile getter: fall through to an untyped guest error.
         }
         const guestName = readString(handle, "name");
-        if (guestName && /^[A-Za-z]{1,40}$/.test(guestName)) name = guestName;
+        if (guestName && STANDARD_ERROR_NAMES.has(guestName)) name = guestName;
         message = readString(handle, "message") ?? "";
       } else if (vm.typeof(handle) === "string") {
         message = vm.getString(handle);
       }
-      if (/\b(out of memory|stack overflow)\b/i.test(message)) {
+      const limit = name === "InternalError" ? ENGINE_LIMITS.get(message) : undefined;
+      if (limit) {
+        // Constant text: the message is the engine's, but a program could forge it.
         return new CodeModeError(
           "RESOURCE_LIMIT",
-          `The program ran out of memory or stack (${cap(message, 80)})`,
-          "Process less data per run, or avoid deep recursion",
+          limit === "memory"
+            ? `The program used more than ${limits.memoryBytes} bytes of memory`
+            : `The program used more than ${limits.stackBytes} bytes of stack`,
+          limit === "memory" ? "Process less data per run" : "Avoid deep recursion",
           {
-            context: { memoryBytes: limits.memoryBytes, stackBytes: limits.stackBytes },
+            context: {
+              limit,
+              bytes: limit === "memory" ? limits.memoryBytes : limits.stackBytes,
+            },
           },
         );
       }
@@ -377,7 +401,9 @@ export function runVm(options: RunVmOptions): Promise<unknown> {
       const state = vm.getPromiseState(promise);
       if (state.type === "fulfilled") {
         const value = keep(state.value);
-        const unawaited = declared.size + pending.length;
+        // Calls the program created but never awaited. Started calls that never got
+        // their turn (for example after Promise.race settled) are simply dropped.
+        const unawaited = declared.size;
         if (unawaited) {
           throw new CodeModeError(
             "UNAWAITED_OPERATION",

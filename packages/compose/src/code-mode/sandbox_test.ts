@@ -127,6 +127,53 @@ for (const isolation of ["worker", "inline"] as SandboxIsolation[]) {
     );
   });
 
+  Deno.test(`${isolation}: only engine limits report RESOURCE_LIMIT, without guest text`, async () => {
+    const memory = await codeOf(run("const a = []; for (;;) a.push({ i: a.length, s: 'abc' });"));
+    assertEquals([memory.code, memory.context.limit], ["RESOURCE_LIMIT", "memory"]);
+    const forged = await codeOf(run(
+      "const r = await api.runSnippet('p','s',{}); throw new Error('out of memory ' + r.operation);",
+    ));
+    assertEquals(forged.code, "GUEST_ERROR");
+    const named = await codeOf(run("const e = new Error('x'); e.name = 'SECRETNAME'; throw e;"));
+    assertEquals(named.context.name, "Error");
+    assertEquals(named.message.includes("SECRETNAME"), false);
+  });
+
+  Deno.test(`${isolation}: calls dropped by Promise.race or a failed Promise.all are not reported as unawaited`, async () => {
+    const failing: Invoke = (_operation, args) =>
+      (args as string[])[1] === "boom"
+        ? Promise.reject(new CodeModeError("PROVIDER_ERROR", "boom", "retry"))
+        : Promise.resolve("ok");
+    assertEquals(
+      await run(
+        "try { await Promise.all([api.runSnippet('p','boom',{}), api.runSnippet('p','two',{})]); } catch (e) { return e.code; }",
+        failing,
+      ),
+      "PROVIDER_ERROR",
+    );
+    assertEquals(
+      await run(
+        "return await Promise.race([api.runSnippet('p','two',{}), Promise.resolve('first')]);",
+        failing,
+      ),
+      "first",
+    );
+  });
+
+  Deno.test(`${isolation}: host values and params cross as JSON`, async () => {
+    assertEquals(
+      await run(
+        "return await api.runSnippet('p','fn',{});",
+        () => Promise.resolve({ keep: 1, f: () => 1 }),
+      ),
+      { keep: 1 },
+    );
+    const params = await codeOf(
+      runProgram("return 1;", { big: "x".repeat(200_000) }, echo, undefined, { isolation }),
+    );
+    assertEquals(params.code, "PARAMS_INVALID");
+  });
+
   Deno.test(`${isolation}: CPU and wall-clock limits stop the program`, async () => {
     const cpu = await codeOf(run("while (true) {}", echo, { limits: { cpuMs: 150 } }));
     assertEquals([cpu.code, cpu.context.limit], ["TIME_LIMIT", "cpu"]);
