@@ -89,3 +89,13 @@ Deno.test("aria-describedby is emitted only when the item can toggle", () => {
   assertEquals(activationOnly["aria-describedby"], undefined);
   assert(activationOnly.role === "button");
 });
+
+Deno.test("aria-describedby is omitted so a caller's own description survives a spread", () => {
+  assertEquals("aria-describedby" in visualItemProps({ id: "a", pinned: true }), false);
+  assertEquals(
+    "aria-describedby" in visualItemProps({ id: "a", activation: { label: "Open" } }),
+    false,
+  );
+  const merged = { "aria-describedby": "help", ...visualItemProps({ id: "a", pinned: true }) };
+  assertEquals(merged["aria-describedby"], "help");
+});

@@ -16,7 +16,9 @@ export interface VisualItemPropsOptions {
   pressed?: boolean | "mixed";
   /**
    * Id of a visually hidden element that states the pin status ("Pinned to context"). Emitted as
-   * `aria-describedby` when the item can toggle.
+   * `aria-describedby` when the item can toggle; otherwise the property is omitted, so spreading
+   * the result never erases a description you set. To keep your own description, join the ids
+   * yourself: `aria-describedby={`help ${statusId}`}` placed after the spread.
    */
   pinnedStatusId?: string;
   selectionStart?: boolean;
@@ -39,7 +41,7 @@ export function visualItemProps({
   role: "button" | undefined;
   tabIndex: number | undefined;
   "aria-label": string | undefined;
-  "aria-describedby": string | undefined;
+  "aria-describedby"?: string;
   "aria-keyshortcuts": string | undefined;
   "aria-expanded": boolean | undefined;
   "aria-controls": string | undefined;
@@ -57,10 +59,10 @@ export function visualItemProps({
     role: interactive ? "button" as const : undefined,
     tabIndex: interactive ? 0 : undefined,
     "aria-label": activation?.label,
-    "aria-describedby": canToggle ? pinnedStatusId : undefined,
     "aria-keyshortcuts": canToggle ? "Shift+Space" : undefined,
     "aria-expanded": activation?.expanded,
     "aria-controls": activation?.controls,
     title: activation?.label,
+    ...(canToggle && pinnedStatusId !== undefined ? { "aria-describedby": pinnedStatusId } : {}),
   };
 }

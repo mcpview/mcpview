@@ -226,6 +226,7 @@ async function timingHarness(options: Parameters<typeof bindVisualItemGestures>[
   const dom = parseHTML(`
     <html><body><section>
       <button data-visual-item="a">A</button>
+      <button data-visual-item="b">B</button>
       <button data-visual-item="n" data-visual-no-toggle>N</button>
     </section></body></html>
   `);
@@ -255,6 +256,7 @@ async function timingHarness(options: Parameters<typeof bindVisualItemGestures>[
     });
   return {
     a: root.querySelector('[data-visual-item="a"]')!,
+    b: root.querySelector('[data-visual-item="b"]')!,
     n: root.querySelector('[data-visual-item="n"]')!,
     detach,
     pointer,
@@ -368,4 +370,68 @@ Deno.test("invalid timing options throw a RangeError when binding", async () => 
   assertEquals(VISUAL_ITEM_DOUBLE_CLICK_DELAY_MS, 500);
   assertEquals(VISUAL_ITEM_HOLD_DELAY_MS, 550);
   bindVisualItemGestures(root, { doubleClickDelayMs: 0, holdDelayMs: 1 })();
+});
+
+Deno.test("a hold on one item leaves another item's pending click on its timer", async () => {
+  const h = await timingHarness({ holdDelayMs: 40, doubleClickDelayMs: 150 });
+  h.click(h.a);
+  await wait(10);
+  h.pointer(h.b, "pointerdown");
+  await wait(80);
+  assertEquals(h.output(), ["toggle:b"]);
+  h.pointer(h.b, "pointerup");
+  await wait(150);
+  assertEquals(h.output(), ["activate:a"]);
+  h.detach();
+});
+
+Deno.test("a detached binding never activates from a timer scheduled during cleanup", async () => {
+  const { parseHTML } = await import("npm:linkedom@0.18.12");
+  const dom = parseHTML(`
+    <html><body><section>
+      <button data-visual-item="a">A</button>
+      <button data-visual-item="b">B</button>
+    </section></body></html>
+  `);
+  const document = dom.document as unknown as Document;
+  const root = document.querySelector("section")!;
+  const [a, b] = [...root.querySelectorAll("button")];
+  const observed: string[] = [];
+  let detachOld: () => void = () => {};
+  let detachNew: () => void = () => {};
+  detachOld = bindVisualItemGestures(root, {
+    onActivate: (id) => {
+      observed.push(`old:${id}`);
+      detachOld();
+      detachNew = bindVisualItemGestures(root, {
+        onActivate: (next) => observed.push(`new:${next}`),
+        onToggle: () => {},
+        doubleClickDelayMs: 500,
+      });
+    },
+    onToggle: () => {},
+    doubleClickDelayMs: 30,
+  });
+  const click = (element: Element) =>
+    element.dispatchEvent(
+      Object.assign(
+        new dom.Event("click", { bubbles: true, cancelable: true }),
+        { detail: 1 },
+      ) as unknown as Event,
+    );
+  click(a);
+  click(b);
+  await wait(100);
+  assertEquals(observed, ["old:a"]);
+  detachNew();
+});
+
+Deno.test("timing options apply defaults only to undefined", async () => {
+  const { parseHTML } = await import("npm:linkedom@0.18.12");
+  const root = (parseHTML("<html><body><section></section></body></html>")
+    .document as unknown as Document).querySelector("section")!;
+  const bad = null as unknown as number;
+  assertThrows(() => bindVisualItemGestures(root, { doubleClickDelayMs: bad }), RangeError);
+  assertThrows(() => bindVisualItemGestures(root, { holdDelayMs: bad }), RangeError);
+  bindVisualItemGestures(root, { doubleClickDelayMs: undefined, holdDelayMs: undefined })();
 });

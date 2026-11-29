@@ -637,6 +637,12 @@ return (
         {invoice.name}
       </button>
     ))}
+    {contextSupported &&
+      invoices.map((invoice) => (
+        <span key={invoice.name} id={`pin-status-${invoice.name}`} class="visually-hidden">
+          {isSelected(invoice.name) ? "Pinned to context" : "Not pinned"}
+        </span>
+      ))}
   </div>
 );
 ```
@@ -648,9 +654,12 @@ Accessibility contract: the element that carries `data-visual-item` opens a deta
 `aria-pressed`. A toggle button flips on its own click, Enter and Space, and this one does not.
 Expose the pin through `data-visual-pinned` for styling, and state it as text: render a visually
 hidden node ("Pinned to context" / "Not pinned") and point `aria-describedby` (or `pinnedStatusId`)
-at it. Keep the label stable. Offer the explicit toggle with a `ContextPinButton` placed beside the
-item, never inside it, because the children of `role="button"` are presentational and the pin would
-become unreachable. Shift+Space is announced through `aria-keyshortcuts`.
+at it. When the element already has its own description, join the ids after the spread
+(`aria-describedby={`help ${statusId}`}`): `visualItemProps` omits the attribute when it has no pin
+status, so it never overwrites yours. Keep the label stable. Offer the explicit toggle with a
+`ContextPinButton` placed beside the item, never inside it, because the children of `role="button"`
+are presentational and the pin would become unreachable. Shift+Space is announced through
+`aria-keyshortcuts`.
 
 Timing is configurable on `useVisualItemGestures`, `bindVisualItemGestures` and
 `DataTable.contextSelection`. `doubleClickDelayMs` (default 500, exported as
@@ -659,7 +668,9 @@ for a second click before it activates. Use `0` to activate immediately and neve
 double-click. Keyboard, touch taps and items that cannot toggle always activate immediately. Keep it
 equal to the `@mcpview/view` arbiter's `doubleClickDelayMs` when an App combines both. `holdDelayMs`
 (default 550, `VISUAL_ITEM_HOLD_DELAY_MS`) is the long-press duration. Invalid values throw a
-`RangeError`: `doubleClickDelayMs` must be finite and at least 0, `holdDelayMs` finite and above 0.
+`RangeError`: `doubleClickDelayMs` must be finite, at least 0 and at most 2_147_483_647 ms,
+`holdDelayMs` finite, above 0 and at most 2_147_483_647 ms (the longest delay `setTimeout` honours).
+Only an omitted or `undefined` value selects the default; `null` throws.
 
 Rectangles can start in the collection background or on a mark with `data-visual-selection-start`.
 For draggable cards, leave the mark unflagged so the background starts a rectangle and the card

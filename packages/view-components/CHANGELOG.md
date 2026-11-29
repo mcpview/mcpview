@@ -24,11 +24,18 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - `bindVisualItemGestures`, `useVisualItemGestures` and `DataTable.contextSelection` accept
   `doubleClickDelayMs` (default 500, `0` disables double-click toggling) and `holdDelayMs` (default
-  550). Invalid values throw a `RangeError`.
+  550). Values must be finite and at most 2_147_483_647 ms; only `undefined` selects the default,
+  and anything else invalid (including `null`) throws a `RangeError`.
 - `VISUAL_ITEM_DOUBLE_CLICK_DELAY_MS` and `VISUAL_ITEM_HOLD_DELAY_MS` are exported from
   `@mcpview/components/preact/controls`.
 
 ### Fixed
+
+- A long press on one item no longer cancels another item's pending click.
+- A binding detached from inside an activation callback no longer fires a stale activation for the
+  next clicked item.
+- `visualItemProps` omits `aria-describedby` when there is no pin status instead of returning
+  `undefined`, so spreading it no longer erases a caller's own description.
 
 - The README gestures example no longer puts `aria-pressed` on a button that opens a detail.
 
@@ -40,8 +47,8 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   context with a double-click or long press, and add visible items by dragging a rectangle. Adjacent
   table rows share an outline, leaving the business columns their full width.
 - `DataTable.contextSelection` exposes confirmed context membership to assistive technology and
-  supports localized selection descriptions. Activating a row and its disclosure in quick succession
-  opens its detail once.
+  supports localized selection descriptions. An explicit disclosure click cancels a still-pending
+  click on the same row.
 - New `@mcpview/components/preact/controls` entry point (also in the npm exports map) exporting
   `ContextPinButton`, `DisclosureChevron` (with `ContextPinButtonProps`, `DisclosureChevronProps`),
   `installMcpViewInteractionStyles`, `MCP_VIEW_INTERACTION_CSS`, `bindVisualItemGestures`

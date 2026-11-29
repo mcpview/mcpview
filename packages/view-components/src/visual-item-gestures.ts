@@ -14,10 +14,14 @@ export interface VisualItemGestureOptions {
    * activate. Default 500. `0` activates immediately and a double-click never toggles. Keep it
    * equal to the `@mcpview/view` arbiter's `doubleClickDelayMs` when an App combines both.
    * Keyboard, touch taps and items that cannot toggle always activate immediately.
-   * Must be finite and >= 0.
+   * Must be finite, >= 0 and <= 2_147_483_647 (the longest delay `setTimeout` honours).
+   * Only `undefined` selects the default.
    */
   doubleClickDelayMs?: number;
-  /** Pointer hold duration that toggles a toggle-capable item. Default 550. Finite and > 0. */
+  /**
+   * Pointer hold duration that toggles a toggle-capable item. Default 550. Finite, > 0 and
+   * <= 2_147_483_647. Only `undefined` selects the default.
+   */
   holdDelayMs?: number;
 }
 
@@ -28,8 +32,12 @@ const MAX_TIMER_DELAY_MS = 2_147_483_647;
 export function resolveVisualItemGestureDelays(
   options: Pick<VisualItemGestureOptions, "doubleClickDelayMs" | "holdDelayMs">,
 ): { doubleClickDelayMs: number; holdDelayMs: number } {
-  const doubleClickDelayMs = options.doubleClickDelayMs ?? VISUAL_ITEM_DOUBLE_CLICK_DELAY_MS;
-  const holdDelayMs = options.holdDelayMs ?? VISUAL_ITEM_HOLD_DELAY_MS;
+  const doubleClickDelayMs = options.doubleClickDelayMs === undefined
+    ? VISUAL_ITEM_DOUBLE_CLICK_DELAY_MS
+    : options.doubleClickDelayMs;
+  const holdDelayMs = options.holdDelayMs === undefined
+    ? VISUAL_ITEM_HOLD_DELAY_MS
+    : options.holdDelayMs;
   if (
     !Number.isFinite(doubleClickDelayMs) || doubleClickDelayMs < 0 ||
     doubleClickDelayMs > MAX_TIMER_DELAY_MS
@@ -192,6 +200,7 @@ export function bindVisualItemGestures(
   let press: Press | undefined;
   let pending: PendingClick | undefined;
   let suppressClick = false;
+  let disposed = false;
   let pointerType = "";
   let overlay: HTMLDivElement | undefined;
 
@@ -236,7 +245,10 @@ export function bindVisualItemGestures(
     pending = undefined;
     if (!click) return;
     clearTimeout(click.timer);
-    if (activate && owns(click.item) && id(click.item) === click.id && canActivate(click.item)) {
+    if (
+      activate && !disposed && owns(click.item) && id(click.item) === click.id &&
+      canActivate(click.item)
+    ) {
       options.onActivate?.(click.id);
     }
   }
@@ -275,8 +287,10 @@ export function bindVisualItemGestures(
     if (item && canToggle(item)) {
       const pressedId = id(item);
       active.hold = setTimeout(() => {
-        if (press !== active || !owns(item) || id(item) !== pressedId || !canToggle(item)) return;
-        clearPending();
+        if (
+          disposed || press !== active || !owns(item) || id(item) !== pressedId || !canToggle(item)
+        ) return;
+        if (pending?.item === item) clearPending();
         suppressClick = true;
         options.onToggle?.(pressedId);
       }, resolveVisualItemGestureDelays(options).holdDelayMs);
@@ -411,6 +425,8 @@ export function bindVisualItemGestures(
       options.onToggle?.(id(item));
     } else {
       clearPending(true);
+      // Flushing may have run a callback that detached this binding.
+      if (disposed) return;
       pending = {
         item,
         id: id(item),
@@ -472,6 +488,7 @@ export function bindVisualItemGestures(
   }, { signal: listeners.signal });
 
   return () => {
+    disposed = true;
     listeners.abort();
     boundRoots.delete(root);
     clearPress();
