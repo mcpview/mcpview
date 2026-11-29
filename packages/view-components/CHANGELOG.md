@@ -8,6 +8,15 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- Visual item gestures: flushing a pending click no longer activates a target that was detached or
+  recycled by the flushed callback (click and Enter/Space paths). A long press on one item makes an
+  earlier pending click ineligible for double-click pairing, and a long press on a recycled node
+  only cancels a pending click when both the element and the item id match.
+- README pin-status example uses `hidden` nodes with a `useId()` prefix instead of ids built from
+  item names.
+
 ### Changed
 
 - `visualItemProps` no longer sets `aria-pressed`. A row that opens a detail on click, Enter or

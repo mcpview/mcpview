@@ -81,6 +81,8 @@ interface PendingClick {
   item: Element;
   id: string;
   timer: ReturnType<typeof setTimeout>;
+  /** False once another gesture completed in between: a second click must not pair with it. */
+  pairable: boolean;
 }
 
 function isModified(event: MouseEvent | KeyboardEvent): boolean {
@@ -253,6 +255,11 @@ export function bindVisualItemGestures(
     }
   }
 
+  /** True when the binding was detached or the item no longer is the one that was targeted. */
+  function stale(item: Element, targetId: string): boolean {
+    return disposed || !owns(item) || id(item) !== targetId;
+  }
+
   function clearPress() {
     clearTimeout(press?.hold);
     press = undefined;
@@ -290,7 +297,11 @@ export function bindVisualItemGestures(
         if (
           disposed || press !== active || !owns(item) || id(item) !== pressedId || !canToggle(item)
         ) return;
-        if (pending?.item === item) clearPending();
+        if (pending) {
+          // Match the element AND the id: virtualized lists recycle nodes.
+          if (pending.item === item && pending.id === pressedId) clearPending();
+          else pending.pairable = false;
+        }
         suppressClick = true;
         options.onToggle?.(pressedId);
       }, resolveVisualItemGestureDelays(options).holdDelayMs);
@@ -414,23 +425,26 @@ export function bindVisualItemGestures(
     }
     if (!item || (!canActivate(item) && !canToggle(item))) return;
     consume(event);
+    const targetId = id(item);
     const { doubleClickDelayMs } = resolveVisualItemGestureDelays(options);
     if (
       event.detail === 0 || pointerType === "touch" || !canToggle(item) || doubleClickDelayMs === 0
     ) {
       clearPending(pending?.item !== item);
-      if (canActivate(item)) options.onActivate?.(id(item));
-    } else if (pending?.item === item && pending.id === id(item)) {
+      // Flushing may have run a callback that detached or recycled this target.
+      if (stale(item, targetId)) return;
+      if (canActivate(item)) options.onActivate?.(targetId);
+    } else if (pending?.pairable && pending.item === item && pending.id === targetId) {
       clearPending();
-      options.onToggle?.(id(item));
+      options.onToggle?.(targetId);
     } else {
       clearPending(true);
-      // Flushing may have run a callback that detached this binding.
-      if (disposed) return;
+      if (stale(item, targetId)) return;
       pending = {
         item,
-        id: id(item),
+        id: targetId,
         timer: setTimeout(() => clearPending(true), doubleClickDelayMs),
+        pairable: true,
       };
     }
   }
@@ -450,8 +464,9 @@ export function bindVisualItemGestures(
       if (!event.repeat) options.onToggle?.(id(item));
     } else if (!isModified(event) && !element.closest(nativeControl) && canActivate(item)) {
       consume(event);
+      const targetId = id(item);
       clearPending(pending?.item !== item);
-      if (!event.repeat) options.onActivate?.(id(item));
+      if (!event.repeat && !stale(item, targetId)) options.onActivate?.(targetId);
     }
   }
 

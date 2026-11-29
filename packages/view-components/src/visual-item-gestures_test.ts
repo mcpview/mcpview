@@ -385,6 +385,102 @@ Deno.test("a hold on one item leaves another item's pending click on its timer",
   h.detach();
 });
 
+Deno.test("flushing a pending click never activates a stale target", async (test) => {
+  await test.step("a callback that detaches the binding stops the second click", async () => {
+    const options: Parameters<typeof bindVisualItemGestures>[1] = { doubleClickDelayMs: 500 };
+    let detach: () => void = () => {};
+    const h = await timingHarness(options);
+    h.detach();
+    const seen: string[] = [];
+    options.onToggle = () => {};
+    options.onActivate = (id) => {
+      seen.push(id);
+      detach();
+    };
+    detach = bindVisualItemGestures(h.a.parentElement!, options);
+    h.click(h.a);
+    options.doubleClickDelayMs = 0;
+    h.click(h.b);
+    await wait(30);
+    assertEquals(seen, ["a"]);
+  });
+  await test.step("the keyboard path has the same guard", async () => {
+    const options: Parameters<typeof bindVisualItemGestures>[1] = { doubleClickDelayMs: 500 };
+    let detach: () => void = () => {};
+    const h = await timingHarness(options);
+    h.detach();
+    const seen: string[] = [];
+    options.onToggle = () => {};
+    options.onActivate = (id) => {
+      seen.push(id);
+      detach();
+    };
+    detach = bindVisualItemGestures(h.a.parentElement!, options);
+    h.click(h.a);
+    const row = h.a.ownerDocument.createElement("div");
+    row.setAttribute("data-visual-item", "k");
+    h.a.parentElement!.append(row);
+    row.dispatchEvent(
+      Object.assign(
+        new (h.a.ownerDocument.defaultView as unknown as { Event: typeof Event }).Event("keydown", {
+          bubbles: true,
+          cancelable: true,
+        }),
+        { key: "Enter" },
+      ) as unknown as Event,
+    );
+    await wait(30);
+    assertEquals(seen, ["a"]);
+  });
+  await test.step("a callback that recycles the clicked node does not schedule the new id", async () => {
+    const options: Parameters<typeof bindVisualItemGestures>[1] = { doubleClickDelayMs: 40 };
+    const h = await timingHarness(options);
+    h.detach();
+    const seen: string[] = [];
+    options.onToggle = () => {};
+    options.onActivate = (id) => {
+      seen.push(id);
+      h.b.setAttribute("data-visual-item", "c");
+    };
+    const detach = bindVisualItemGestures(h.a.parentElement!, options);
+    h.click(h.a);
+    h.click(h.b);
+    await wait(120);
+    assertEquals(seen, ["a"]);
+    detach();
+  });
+});
+
+Deno.test("a completed hold on another item prevents click pairing", async () => {
+  const h = await timingHarness({ holdDelayMs: 30, doubleClickDelayMs: 200 });
+  h.click(h.a);
+  h.pointer(h.b, "pointerdown");
+  await wait(60);
+  h.pointer(h.b, "pointerup");
+  h.pointer(h.a, "pointerdown");
+  h.pointer(h.a, "pointerup");
+  h.click(h.a);
+  const early = h.output();
+  assert(!early.includes("toggle:a"), early.join());
+  assertEquals(early, ["toggle:b", "activate:a"]);
+  await wait(260);
+  assertEquals(h.output(), ["activate:a"]);
+  h.detach();
+});
+
+Deno.test("a hold on a recycled node keeps the click of the item it used to show", async () => {
+  const h = await timingHarness({ holdDelayMs: 30, doubleClickDelayMs: 150 });
+  h.click(h.a);
+  h.a.setAttribute("data-visual-item", "z");
+  h.pointer(h.a, "pointerdown");
+  await wait(60);
+  h.pointer(h.a, "pointerup");
+  h.a.setAttribute("data-visual-item", "a");
+  await wait(150);
+  assertEquals(h.output(), ["toggle:z", "activate:a"]);
+  h.detach();
+});
+
 Deno.test("a detached binding never activates from a timer scheduled during cleanup", async () => {
   const { parseHTML } = await import("npm:linkedom@0.18.12");
   const dom = parseHTML(`

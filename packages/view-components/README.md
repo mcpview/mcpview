@@ -615,14 +615,24 @@ viewer adds those identities to its current context and uses its acknowledged st
 outline and update the basket.
 
 ```tsx
+import { useId } from "preact/hooks";
+
 const gestures = useVisualItemGestures({
   onActivate: openInvoice,
   onToggle: contextSupported ? toggleInvoice : undefined,
   onAdd: contextSupported ? addInvoices : undefined,
 });
+// One prefix per collection keeps ids unique when several are rendered.
+const statusId = useId();
 
 return (
   <div ref={gestures} data-visual-selection-surface style={{ touchAction: "pan-y" }}>
+    {contextSupported && (
+      <>
+        <span hidden id={`${statusId}-pinned`}>Pinned to context</span>
+        <span hidden id={`${statusId}-unpinned`}>Not pinned</span>
+      </>
+    )}
     {invoices.map((invoice) => (
       <button
         key={invoice.name}
@@ -631,18 +641,14 @@ return (
         data-visual-selection-start
         data-visual-pinned={contextSupported ? String(isSelected(invoice.name)) : undefined}
         aria-label={`Open ${invoice.name}`}
-        aria-describedby={contextSupported ? `pin-status-${invoice.name}` : undefined}
+        aria-describedby={contextSupported
+          ? `${statusId}-${isSelected(invoice.name) ? "pinned" : "unpinned"}`
+          : undefined}
         aria-keyshortcuts={contextSupported ? "Shift+Space" : undefined}
       >
         {invoice.name}
       </button>
     ))}
-    {contextSupported &&
-      invoices.map((invoice) => (
-        <span key={invoice.name} id={`pin-status-${invoice.name}`} class="visually-hidden">
-          {isSelected(invoice.name) ? "Pinned to context" : "Not pinned"}
-        </span>
-      ))}
   </div>
 );
 ```
@@ -652,14 +658,14 @@ accepts `pinned: true | false | "mixed"` (`pressed` is a deprecated alias).
 
 Accessibility contract: the element that carries `data-visual-item` opens a detail, so it is never
 `aria-pressed`. A toggle button flips on its own click, Enter and Space, and this one does not.
-Expose the pin through `data-visual-pinned` for styling, and state it as text: render a visually
-hidden node ("Pinned to context" / "Not pinned") and point `aria-describedby` (or `pinnedStatusId`)
-at it. When the element already has its own description, join the ids after the spread
-(`aria-describedby={`help ${statusId}`}`): `visualItemProps` omits the attribute when it has no pin
-status, so it never overwrites yours. Keep the label stable. Offer the explicit toggle with a
-`ContextPinButton` placed beside the item, never inside it, because the children of `role="button"`
-are presentational and the pin would become unreachable. Shift+Space is announced through
-`aria-keyshortcuts`.
+Expose the pin through `data-visual-pinned` for styling, and state it as text: render two `hidden`
+nodes ("Pinned to context" / "Not pinned", localized) with a per-collection `useId()` prefix, as
+`DataTable` does, and point `aria-describedby` (or `pinnedStatusId`) at it. When the element already
+has its own description, join the ids after the spread (`aria-describedby={`help ${statusId}`}`):
+`visualItemProps` omits the attribute when it has no pin status, so it never overwrites yours. Keep
+the label stable. Offer the explicit toggle with a `ContextPinButton` placed beside the item, never
+inside it, because the children of `role="button"` are presentational and the pin would become
+unreachable. Shift+Space is announced through `aria-keyshortcuts`.
 
 Timing is configurable on `useVisualItemGestures`, `bindVisualItemGestures` and
 `DataTable.contextSelection`. `doubleClickDelayMs` (default 500, exported as
