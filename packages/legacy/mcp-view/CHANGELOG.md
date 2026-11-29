@@ -7,6 +7,13 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.11.1] - 2026-11-29
+
+### Changed
+
+- Re-exports `./refresh`; the lower bound is raised to `@mcpview/view@^0.11.3`, which adds that
+  entry point.
+
 ## [0.11.0] - 2026-10-24
 
 ### Changed

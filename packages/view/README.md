@@ -73,7 +73,8 @@ result for arrays, primitives or null; their presence never enables legacy text 
 - `@mcpview/components` owns component catalogs, surface mounting, generic presentation roles, the
   ERPNext-inspired theme, Preact bindings, and the Deno/JSR result-viewer scaffold.
 - `@mcpview/view` owns only the iframe lifecycle, routing, results, events, tools, sampling, and
-  optional React adapter, plus the renderer-neutral active-context engine.
+  optional React adapter, plus the renderer-neutral active-context engine and, under
+  `@mcpview/view/refresh`, the viewer data-refresh engine. Neither subpath loads the App lifecycle.
 
 Domain rendering stays in the owning MCP App. The generic component package deliberately contains no
 CAD, Modelica, FEA, SysML, ERP, or other domain viewer.
@@ -159,7 +160,7 @@ fallback is explicitly requested. Neither helper prefers model-facing text over 
 
 For an executable two-view core bundle, see [`examples/basic`](./examples/basic/README.md). Run the
 componentized result-viewer generator from JSR with
-`deno run -A jsr:@mcpview/components@0.15.0/scaffold result-viewer <target>`. The Deno-only scaffold
+`deno run -A jsr:@mcpview/components@0.15.2/scaffold result-viewer <target>`. The Deno-only scaffold
 is deliberately absent from the npm package.
 
 ## Active context
@@ -214,3 +215,57 @@ host-removal event wiring; an App can route explicit removed IDs to
 `controller.reconcileHostRemoval(ids)`.
 [ADR 0006](./docs/decision-records/0006-active-context-contract.md) remains Proposed. Teardown
 cleanup is best-effort and cannot guarantee that a host discards context after the view closes.
+
+## Data refresh
+
+Import the optional engine from `@mcpview/view/refresh`. It keeps the data on screen current when
+the host does not push a new tool result. It never loads `@modelcontextprotocol/ext-apps`: the view
+supplies the read, and the engine only decides when to call it and whether to keep the answer.
+
+The view builds the read from a tool it knows and arguments it validated. Never pass a tool name
+taken from a result to `callServerTool` unchecked. `readOnlyHint` is not a guarantee, and the server
+checks every call regardless of what the view believes about the tool.
+
+```ts
+import { App } from "@modelcontextprotocol/ext-apps";
+import type { CallToolResult } from "@modelcontextprotocol/client";
+import { bindRefreshTriggers, createViewerRefresh } from "@mcpview/view/refresh";
+
+const refresher = createViewerRefresh<CallToolResult>({
+  isSupported: () => app.getHostCapabilities()?.serverTools !== undefined,
+  onResult: (result) => render(result.structuredContent),
+  onState: (state) => showStatus(state), // idle | refreshing | failed (keep the old values)
+});
+const unbind = bindRefreshTriggers(refresher, { isHeld: () => dragging });
+
+// The host pushed a result: say how to read it again (the tool is fixed by the view).
+app.ontoolresult = (result) => {
+  render(result.structuredContent);
+  const filters = parseFilters(result.structuredContent); // validated by the view, or undefined
+  // Nothing to read again: pass undefined so the previous target is not kept.
+  refresher.setRead(
+    filters === undefined
+      ? undefined
+      : (signal) => app.callServerTool({ name: "list_orders", arguments: filters }, { signal }),
+  );
+};
+
+// The user asked for a refresh.
+refreshButton.onclick = () => refresher.refresh("manual");
+
+// Teardown.
+unbind();
+refresher.dispose();
+```
+
+`App.callServerTool(params, options)` takes a `RequestOptions` as second argument; its `signal`
+cancels the request when the answer is no longer wanted.
+
+Call `refresher.invalidate()` when a drag or a write starts, so a read already in flight cannot
+overwrite the local change. Once the write is confirmed, call `refresher.refresh("after-write")`: it
+invalidates at once, then reads one time. A failed refresh never calls `onResult`, so the values on
+screen stay. Keep `onResult` synchronous where you can, since the engine cannot cancel a rendering
+already under way, and never await `refresh()` from inside it. Passive triggers (focus, visibility,
+optional timer) are skipped while a read is pending, within `floorMs` of the last read, or while
+`isHeld()` is true. [ADR 0007](./docs/decision-records/0007-viewer-data-refresh.md) records the
+design.

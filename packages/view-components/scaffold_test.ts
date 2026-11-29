@@ -42,10 +42,10 @@ Deno.test("result-viewer scaffold creates a standalone component project", async
 
     const configPath = join(target, "deno.json");
     const generatedConfig = await Deno.readTextFile(configPath);
-    assertStringIncludes(generatedConfig, '"@mcpview/view": "jsr:@mcpview/view@0.11.2"');
+    assertStringIncludes(generatedConfig, '"@mcpview/view": "jsr:@mcpview/view@0.11.3"');
     assertStringIncludes(
       generatedConfig,
-      '"@mcpview/components": "jsr:@mcpview/components@0.15.1"',
+      '"@mcpview/components": "jsr:@mcpview/components@0.15.2"',
     );
     assertStringIncludes(generatedConfig, '"minimumDependencyAge"');
     assertStringIncludes(generatedConfig, '"jsr:@mcpview/components"');
@@ -68,9 +68,9 @@ Deno.test("result-viewer scaffold creates a standalone component project", async
     await Deno.writeTextFile(
       configPath,
       generatedConfig
-        .replace("jsr:@mcpview/view@0.11.2", coreModule)
-        .replace("jsr:@mcpview/components@0.15.1/surface", surfaceModule)
-        .replace("jsr:@mcpview/components@0.15.1", componentsModule),
+        .replace("jsr:@mcpview/view@0.11.3", coreModule)
+        .replace("jsr:@mcpview/components@0.15.2/surface", surfaceModule)
+        .replace("jsr:@mcpview/components@0.15.2", componentsModule),
     );
 
     // A bare path is accepted where the fleet passes file URLs; /surface is derived from it.

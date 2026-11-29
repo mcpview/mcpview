@@ -42,6 +42,7 @@ await build({
     { name: "./contracts", path: "./contracts.ts" },
     { name: "./react", path: "./react.ts" },
     { name: "./context", path: "./context.ts" },
+    { name: "./refresh", path: "./refresh.ts" },
   ],
   outDir: "./dist-node",
   shims: {
@@ -101,6 +102,11 @@ pkg.exports = {
     types: "./esm/contracts.d.ts",
     import: "./esm/contracts.js",
     require: "./script/contracts.js",
+  },
+  "./refresh": {
+    types: "./esm/refresh.d.ts",
+    import: "./esm/refresh.js",
+    require: "./script/refresh.js",
   },
   "./react": {
     types: "./esm/react.d.ts",
@@ -198,6 +204,11 @@ async function smokeTestPackageImport(): Promise<void> {
           "if (typeof context.createActiveContextController !== 'function' ||",
           "    typeof context.createClickIntentArbiter !== 'function') {",
           "  throw new Error('active context entry exports missing');",
+          "}",
+          "const refresh = await import('@mcpview/view/refresh');",
+          "if (typeof refresh.createViewerRefresh !== 'function' ||",
+          "    typeof refresh.bindRefreshTriggers !== 'function') {",
+          "  throw new Error('refresh entry exports missing');",
           "}",
           "const react = await import('@mcpview/view/react');",
           "if (typeof react.defineReactView !== 'function') {",

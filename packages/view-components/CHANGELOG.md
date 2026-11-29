@@ -8,6 +8,12 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.15.2] - 2026-11-29
+
+### Changed
+
+- The scaffolded result viewer pins `@mcpview/view` 0.11.3.
+
 ## [0.15.1] - 2026-11-29
 
 ### Fixed

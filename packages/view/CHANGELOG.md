@@ -8,6 +8,16 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.11.3] - 2026-11-29
+
+### Added
+
+- `@mcpview/view/refresh` subpath: `createViewerRefresh` keeps on-screen data current through a read
+  the view owns (manual, passive and after-write triggers, timeout, floor, supersession of
+  invalidated reads), and `bindRefreshTriggers` wires focus, visibility and an opt-in timer. Neither
+  loads the App lifecycle. Invalid options throw `MCPViewError` with the new code
+  `INVALID_REFRESH_OPTIONS`.
+
 ## [0.11.2] - 2026-11-29
 
 ### Fixed

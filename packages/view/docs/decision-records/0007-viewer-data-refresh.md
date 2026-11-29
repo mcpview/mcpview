@@ -40,7 +40,7 @@ view may use after checking it, not an order.
 
 - **New host result.** In one step, the read in flight is invalidated and the target is replaced. If
   the new result yields no target, the target is cleared. A target kept from an earlier result would
-  bring the previous document back.
+  bring the previous document back. A failure of the previous target is cleared too.
 - **Confirmed write.** The view invalidates the read in flight at once, then asks for one rerun when
   it is ready. Older values must not come back in between.
 - **Late answers.** A response or an error from an invalidated read is ignored. After `dispose()`,
@@ -51,9 +51,12 @@ view may use after checking it, not an order.
 - **Triggers stay under the view's control.** A separate, optional binding connects focus,
   visibility and an opt-in timer. The view can hold a refresh back, for example while the user drags
   a card or while writes are queued. Nothing runs while the document is hidden.
-- **Floor.** Two seconds between two refreshes caused by focus or visibility. A manual refresh and
-  the reread after a write ignore it.
-- **One call in flight per instance.** Forced requests made during a call collapse into one rerun.
+- **Floor.** A focus, visibility or timer refresh waits two seconds after the last read started. A
+  manual refresh and the reread after a write ignore that floor.
+- **One accepted read at a time.** A manual refresh joins a pending read. `after-write` calls made
+  in the same tick share one new read.
+- **Applying.** `onResult` should render synchronously where it can, since a rendering already under
+  way cannot be cancelled. It must not await a refresh of the same instance.
 - **Timeout.** 15 seconds by default, configurable, passed on through the signal. A local expiry
   does not prove that the server stopped working.
 - **Failure.** The values on screen stay. The engine reports a coded status, for example `timeout`
@@ -79,14 +82,14 @@ replace those checks.
    confirmed to relay `_meta` to views.
 3. **Later, on demand.** A `startSurfaceApp` option and a React hook.
 
-Illustrative shape for slice 1; names are not final:
+Shape of slice 1, as implemented:
 
 ```ts
 const refresher = createViewerRefresh({ onResult, onStatus, timeoutMs });
 // New host result: the view builds the read, or passes undefined.
 refresher.setRead((signal) => callTool("invoice_get", { name }, signal));
-refresher.invalidate(); // a write was confirmed
-await refresher.refresh({ force: true }); // read once more
+refresher.invalidate(); // a drag or a write starts
+await refresher.refresh("after-write"); // the write is confirmed: read once
 refresher.dispose();
 ```
 
