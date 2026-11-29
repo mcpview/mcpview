@@ -175,6 +175,7 @@ interface FakeBoard {
 
 /** A board whose viewers fill template tracks of the given heights. */
 function mountBoard(trackHeights: readonly number[], options: { embedded?: boolean } = {}) {
+  let frameWidth = 380;
   const attributes = new Set<string>();
   if (options.embedded) attributes.add("data-compose-card-pending");
   const listeners = new Map<string, () => void>();
@@ -208,7 +209,7 @@ function mountBoard(trackHeights: readonly number[], options: { embedded?: boole
     board.children.map((viewer, slot) => ({
       dataset: { slot: String(slot) },
       contentWindow: children[slot],
-      getBoundingClientRect: () => ({ width: 380, height: 450 }),
+      getBoundingClientRect: () => ({ width: frameWidth, height: 450 }),
       closest: () => viewer,
     })),
     () => Promise.reject(new Error("not used")),
@@ -226,6 +227,9 @@ function mountBoard(trackHeights: readonly number[], options: { embedded?: boole
         params: { height },
       });
       return board.children[slot].properties.get("--compose-native-height");
+    },
+    setWidth(width: number) {
+      frameWidth = width;
     },
     reinitialize(slot: number) {
       harness.emit(children[slot], {
@@ -1140,4 +1144,30 @@ Deno.test("generated event bus advertises the system dark theme used by its CSS"
     unknown
   >;
   assertEquals(context.theme, "dark");
+});
+
+Deno.test("heights buffered while the card is pending never arm the loop detector", () => {
+  const { board, report, codes } = mountBoard([450], { embedded: true });
+  [300, 340, 380, 420, 340].forEach((height) => report(0, height));
+  board.attributes.delete("data-compose-card-pending");
+  board.fire("compose-card-ready");
+  assertEquals(board.children[0].properties.get("--compose-native-height"), "340px");
+  assertEquals(codes(), []);
+  assertEquals(report(0, 340), "340px");
+  assertEquals(report(0, 380), "380px");
+});
+
+Deno.test("a width change ends a height lock", () => {
+  const { report, setWidth, codes } = mountBoard([450]);
+  [482, 514, 546, 578].forEach((height) => report(0, height));
+  assertEquals(report(0, 514), "482px");
+  assertEquals(codes(), ["VIEWER_HEIGHT_LOOP"]);
+  setWidth(640);
+  assertEquals(report(0, 514), "514px");
+});
+
+Deno.test("the cap warning fires once while a viewer keeps growing past it", () => {
+  const { report, codes } = mountBoard([450]);
+  [2400, 2450, 2460, 2470].forEach((height) => report(0, height));
+  assertEquals(codes(), ["VIEWER_HEIGHT_CAPPED"]);
 });

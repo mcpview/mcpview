@@ -20,6 +20,9 @@ documented in this file.
   handshake. A refused reply is logged as `CARD_HANDSHAKE_FAILED` with the expected and received
   protocol versions. Viewer heights reported before that point are buffered and applied once the
   host accepts, and committed panel placements are recomputed when the board becomes intrinsic.
+- Run loop detection only on viewer heights that actually resize an iframe: while an embedded card
+  is pending, only the latest report is kept. A width change resets the growth streak, probe and
+  lock, and `VIEWER_HEIGHT_CAPPED` is logged once per viewer.
 
 ## [0.13.1] - 2026-11-27
 

@@ -132,15 +132,30 @@ export function generateEventBusScript(
     function acceptViewerHeight(slot, reported) {
       const wanted = Math.ceil(reported);
       const height = Math.min(MAX_VIEWER_HEIGHT, wanted);
+      const rect = iframes.get(slot)?.getBoundingClientRect?.();
+      const width = Math.round(Number(rect?.width)) || 0;
       let last = viewerHeights.get(slot);
+      // Heights measured at another width say nothing about this one: a
+      // responsive layout may legitimately need more room after a resize.
+      if (last && last.width !== width) {
+        viewerHeights.delete(slot);
+        last = undefined;
+      }
+      const put = (state) => {
+        state.width = width;
+        viewerHeights.set(slot, state);
+        return state;
+      };
       const capped = last?.capped === true || height < wanted;
       if (height < wanted && !last?.capped) {
         console.warn('[mcp-compose] Viewer height capped', {
           code: 'VIEWER_HEIGHT_CAPPED', slot, reported: wanted, max: MAX_VIEWER_HEIGHT
         });
+        // Warn once, even if the effective height does not change.
+        if (last) last.capped = true;
       }
       if (!last) {
-        viewerHeights.set(slot, { height, growth: 0, steps: 0, base: height, locked: false, capped });
+        put({ height, growth: 0, steps: 0, base: height, locked: false, capped });
         return height;
       }
       if (last.probe) {
@@ -149,20 +164,19 @@ export function generateEventBusScript(
         if (Math.abs(height - (last.base + last.growth)) <= 1) {
           // The viewer followed the rollback: its content tracks its iframe.
           warnHeightLoop(slot, last.base, last.growth);
-          viewerHeights.set(slot, {
+          put({
             height: last.base, growth: last.growth, steps: 0, base: last.base, locked: true, capped
           });
           return undefined;
         }
         // Anything else is content; settle on the rolled-back height first.
-        last = { height: last.height, growth: 0, steps: 0, base: last.height, locked: false, capped };
-        viewerHeights.set(slot, last);
+        last = put({ height: last.height, growth: 0, steps: 0, base: last.height, locked: false, capped });
       }
       // A repeated height changes nothing: keep the growth streak and lock.
       if (height === last.height) return undefined;
       if (height < last.height) {
         // A genuine shrink is content: it also ends a loop lock.
-        viewerHeights.set(slot, { height, growth: 0, steps: 0, base: height, locked: false, capped });
+        put({ height, growth: 0, steps: 0, base: height, locked: false, capped });
         return height;
       }
       const growth = height - last.height;
@@ -174,23 +188,20 @@ export function generateEventBusScript(
       if (steps >= VIEWER_HEIGHT_LOOP_STEPS) {
         if (typeof window.setTimeout !== 'function') {
           // Without a clock there is no way to look for an echo.
-          viewerHeights.set(slot, { height, growth, steps: 0, base: height, locked: false, capped });
+          put({ height, growth, steps: 0, base: height, locked: false, capped });
           return height;
         }
-        const probe = {
+        const probe = put({
           height: base, growth, steps: 0, base, locked: false, capped, probe: { candidate: height }
-        };
-        viewerHeights.set(slot, probe);
+        });
         window.setTimeout(() => {
           if (viewerHeights.get(slot) !== probe) return;
-          viewerHeights.set(slot, {
-            height, growth: 0, steps: 0, base: height, locked: false, capped
-          });
+          put({ height, growth: 0, steps: 0, base: height, locked: false, capped });
           applyViewerHeight(slot, height);
         }, VIEWER_HEIGHT_PROBE_MS);
         return base;
       }
-      viewerHeights.set(slot, { height, growth, steps, base, locked: false, capped });
+      put({ height, growth, steps, base, locked: false, capped });
       return height;
     }
 
@@ -203,26 +214,34 @@ export function generateEventBusScript(
       bufferedFlushArmed = false;
       const pending = Array.from(bufferedHeights);
       bufferedHeights.clear();
-      for (const [slot, height] of pending) applyViewerHeight(slot, height);
+      for (const [slot, reported] of pending) handleViewerReport(slot, reported);
+    }
+
+    function applyViewerHeight(slot, height) {
+      const panel = iframes.get(slot)?.closest?.('.compose-viewer');
+      if (!panel) return;
+      enterIntrinsicLayout(panel.parentElement);
+      panel.style.setProperty('--compose-native-height', height + 'px');
     }
 
     // An embedded board keeps filling its frame until the enclosing host
     // accepts ui/initialize: switching earlier would shrink the card with no
-    // way to tell the host.
-    function applyViewerHeight(slot, height) {
+    // way to tell the host. Meanwhile only the latest raw report is kept, so
+    // loop detection sees reports that actually resize the iframe.
+    function handleViewerReport(slot, reported) {
       const panel = iframes.get(slot)?.closest?.('.compose-viewer');
       if (!panel) return;
       const board = panel.parentElement;
       if (cardPending(board)) {
-        bufferedHeights.set(slot, height);
+        bufferedHeights.set(slot, reported);
         if (!bufferedFlushArmed && typeof board.addEventListener === 'function') {
           bufferedFlushArmed = true;
           board.addEventListener('compose-card-ready', flushBufferedHeights, { once: true });
         }
         return;
       }
-      enterIntrinsicLayout(board);
-      panel.style.setProperty('--compose-native-height', height + 'px');
+      const height = acceptViewerHeight(slot, reported);
+      if (height !== undefined) applyViewerHeight(slot, height);
     }
 
     // Build slot -> iframe map + reverse lookup. The fallback lookup matters
@@ -702,11 +721,10 @@ export function generateEventBusScript(
         const reported = message.params?.height;
         // Width belongs to the board. Only the child can measure its own document.
         const panel = iframes.get(sourceSlot)?.closest?.('.compose-viewer');
-        const height = panel && initializationResponded.has(sourceSlot) &&
-            Number.isFinite(reported) && reported > 0
-          ? acceptViewerHeight(sourceSlot, reported)
-          : undefined;
-        if (height !== undefined) applyViewerHeight(sourceSlot, height);
+        if (
+          panel && initializationResponded.has(sourceSlot) &&
+          Number.isFinite(reported) && reported > 0
+        ) handleViewerReport(sourceSlot, reported);
         ackIfRequested(event.source, message, targetOrigin);
         return;
       }
