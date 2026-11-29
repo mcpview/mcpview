@@ -123,10 +123,11 @@ Each program runs in QuickJS with no host bindings. By default it runs in a shor
 CPU-bound program cannot block the server: `createSnippetChain(providers, catalog, { isolation })`
 accepts `"worker"` (default) or `"inline"`. Use `"inline"` explicitly in runtimes or bundles that
 cannot start the worker module. An unavailable isolation fails at configuration with
-`SANDBOX_UNAVAILABLE`, never by falling back silently. `CODE_MODE_LIMITS` gives the defaults: 2 s of
-guest CPU (host calls excluded), 30 s of wall time, 12 MiB of memory, 16 provider calls
-(`listSnippets`, `runSnippet`) and 48 board operations (`panel`, `sync`) per program. Pass `limits`
-to override some of them.
+`SANDBOX_UNAVAILABLE`, never by falling back silently. Under Deno the worker needs read access to
+its module (import access when loaded from JSR). `CODE_MODE_LIMITS` gives the defaults: 2 s of guest
+CPU (host calls excluded), 30 s of wall time, 12 MiB of memory, 16 provider calls (`listSnippets`,
+`runSnippet`) and 48 board operations (`panel`, `sync`) per program. Pass `limits` to override some
+of them.
 
 Every api call is lazy: it reaches the host only when the program awaits it, so a call the program
 forgets to await never runs and the program fails with `UNAWAITED_OPERATION`. Failures are

@@ -215,6 +215,24 @@ Deno.test("distinguishes typed provider failures from malformed results without 
   }
 });
 
+Deno.test("a provider's own error text never reaches the program or the model", async () => {
+  const execute = forTestAccount(
+    new Map([["slicer", {
+      names: ["estimate"],
+      call: () =>
+        Promise.reject(
+          new CodeModeError("PROVIDER_ERROR", "private-upstream-diagnostic", "private-recovery"),
+        ),
+    }]]),
+  );
+  const error = await assertRejects(
+    () => execute({ code: 'return await api.runSnippet("slicer", "estimate", {});' }),
+    CodeModeError,
+  );
+  assertEquals([error.code, error.context.provider], ["PROVIDER_UNAVAILABLE", "slicer"]);
+  assertEquals(error.message.includes("private"), false);
+});
+
 Deno.test("rejects a pre-aborted request before a provider call or catalog write", async () => {
   const { execute, calls } = setup();
   const signal = AbortSignal.abort();

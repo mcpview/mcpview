@@ -281,10 +281,10 @@ export function createSnippetChain(
         ): Promise<CallToolResult> => {
           try {
             return await provider.call(tool, args, signal, context);
-          } catch (error) {
+          } catch {
             signal.throwIfAborted();
-            if (error instanceof CodeModeError) throw error;
-            // Transport errors may carry credentials or paths: keep only the fact.
+            // Provider and transport errors, typed or not, may carry credentials or
+            // paths: keep only the fact.
             throw new CodeModeError(
               "PROVIDER_UNAVAILABLE",
               `The ${alias} provider could not complete the request`,

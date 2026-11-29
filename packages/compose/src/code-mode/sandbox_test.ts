@@ -174,6 +174,41 @@ for (const isolation of ["worker", "inline"] as SandboxIsolation[]) {
     assertEquals(params.code, "PARAMS_INVALID");
   });
 
+  Deno.test(`${isolation}: only the host's own error object maps back to its code`, async () => {
+    const failing: Invoke = () =>
+      Promise.reject(new CodeModeError("PROVIDER_ERROR", "Snippet failed", "Fix the input"));
+    const rethrown = await codeOf(
+      run("try { await api.runSnippet('p','x',{}); } catch (e) { throw e; }", failing),
+    );
+    assertEquals(rethrown.code, "PROVIDER_ERROR");
+    const borrowed = await codeOf(run(
+      "try { await api.runSnippet('p','x',{}); } catch (e) {} throw { ref: 0 };",
+      failing,
+    ));
+    assertEquals(borrowed.code, "GUEST_ERROR");
+    const copied = await codeOf(run(
+      "try { await api.runSnippet('p','x',{}); } catch (e) { const f = new Error('other'); Object.defineProperty(f, 'ref', { value: e.ref }); throw f; }",
+      failing,
+    ));
+    assertEquals(copied.code, "GUEST_ERROR");
+  });
+
+  Deno.test(`${isolation}: api arguments must serialize as a list`, async () => {
+    const error = await codeOf(run(
+      "Array.prototype.toJSON = function () { return { x: 1 }; }; await api.runSnippet('p','s',{});",
+    ));
+    assertEquals(error.code, "ARGUMENT_INVALID");
+  });
+
+  Deno.test(`${isolation}: a finite computation past the wall limit does not succeed`, async () => {
+    const error = await codeOf(run(
+      "let x = 0; for (let i = 0; i < 4e6; i++) x += i % 7; return x;",
+      echo,
+      { limits: { wallMs: 20, cpuMs: 10_000 } },
+    ));
+    assertEquals([error.code, error.context.limit], ["TIME_LIMIT", "wall"]);
+  });
+
   Deno.test(`${isolation}: CPU and wall-clock limits stop the program`, async () => {
     const cpu = await codeOf(run("while (true) {}", echo, { limits: { cpuMs: 150 } }));
     assertEquals([cpu.code, cpu.context.limit], ["TIME_LIMIT", "cpu"]);
@@ -241,6 +276,7 @@ Deno.test("invalid code, limits and isolation fail before any program runs", asy
   assertEquals((await codeOf(runProgram("x".repeat(16_385), {}, echo))).code, "INVALID_INPUT");
   assertThrows(() => resolveSandboxLimits({ cpuMs: 0 }), RangeError, "cpuMs");
   assertThrows(() => resolveSandboxLimits({ wallMs: 1.5 }), RangeError, "wallMs");
+  assertThrows(() => resolveSandboxLimits({ wallMs: 2 ** 31 }), RangeError, "at most");
   assertThrows(() => assertSandboxIsolation("thread" as SandboxIsolation), RangeError);
   assertSandboxIsolation("worker");
   assertSandboxIsolation("inline");

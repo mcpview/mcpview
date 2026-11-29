@@ -186,7 +186,7 @@ export function runVm(options: RunVmOptions): Promise<unknown> {
     const makeError = keep(vm.unwrapResult(vm.evalCode(GUEST_ERROR_FACTORY)));
 
     /** Errors handed to the guest, so an uncaught one maps back to the host record. */
-    const records: CodeModeError[] = [];
+    const records: Array<{ error: CodeModeError; handle: QuickJSHandle }> = [];
     const declared = new Map<number, { operation: string; args: unknown[] }>();
     const pending: Array<() => Promise<void>> = [];
     let nextId = 0;
@@ -228,17 +228,22 @@ export function runVm(options: RunVmOptions): Promise<unknown> {
       }
     }
 
+    /**
+     * A guest error object for this host error. The host keeps the handle to
+     * recognise the object later; pass `.dup()` where QuickJS takes ownership.
+     */
     function guestError(error: CodeModeError): QuickJSHandle {
-      const ref = records.push(error) - 1;
       const json = vm.newString(JSON.stringify({
         message: error.message,
         code: error.code,
         recovery: error.recovery,
         context: error.context,
-        ref,
+        ref: records.length,
       }));
       try {
-        return keep(vm.unwrapResult(vm.callFunction(makeError, vm.undefined, json)));
+        const handle = keep(vm.unwrapResult(vm.callFunction(makeError, vm.undefined, json)));
+        records.push({ error, handle });
+        return handle;
       } finally {
         json.dispose();
       }
@@ -268,8 +273,9 @@ export function runVm(options: RunVmOptions): Promise<unknown> {
           const refHandle = vm.getProp(handle, "ref");
           try {
             if (vm.typeof(refHandle) === "number") {
+              // Only the very object the host created maps back to its record.
               const record = records[vm.getNumber(refHandle)];
-              if (record) return record;
+              if (record && vm.sameValue(record.handle, handle)) return record.error;
             }
           } finally {
             refHandle.dispose();
@@ -321,7 +327,7 @@ export function runVm(options: RunVmOptions): Promise<unknown> {
               "Unknown api operation",
               "Use api.listSnippets, api.runSnippet, api.panel or api.sync",
             ),
-          ),
+          ).dup(),
         };
       }
       const used = provider ? ++providerCalls : ++boardOperations;
@@ -337,7 +343,7 @@ export function runVm(options: RunVmOptions): Promise<unknown> {
               "Split the work into several execute calls, or save the chain and replay it",
               { context: { budget: provider ? "provider" : "board", limit } },
             ),
-          ),
+          ).dup(),
         };
       }
       let args: unknown;
@@ -350,7 +356,19 @@ export function runVm(options: RunVmOptions): Promise<unknown> {
             { context: { operation, limit: limits.valueLength } },
           ));
       } catch (error) {
-        return { error: guestError(error as CodeModeError) };
+        return { error: guestError(error as CodeModeError).dup() };
+      }
+      if (!Array.isArray(args)) {
+        return {
+          error: guestError(
+            new CodeModeError(
+              "ARGUMENT_INVALID",
+              `The arguments of api.${operation} did not serialize as a list`,
+              "Do not override Array.prototype.toJSON",
+              { context: { operation } },
+            ),
+          ).dup(),
+        };
       }
       const id = nextId++;
       // Arguments are copied now, so later changes by the program do not reach the host.
@@ -365,14 +383,23 @@ export function runVm(options: RunVmOptions): Promise<unknown> {
         return {
           error: guestError(
             new CodeModeError("ARGUMENT_INVALID", "Unknown operation", "Await each api call once"),
-          ),
+          ).dup(),
         };
       }
       declared.delete(id);
       const deferred = scope.manage(vm.newPromise());
       pending.push(async () => {
         try {
-          deferred.resolve(toGuest(await call(entry.operation, entry.args)));
+          // Only the wait for the host is excluded from guest CPU time: credit it back
+          // before QuickJS parses the result or runs the settlement.
+          const before = performance.now();
+          let value: unknown;
+          try {
+            value = await call(entry.operation, entry.args);
+          } finally {
+            cpuDeadline += performance.now() - before;
+          }
+          deferred.resolve(toGuest(value));
         } catch (error) {
           deferred.reject(guestError(
             error instanceof CodeModeError ? error : new CodeModeError(
@@ -428,9 +455,7 @@ export function runVm(options: RunVmOptions): Promise<unknown> {
         const job = vm.runtime.executePendingJobs(1);
         if (job.error) throw fromGuest(keep(job.error));
       } else if (pending.length) {
-        const before = performance.now();
         await pending.shift()!();
-        cpuDeadline += performance.now() - before;
       } else {
         throw new CodeModeError(
           "GUEST_STALLED",

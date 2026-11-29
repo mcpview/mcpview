@@ -32,7 +32,56 @@ function workerRuntime(): WorkerRuntime | undefined {
 export function workerIsolationUnavailable(): string | undefined {
   if (typeof SharedArrayBuffer !== "function") return "SharedArrayBuffer is not available";
   if (!workerRuntime()) return "Workers are not available in this runtime";
-  return undefined;
+  return denoWorkerPermission();
+}
+
+/** A Deno worker inherits the host's permissions and must be able to load its module. */
+function denoWorkerPermission(): string | undefined {
+  const deno = (globalThis as {
+    Deno?: {
+      permissions?: {
+        querySync?(descriptor: { name: string; path?: URL; host?: string }): { state: string };
+      };
+    };
+  }).Deno;
+  const query = deno?.permissions?.querySync;
+  if (!query) return undefined;
+  const url = guestUrl();
+  const descriptor = url.protocol === "file:"
+    ? { name: "read", path: url }
+    : url.protocol === "https:" || url.protocol === "http:"
+    ? { name: "import", host: url.host }
+    : undefined;
+  if (!descriptor) return undefined;
+  try {
+    const { state } = query.call(deno.permissions, descriptor);
+    return state === "granted"
+      ? undefined
+      : `Deno has no ${descriptor.name} permission for the worker module ${url.href}`;
+  } catch {
+    // Older runtimes may not know the descriptor; the worker reports its own failure.
+    return undefined;
+  }
+}
+
+/** Node options that only make sense for the main entry point and break a file worker. */
+const ENTRY_POINT_FLAGS = new Set(["-e", "--eval", "-p", "--print", "--input-type"]);
+const ENTRY_POINT_SWITCHES = new Set(["-i", "--interactive", "-c", "--check", "--test", "--watch"]);
+
+/** The host's Node options without entry-point-only flags such as `--input-type` or `-e`. */
+export function nodeWorkerExecArgv(execArgv: readonly string[]): string[] {
+  const kept: string[] = [];
+  for (let index = 0; index < execArgv.length; index++) {
+    const arg = execArgv[index];
+    const name = arg.split("=", 1)[0];
+    if (ENTRY_POINT_FLAGS.has(name)) {
+      if (!arg.includes("=")) index++;
+      continue;
+    }
+    if (ENTRY_POINT_SWITCHES.has(arg)) continue;
+    kept.push(arg);
+  }
+  return kept;
 }
 
 interface GuestPort {
@@ -53,7 +102,10 @@ async function spawn(
 ): Promise<GuestPort> {
   if (workerRuntime() === "node") {
     const { Worker } = await import("node:worker_threads");
-    const worker = new Worker(guestUrl());
+    const process = (globalThis as { process?: { execArgv?: string[] } }).process;
+    const worker = new Worker(guestUrl(), {
+      execArgv: nodeWorkerExecArgv(process?.execArgv ?? []),
+    });
     worker.on("message", onMessage);
     worker.on("error", onFailure);
     worker.on("exit", onFailure);
@@ -90,7 +142,7 @@ function sandboxFailed(): CodeModeError {
   return new CodeModeError(
     "SANDBOX_FAILED",
     "The Code Mode worker stopped unexpectedly",
-    'Run the program again. If the worker file cannot be loaded (for example after bundling), configure isolation: "inline"',
+    'Run the program again. If the worker module cannot be loaded (a bundle without it, or a missing read or import permission), grant access to it or configure isolation: "inline"',
   );
 }
 
@@ -209,7 +261,8 @@ export function runInWorker(input: WorkerRunInput): Promise<unknown> {
           return;
         }
         case "done":
-          finish(() => resolve(message.value));
+          // A guest can finish during the stop grace period: an abort still wins.
+          finish(() => input.signal.aborted ? reject(input.signal.reason) : resolve(message.value));
           return;
         case "fail":
           finish(() => reject(codeModeErrorFromFields(message.error) ?? sandboxFailed()));

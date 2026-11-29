@@ -50,8 +50,16 @@ export function resolveSandboxLimits(overrides: Partial<SandboxLimits> = {}): Sa
       throw new RangeError(`Code Mode limit ${name} must be a positive integer.`);
     }
   }
+  for (const name of ["cpuMs", "wallMs"] as const) {
+    // Timers clamp longer delays to about 1 ms.
+    if (limits[name] > MAX_TIMER_DELAY_MS) {
+      throw new RangeError(`Code Mode limit ${name} must be at most ${MAX_TIMER_DELAY_MS} ms.`);
+    }
+  }
   return Object.freeze(limits);
 }
+
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
 
 /**
  * Throw `SANDBOX_UNAVAILABLE` when the isolation cannot run in this runtime.
@@ -156,18 +164,22 @@ export async function runProgram(
   const signal = controller.signal;
   const abort = () => controller.abort(callerSignal?.reason);
   callerSignal?.addEventListener("abort", abort, { once: true });
-  const timer = setTimeout(
-    () =>
-      controller.abort(
-        new CodeModeError(
-          "TIME_LIMIT",
-          `The program ran for more than ${limits.wallMs} ms`,
-          "Split the work into several execute calls",
-          { context: { limit: "wall", ms: limits.wallMs } },
-        ),
+  const wallDeadline = performance.now() + limits.wallMs;
+  const expire = () =>
+    controller.abort(
+      new CodeModeError(
+        "TIME_LIMIT",
+        `The program ran for more than ${limits.wallMs} ms`,
+        "Split the work into several execute calls",
+        { context: { limit: "wall", ms: limits.wallMs } },
       ),
-    limits.wallMs,
-  );
+    );
+  const timer = setTimeout(expire, limits.wallMs);
+  /** True once the caller aborted or the wall deadline passed, even if the timer could not run. */
+  const stopped = () => {
+    if (!signal.aborted && performance.now() >= wallDeadline) expire();
+    return signal.aborted;
+  };
   const call = async (operation: string, args: unknown[]) => {
     try {
       return await waitForOperation(() => invoke(operation, args, signal), signal);
@@ -192,16 +204,21 @@ export async function runProgram(
     if (isolation === "inline") {
       const quickjs = await getQuickJS();
       signal.throwIfAborted();
-      return await runVm({
+      const value = await runVm({
         quickjs,
         code,
         params: input,
         limits,
         call,
-        isCancelled: () => signal.aborted,
+        // An inline guest holds the event loop, so the wall timer cannot fire: poll it.
+        isCancelled: stopped,
       });
+      if (stopped()) throw signal.reason;
+      return value;
     }
-    return await runInWorker({ code, params: input, limits, call, signal });
+    const value = await runInWorker({ code, params: input, limits, call, signal });
+    if (stopped()) throw signal.reason;
+    return value;
   } catch (error) {
     if (signal.aborted) throw signal.reason;
     if (error instanceof CodeModeError) throw error;
