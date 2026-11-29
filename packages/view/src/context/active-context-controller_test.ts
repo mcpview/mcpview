@@ -300,6 +300,112 @@ Deno.test("disposal waits for the last pin and then for the host to acknowledge 
   assertEquals(c.getSnapshot().pending, false);
 });
 
+// Several views share one App and its transport queue: a view's cleanup must
+// only clear what its own writes can have left on the host.
+function sharedHost() {
+  const h = host({ structuredContent: {}, resource: {} });
+  const gates: Array<ReturnType<typeof deferred<unknown>> | undefined> = [];
+  let capabilities = true;
+  h.app.getHostCapabilities = () =>
+    capabilities ? { updateModelContext: { structuredContent: {}, resource: {} } } : {};
+  h.app.updateModelContext = (payload) => {
+    h.calls.push(payload);
+    return gates[h.calls.length - 1]?.promise ?? Promise.resolve({});
+  };
+  return {
+    ...h,
+    gate(callNumber: number) {
+      const gate = deferred<unknown>();
+      gates[callNumber - 1] = gate;
+      return gate;
+    },
+    capabilities(value: boolean) {
+      capabilities = value;
+    },
+  };
+}
+async function emptyAcknowledged(h: ReturnType<typeof sharedHost>, scope = "one") {
+  const c = createActiveContextController(h.app, scope, createActiveContextPolicy(config));
+  const a = c.actionsForScope(scope);
+  await a.activate(item("a"));
+  await a.clear();
+  assertEquals(h.calls.length, 2);
+  return { c, a };
+}
+
+Deno.test("disposal revokes public actions before it publishes teardown state", async () => {
+  const h = host();
+  const c = createActiveContextController(
+    h.app,
+    "one",
+    createActiveContextPolicy({ ...config, maxItems: 1 }),
+  );
+  const a = c.actionsForScope("one");
+  await a.activate(item("a"));
+  await a.activate(item("b"));
+  assertEquals(c.getSnapshot().evictedLabel, "Part a");
+  await a.select([item("b")], "remove");
+  assertEquals(c.getSnapshot().selections, []);
+  const calls = h.calls.length;
+  const late: Promise<unknown>[] = [];
+  c.subscribe((s) => {
+    if (s.evictedLabel === null && late.length === 0) late.push(a.activate(item("c")));
+  });
+  assertEquals(await c.dispose(), "cleared");
+  assertEquals(await late[0], "superseded");
+  assertEquals(h.calls.length, calls);
+});
+
+Deno.test("a superseded queued pin does not trigger a clear over another view's pin", async () => {
+  const h = sharedHost();
+  const { c, a } = await emptyAcknowledged(h);
+  const other = createActiveContextController(h.app, "other", createActiveContextPolicy(config));
+  const gate = h.gate(3);
+  const theirs = other.actionsForScope("other").activate(item("theirs"));
+  const mine = a.activate(item("mine"));
+  c.setScope("two");
+  gate.resolve({});
+  assertEquals(await theirs, "context");
+  assertEquals(await mine, "superseded");
+  assertEquals(await c.clearPreviousScope(), "cleared");
+  assertEquals(h.calls.length, 3);
+});
+
+Deno.test("local previews and validation errors do not clear another view's pin", async () => {
+  const h = sharedHost();
+  const { c, a } = await emptyAcknowledged(h);
+  const other = createActiveContextController(h.app, "other", createActiveContextPolicy(config));
+  assertEquals(await other.actionsForScope("other").activate(item("theirs")), "context");
+  const resource = { uri: "local:x", mimeType: "text/plain", bytes: new Uint8Array(21) };
+  assertEquals(await a.activate({ ...item("big"), resource }), "none");
+  assertEquals(c.getSnapshot().error?.code, "resource-too-large");
+  a.previewToggle(item("preview"));
+  assertEquals(c.getSnapshot().pending, true);
+  c.setScope("two");
+  assertEquals(await c.clearPreviousScope(), "cleared");
+  assertEquals(c.getSnapshot().desiredSelections, []);
+  assertEquals(c.getSnapshot().pending, false);
+  assertEquals(h.calls.length, 3);
+});
+
+Deno.test("an unsupported retry does not leave a false unconfirmed-write flag", async () => {
+  const h = sharedHost();
+  const { c } = await emptyAcknowledged(h);
+  const other = createActiveContextController(h.app, "other", createActiveContextPolicy(config));
+  const gate = h.gate(3);
+  const theirs = other.actionsForScope("other").activate(item("theirs"));
+  const retry = c.retry();
+  await tick();
+  h.capabilities(false);
+  gate.resolve({});
+  assertEquals(await theirs, "context");
+  assertEquals(await retry, "unsupported");
+  h.capabilities(true);
+  c.setScope("two");
+  assertEquals(await c.clearPreviousScope(), "cleared");
+  assertEquals(h.calls.length, 3);
+});
+
 Deno.test("explicit teardown clears once; stale handles and disposed controller cannot write", async () => {
   const h = host();
   const c = createActiveContextController(h.app, "root", createActiveContextPolicy(config));

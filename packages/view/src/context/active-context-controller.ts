@@ -201,6 +201,7 @@ export function createActiveContextController(
     target: ActiveContextSelection[],
     actionGeneration: number,
     evictedLabel?: string | null,
+    onlyIfHostMayHoldContext = false,
   ): Promise<ActiveContextResult> {
     const presentation = ++nextPresentation;
     const supported = policy.canReplaceActiveContext(app.getHostCapabilities());
@@ -211,6 +212,16 @@ export function createActiveContextController(
     const operation = queue.run(async (): Promise<ActiveContextResult> => {
       try {
         if (actionGeneration !== generation) return "superseded";
+        // Decided here, not when queued: an earlier queued write may have been
+        // superseded and never reached the host, and another view's write may
+        // have replaced ours in the meantime.
+        if (onlyIfHostMayHoldContext && !hostMayHoldContext()) {
+          base = [];
+          journal = [];
+          if (state.evictedLabel !== null) publish({ evictedLabel: null });
+          return "cleared";
+        }
+        const unconfirmedBefore = hostWriteUnconfirmed;
         hostWriteUnconfirmed = true;
         const result = await policy.writeActiveContext(
           app,
@@ -229,7 +240,16 @@ export function createActiveContextController(
             : {};
           if (presentation >= lastPresentation) lastPresentation = presentation;
           publish({ selections: target, ...status });
-        } else if (result.result === "error" && presentation >= lastPresentation) {
+        } else if (
+          result.result === "unsupported" ||
+          (result.result === "error" &&
+            (result.error?.code === "resource-too-large" ||
+              result.error?.code === "invalid-snapshot"))
+        ) {
+          // Rejected locally before any request: nothing new may have landed.
+          hostWriteUnconfirmed = unconfirmedBefore;
+        }
+        if (result.result === "error" && presentation >= lastPresentation) {
           lastPresentation = presentation;
           publish({
             failed: true,
@@ -284,20 +304,31 @@ export function createActiveContextController(
       return Promise.resolve(failure(cause));
     }
   }
+  function hostMayHoldContext() {
+    return state.selections.length > 0 || hostWriteUnconfirmed;
+  }
+  // Fences the old scope: previews and local-only intent are discarded at once.
+  // The host is only cleared if this controller's own acknowledged or possibly
+  // delivered writes may still be there; that is decided when the clear reaches
+  // the shared transport queue, so it never erases another view's selection.
   function clearInactiveScope(): Promise<ActiveContextResult> {
-    if (
-      state.pending || state.failed || hostWriteUnconfirmed ||
-      state.selections.length || state.desiredSelections.length
-    ) return clear();
-    // The scope is fenced. Its local undo history can be discarded without
-    // replacing an already-empty basket (or another view's shared context).
-    base = [];
-    journal = [];
-    const supported = policy.canReplaceActiveContext(app.getHostCapabilities());
-    if (state.supported !== supported || state.evictedLabel !== null) {
-      publish({ supported, evictedLabel: null });
+    if (journal.some((entry) => entry.provisional)) cancelPreviews();
+    if (!hostMayHoldContext() && pendingCount === 0) {
+      base = [];
+      journal = [];
+      setDesired([]);
+      const supported = policy.canReplaceActiveContext(app.getHostCapabilities());
+      if (state.supported !== supported || state.evictedLabel !== null) {
+        publish({ supported, evictedLabel: null });
+      }
+      return Promise.resolve(supported ? "cleared" : "unsupported");
     }
-    return Promise.resolve(supported ? "cleared" : "unsupported");
+    try {
+      record(() => []);
+      return write([], generation, null, true);
+    } catch (cause) {
+      return Promise.resolve(failure(cause));
+    }
   }
   function actionsForScope(actionScope: string): ActiveContextActions {
     const actionGeneration = generation;
@@ -659,9 +690,9 @@ export function createActiveContextController(
     },
     async dispose() {
       if (disposed) return "superseded";
-      const result = clearInactiveScope();
+      // Revoke public actions before cleanup publishes any state.
       disposed = true;
-      return await result;
+      return await clearInactiveScope();
     },
     actionsForScope,
     reconcileHostRemoval: (ids) => {
