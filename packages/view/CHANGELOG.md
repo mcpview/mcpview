@@ -17,6 +17,13 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   invalidated reads), and `bindRefreshTriggers` wires focus, visibility and an opt-in timer. Neither
   loads the App lifecycle. Invalid options throw `MCPViewError` with the new code
   `INVALID_REFRESH_OPTIONS`.
+- `hold()` on the refresh engine marks local changes in progress (a drag, queued writes): the
+  pending read is invalidated, passive calls are skipped with reason `held`, and `manual` and
+  `after-write` calls wait for the last release, then share one read.
+- A `manual` or `after-write` call whose read is taken over by a newer `after-write` or by `hold()`
+  now resolves with the outcome of the read that replaces it, so an awaited call reports the read
+  that includes its write. `setRead()`, `invalidate()` and `dispose()` still resolve it
+  `superseded`.
 
 ## [0.11.2] - 2026-11-29
 

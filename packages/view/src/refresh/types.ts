@@ -13,9 +13,8 @@
  *
  * `bindRefreshTriggers` calls `refresher.refresh("passive")` on window focus, on
  * `visibilitychange` and on the opt-in timer, each time only if the document is
- * `visible` and `isHeld()` is not true (an `isHeld` that throws counts as held).
- * The returned function removes the listeners and the timer; calling it twice
- * is safe.
+ * `visible`. A held engine skips these calls itself. The returned function
+ * removes the listeners and the timer; calling it twice is safe.
  *
  * @module
  */
@@ -25,17 +24,26 @@ export type RefreshRead<T> = (signal: AbortSignal) => Promise<T>;
 
 /**
  * - `manual`: the user asked. Ignores the floor; joins a read already pending.
- * - `passive`: focus, visibility or timer. Skipped while a read is pending or
- *   within the floor.
+ * - `passive`: focus, visibility or timer. Skipped while the engine is held, while
+ *   a read is pending or within the floor.
  * - `after-write`: a write the view made is confirmed. Invalidates at once, then
  *   reads once on the next microtask; calls made before that read starts share it.
+ *
+ * While the engine is held, `manual` and `after-write` calls wait for the last
+ * release, then share one read.
  *
  * Any other value resolves `failed` with an `MCPViewError` of code
  * `INVALID_REFRESH_OPTIONS` and touches nothing.
  */
 export type RefreshTrigger = "manual" | "passive" | "after-write";
 
-export type RefreshSkipReason = "no-read" | "busy" | "floor" | "unsupported" | "disposed";
+export type RefreshSkipReason =
+  | "no-read"
+  | "held"
+  | "busy"
+  | "floor"
+  | "unsupported"
+  | "disposed";
 
 /**
  * - `timeout`: no answer within `timeoutMs`.
@@ -46,7 +54,10 @@ export type RefreshSkipReason = "no-read" | "busy" | "floor" | "unsupported" | "
  */
 export type RefreshFailureCode = "timeout" | "failed" | "tool-error" | "apply-failed";
 
-/** How one `refresh()` call ended. */
+/**
+ * How one `refresh()` call ended. Only `failed` is an error: `superseded` means newer data is
+ * already on screen, and `skipped` (for example `unsupported`) did not read at all.
+ */
 export type RefreshOutcome =
   | { readonly status: "applied" }
   | { readonly status: "superseded" }
@@ -90,7 +101,10 @@ export interface ViewerRefreshOptions<T> {
   readonly onState?: (state: RefreshState) => void;
   /** Return false when the host cannot run the read (no `serverTools`). Default: true. */
   readonly isSupported?: () => boolean;
-  /** Default 15000. A local expiry does not prove that the server stopped working. */
+  /**
+   * Default 15000. A local expiry does not prove that the server stopped working. Separate from
+   * any timeout of the view own tool call: align them when the view uses a shorter one.
+   */
   readonly timeoutMs?: number;
   /** Default 2000. A passive refresh waits this long after the last read started. */
   readonly floorMs?: number;
@@ -107,8 +121,14 @@ export interface ViewerRefreshOptions<T> {
  *   invalidated meanwhile.
  * - Only the newest read publishes its state.
  * - An answer or error from an invalidated read is ignored: no `onResult`, no
- *   failed state. Its `refresh()` promise resolves `superseded` as soon as it is
- *   invalidated, even if the read never settles.
+ *   failed state.
+ * - A `manual` or `after-write` call never loses track of its read: when a newer
+ *   `after-write` or a `hold()` takes its read over, the call resolves with the
+ *   outcome of the read that replaces it. So `applied` means that a read started
+ *   after that call's write is on screen.
+ * - A call resolves `superseded` at once, even if its read never settles, when
+ *   `setRead()`, `invalidate()` or `dispose()` drops the read, or when a passive
+ *   read is taken over.
  * - Invalidating a pending read aborts its signal and leaves the state `idle`.
  * - Once `onResult` has been called the answer counts as `applied`, unless
  *   `onResult` itself fails.
@@ -121,12 +141,31 @@ export interface ViewerRefresh<T> {
    * belonged to the previous target. Does not read.
    */
   setRead(read: RefreshRead<T> | undefined): void;
-  /** A write is confirmed: invalidate the pending read without starting another. */
+  /**
+   * A write is confirmed: invalidate the pending read without starting another. It does not block
+   * passive reads: hold the engine across a pending commit or read-back delay.
+   */
   invalidate(): void;
+  /**
+   * The screen has local changes in progress, for example a dragged card or
+   * queued writes. The pending read is invalidated, and nothing reads until every
+   * hold is released. Returns the release function; calling it twice is safe.
+   *
+   * While held, `passive` calls are skipped `held`; `manual` and `after-write`
+   * calls wait. When the last hold is released and some call waits, one read
+   * runs on the next microtask and every waiting call resolves with its outcome
+   * (`skipped` `no-read` if the target was cleared meanwhile). `setRead()` keeps
+   * the waiting calls, which then read the new target; `setRead(undefined)`
+   * resolves them `skipped` `no-read`. `dispose()` resolves them `superseded`.
+   *
+   * A passive read in flight is aborted for good: releasing starts nothing when no call waits.
+   */
+  hold(): () => void;
   /**
    * Never rejects. Default trigger: `manual`.
    *
-   * Checks in order: disposed, no read, unsupported, then the trigger's own rule.
+   * Checks in order: disposed, unknown trigger, no read, unsupported, held, then
+   * the trigger's own rule.
    */
   refresh(trigger?: RefreshTrigger): Promise<RefreshOutcome>;
   /**
@@ -150,8 +189,6 @@ export interface RefreshTriggerOptions {
   };
   /** Opt-in timer. No timer when omitted. */
   readonly intervalMs?: number;
-  /** While true, triggers are dropped, for example during a drag or queued writes. */
-  readonly isHeld?: () => boolean;
   /** Default: the global timers. */
   readonly clock?: Pick<RefreshClock, "setInterval" | "clearInterval">;
 }

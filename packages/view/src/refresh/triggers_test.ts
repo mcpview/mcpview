@@ -222,61 +222,23 @@ Deno.test("visibility: it is read at event time, not at bind time", () => {
 });
 
 // ---------------------------------------------------------------------------
-// isHeld
+// isHeld is gone: hold() on the engine replaces it
 // ---------------------------------------------------------------------------
 
-Deno.test("isHeld: while true, focus, visibilitychange and the timer are dropped", () => {
-  let held = true;
-  const t = setup({ intervalMs: 1000, isHeld: () => held });
-  t.window.dispatch("focus");
-  t.document.dispatch("visibilitychange");
-  t.clock.advance(3000);
-  assertEquals(t.refresher.calls, []);
-
-  held = false;
-  t.window.dispatch("focus");
-  assertEquals(t.refresher.calls, PASSIVE);
-});
-
-Deno.test("isHeld: a dropped trigger is not replayed when the hold ends", () => {
-  let held = true;
-  const t = setup({ isHeld: () => held });
-  t.window.dispatch("focus");
-  held = false;
-  assertEquals(t.refresher.calls, [], "the binder only reacts to new events");
-});
-
-Deno.test("isHeld: an isHeld that throws counts as held and the error does not escape", () => {
+Deno.test("isHeld: the binding does not keep the option, every trigger is forwarded", () => {
+  let asked = 0;
   const t = setup({
     intervalMs: 1000,
     isHeld: () => {
-      throw new Error("board is gone");
+      asked++;
+      return true;
     },
-  });
+  } as unknown as RefreshTriggerOptions);
   t.window.dispatch("focus");
   t.document.dispatch("visibilitychange");
-  t.clock.advance(3000);
-  assertEquals(t.refresher.calls, []);
-});
-
-Deno.test("isHeld: it is asked again on every trigger", () => {
-  let asked = 0;
-  const t = setup({
-    isHeld: () => {
-      asked++;
-      return false;
-    },
-  });
-  t.window.dispatch("focus");
-  t.window.dispatch("focus");
-  assertEquals(t.refresher.calls.length, 2);
-  assert(asked >= 2);
-});
-
-Deno.test("isHeld: only a value of true holds", () => {
-  const t = setup({ isHeld: () => false });
-  t.window.dispatch("focus");
-  assertEquals(t.refresher.calls, PASSIVE);
+  t.clock.advance(1000);
+  assertEquals(t.refresher.calls, [["passive"], ["passive"], ["passive"]]);
+  assertEquals(asked, 0, "an isHeld option is never consulted");
 });
 
 // ---------------------------------------------------------------------------
@@ -303,16 +265,12 @@ Deno.test("timer: intervalMs starts one interval of that period, each tick is a 
   assertEquals(t.refresher.calls.length, 3);
 });
 
-Deno.test("timer: ticks while hidden or held are dropped, later ticks still run", () => {
-  let held = false;
-  const t = setup({ intervalMs: 1000, isHeld: () => held });
+Deno.test("timer: ticks while hidden are dropped, later ticks still run", () => {
+  const t = setup({ intervalMs: 1000 });
   t.document.visibilityState = "hidden";
   t.clock.advance(1000);
-  t.document.visibilityState = "visible";
-  held = true;
-  t.clock.advance(1000);
   assertEquals(t.refresher.calls, []);
-  held = false;
+  t.document.visibilityState = "visible";
   t.clock.advance(1000);
   assertEquals(t.refresher.calls, PASSIVE);
 });
@@ -401,11 +359,23 @@ Deno.test("unbind: it returns a function", () => {
 // Board scenario with the real engine (drag, queued writes, one read after the drain)
 // ---------------------------------------------------------------------------
 
-Deno.test("board: invalidate at drag start, triggers dropped while held, one read after the queue drains", async () => {
+/** Wraps a refresher and keeps the outcome promise of every call. */
+function recording(engine: { refresh(trigger?: RefreshTrigger): Promise<RefreshOutcome> }) {
+  const outcomes: Promise<RefreshOutcome>[] = [];
+  return {
+    outcomes,
+    refresh: (trigger?: RefreshTrigger) => {
+      const outcome = engine.refresh(trigger);
+      outcomes.push(outcome);
+      return outcome;
+    },
+  };
+}
+
+function controlledEngine() {
   const calls: { signal: AbortSignal; resolve: (value: string) => void }[] = [];
   const read: RefreshRead<string> = (signal) =>
     new Promise<string>((resolve) => calls.push({ signal, resolve }));
-
   const window = new FakeTarget();
   const document = new FakeDocument();
   const clock = new FakeClock();
@@ -417,24 +387,20 @@ Deno.test("board: invalidate at drag start, triggers dropped while held, one rea
     clock,
   });
   engine.setRead(read);
+  return { calls, window, document, clock, results, engine };
+}
 
-  let held = false;
-  const unbind = bindRefreshTriggers(engine, {
-    window,
-    document,
-    clock,
-    intervalMs: 1000,
-    isHeld: () => held,
-  });
+Deno.test("board: hold at drag start, triggers skipped held, one read after the queue drains", async () => {
+  const { calls, window, document, clock, results, engine } = controlledEngine();
+  const unbind = bindRefreshTriggers(engine, { window, document, clock, intervalMs: 1000 });
 
   // A passive read starts on focus.
   window.dispatch("focus");
   await flush();
   assertEquals(calls.length, 1);
 
-  // The drag starts: the board holds the triggers and invalidates what is in flight.
-  held = true;
-  engine.invalidate();
+  // The drag starts: the board holds the engine, which invalidates what is in flight.
+  const release = engine.hold();
   assert(calls[0].signal.aborted);
 
   // Focus, visibility and the timer fire during the drag and the queued writes.
@@ -442,16 +408,18 @@ Deno.test("board: invalidate at drag start, triggers dropped while held, one rea
   document.dispatch("visibilitychange");
   clock.advance(10_000);
   await flush();
-  assertEquals(calls.length, 1, "no read while the board is held");
+  assertEquals(calls.length, 1, "no read while the engine is held");
 
   // The stale read answers anyway.
   calls[0].resolve("stale");
   await flush();
   assertEquals(results, []);
 
-  // Writes confirmed, queue drained: the board releases and asks for one read.
-  held = false;
+  // Writes confirmed, queue drained: the board releases, the waiting call reads once.
   const outcome = engine.refresh("after-write");
+  await flush();
+  assertEquals(calls.length, 1, "the write waits for the release");
+  release();
   await flush();
   assertEquals(calls.length, 2, "exactly one read after the drain");
   calls[1].resolve("board");
@@ -460,6 +428,94 @@ Deno.test("board: invalidate at drag start, triggers dropped while held, one rea
 
   unbind();
   assertEquals(window.total + document.total + clock.active, 0);
+});
+
+Deno.test("held: focus, visibilitychange and the timer are forwarded and resolve skipped held", async () => {
+  const { calls, window, document, clock, engine } = controlledEngine();
+  const spy = recording(engine);
+  const unbind = bindRefreshTriggers(spy, { window, document, clock, intervalMs: 1000 });
+  const release = engine.hold();
+
+  window.dispatch("focus");
+  document.dispatch("visibilitychange");
+  clock.advance(3000);
+  await flush();
+  assertEquals(spy.outcomes.length, 5, "the binder forwards, the engine decides");
+  for (const outcome of spy.outcomes) {
+    assertEquals(await outcome, { status: "skipped", reason: "held" });
+  }
+  assertEquals(calls.length, 0);
+
+  // Nothing was waiting: the release reads nothing and skipped triggers are not replayed.
+  release();
+  await flush();
+  assertEquals(calls.length, 0);
+  unbind();
+});
+
+Deno.test("held: triggers do not read while a manual call waits, only the release does", async () => {
+  const { calls, window, document, clock, results, engine } = controlledEngine();
+  const unbind = bindRefreshTriggers(engine, { window, document, clock, intervalMs: 1000 });
+  const release = engine.hold();
+  const manual = engine.refresh("manual");
+
+  window.dispatch("focus");
+  document.dispatch("visibilitychange");
+  clock.advance(5000);
+  await flush();
+  assertEquals(calls.length, 0, "triggers never start the waiting read");
+
+  release();
+  await flush();
+  assertEquals(calls.length, 1, "one read for the waiting call");
+  calls[0].resolve("fresh");
+  assertEquals(await manual, { status: "applied" });
+  assertEquals(results, ["fresh"]);
+  unbind();
+});
+
+Deno.test("held: once released, triggers read again", async () => {
+  const { calls, window, document, clock, engine } = controlledEngine();
+  const unbind = bindRefreshTriggers(engine, { window, document, clock });
+  const release = engine.hold();
+  window.dispatch("focus");
+  await flush();
+  assertEquals(calls.length, 0);
+  release();
+  window.dispatch("focus");
+  await flush();
+  assertEquals(calls.length, 1);
+  unbind();
+});
+
+Deno.test("held: a hidden document makes no call at all, held or not", async () => {
+  const { window, document, clock, engine } = controlledEngine();
+  const spy = recording(engine);
+  const unbind = bindRefreshTriggers(spy, { window, document, clock, intervalMs: 1000 });
+  document.visibilityState = "hidden";
+  const release = engine.hold();
+  window.dispatch("focus");
+  clock.advance(3000);
+  await flush();
+  assertEquals(spy.outcomes.length, 0);
+  release();
+  unbind();
+});
+
+Deno.test("held: nested holds keep skipping until the last release", async () => {
+  const { calls, window, document, clock, engine } = controlledEngine();
+  const spy = recording(engine);
+  const unbind = bindRefreshTriggers(spy, { window, document, clock });
+  const one = engine.hold();
+  const two = engine.hold();
+  one();
+  window.dispatch("focus");
+  assertEquals(await spy.outcomes[0], { status: "skipped", reason: "held" });
+  two();
+  window.dispatch("focus");
+  await flush();
+  assertEquals(calls.length, 1);
+  unbind();
 });
 
 Deno.test("board: triggers drive the real engine through the trigger type 'passive'", async () => {

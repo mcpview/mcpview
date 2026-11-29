@@ -42,17 +42,25 @@ view may use after checking it, not an order.
   the new result yields no target, the target is cleared. A target kept from an earlier result would
   bring the previous document back. A failure of the previous target is cleared too.
 - **Confirmed write.** The view invalidates the read in flight at once, then asks for one rerun when
-  it is ready. Older values must not come back in between.
+  it is ready. Older values must not come back in between. A caller that awaits the rerun is never
+  left with a read that predates its write: when a newer `after-write` or a hold takes its read
+  over, it resolves with the outcome of the read that replaces it.
+- **Local changes in progress.** `hold()` invalidates the read in flight and blocks every read until
+  the last hold is released. Waiting `manual` and `after-write` calls then share one read on the
+  next microtask; `setRead()` keeps them for the new target, `setRead(undefined)` resolves them
+  `no-read`, and `dispose()` resolves them `superseded`.
 - **Late answers.** A response or an error from an invalidated read is ignored. After `dispose()`,
   everything is ignored.
 
 ### Behaviour
 
 - **Triggers stay under the view's control.** A separate, optional binding connects focus,
-  visibility and an opt-in timer. The view can hold a refresh back, for example while the user drags
-  a card or while writes are queued. Nothing runs while the document is hidden.
+  visibility and an opt-in timer. The view holds refreshes back with `hold()`, for example while the
+  user drags a card or while writes are queued; passive calls are then skipped as `held`, and the
+  binding has no option of its own for it. Nothing runs while the document is hidden.
 - **Floor.** A focus, visibility or timer refresh waits two seconds after the last read started. A
-  manual refresh and the reread after a write ignore that floor.
+  manual refresh, the reread after a write and the read after the last release of a hold ignore that
+  floor.
 - **One accepted read at a time.** A manual refresh joins a pending read. `after-write` calls made
   in the same tick share one new read.
 - **Applying.** `onResult` should render synchronously where it can, since a rendering already under

@@ -28,10 +28,14 @@ const MAX_TIMER_MS = 2 ** 31 - 1;
 interface Run<T> {
   readonly promise: Promise<RefreshOutcome>;
   readonly resolve: (outcome: RefreshOutcome) => void;
-  readonly read: RefreshRead<T> | undefined;
   controller?: AbortController;
   timer?: unknown;
   started: boolean;
+  /**
+   * A `manual` or `after-write` caller waits on this run. When a newer read or a hold takes the run
+   * over, that caller gets the outcome of the replacement, not `superseded`.
+   */
+  tracked: boolean;
   /** An answer was handed to `onResult`: it can no longer be superseded. */
   accepted: boolean;
 }
@@ -106,6 +110,10 @@ export function createViewerRefresh<T>(options: ViewerRefreshOptions<T>): Viewer
   let applying = false;
   /** The answer waiting behind that call. Only the current run can wait. */
   let waiting: { readonly run: Run<T>; readonly result: T } | undefined;
+  /** Number of holds not yet released. Nothing reads while it is above zero. */
+  let holds = 0;
+  /** The read that `manual` and `after-write` calls share until the last hold is released. */
+  let parked: Run<T> | undefined;
 
   function setState(next: RefreshState): void {
     if (disposed) return;
@@ -126,7 +134,7 @@ export function createViewerRefresh<T>(options: ViewerRefreshOptions<T>): Viewer
     const promise = new Promise<RefreshOutcome>((r) => {
       resolve = r;
     });
-    return { promise, resolve, read, started: false, accepted: false };
+    return { promise, resolve, started: false, tracked: false, accepted: false };
   }
 
   function clearRunTimer(run: Run<T>): void {
@@ -146,8 +154,24 @@ export function createViewerRefresh<T>(options: ViewerRefreshOptions<T>): Viewer
     clearRunTimer(run);
   }
 
-  /** Drop the pending read: abort it, ignore its answer, resolve its caller `superseded`. */
-  function invalidatePending(): void {
+  /** The caller of `run` gets the outcome of `target`, which replaces its read. */
+  function forward(run: Run<T>, target: Run<T>): void {
+    target.tracked = true;
+    void target.promise.then(run.resolve);
+  }
+
+  /** The run that `manual` and `after-write` calls share while the engine is held. */
+  function park(): Run<T> {
+    parked ??= createRun();
+    parked.tracked = true;
+    return parked;
+  }
+
+  /**
+   * Drop the pending read: abort it and ignore its answer. Its caller resolves `superseded`, unless
+   * the call is tracked and `handover` names the read that replaces it.
+   */
+  function invalidatePending(handover?: () => Run<T>): void {
     const run = current;
     if (!run) return;
     latest = undefined;
@@ -157,11 +181,13 @@ export function createViewerRefresh<T>(options: ViewerRefreshOptions<T>): Viewer
       if (state.state === "refreshing") setState({ state: "idle" });
       return;
     }
+    const target = run.tracked ? handover?.() : undefined;
     release(run);
     // Idle first: an abort listener may start a new read, whose "refreshing" must not be erased.
     if (run.started) setState({ state: "idle" });
     run.controller?.abort();
-    run.resolve({ status: "superseded" });
+    if (target) forward(run, target);
+    else run.resolve({ status: "superseded" });
   }
 
   function fail(
@@ -236,7 +262,7 @@ export function createViewerRefresh<T>(options: ViewerRefreshOptions<T>): Viewer
   }
 
   function start(run: Run<T>): void {
-    const readFn = run.read;
+    const readFn = read;
     if (!readFn) {
       run.resolve({ status: "skipped", reason: "no-read" });
       release(run);
@@ -299,9 +325,18 @@ export function createViewerRefresh<T>(options: ViewerRefreshOptions<T>): Viewer
     }
     if (!supported) return Promise.resolve({ status: "skipped", reason: "unsupported" });
 
-    const pending = current && !current.accepted ? current : undefined;
+    if (holds > 0) {
+      if (kind === "passive") return Promise.resolve({ status: "skipped", reason: "held" });
+      return park().promise;
+    }
+
+    // A parked read that waits for its microtask is pending too.
+    const pending = current && !current.accepted ? current : parked;
     if (kind === "manual") {
-      if (pending) return pending.promise;
+      if (pending) {
+        pending.tracked = true;
+        return pending.promise;
+      }
     } else if (kind === "passive") {
       if (pending) return Promise.resolve({ status: "skipped", reason: "busy" });
       if (lastStartedAt !== undefined && clock.now() - lastStartedAt < floorMs) {
@@ -309,11 +344,26 @@ export function createViewerRefresh<T>(options: ViewerRefreshOptions<T>): Viewer
       }
     } else {
       // after-write: calls made before the scheduled read starts share it.
-      if (pending && !pending.started) return pending.promise;
-      invalidatePending();
-      // An abort listener or `onState` may have started a read just now: it is newer than the write.
-      if (current && !current.accepted) return current.promise;
+      if (pending && !pending.started) {
+        pending.tracked = true;
+        return pending.promise;
+      }
       const run = createRun();
+      run.tracked = true;
+      invalidatePending(() => run);
+      // dispose() from an abort listener or `onState`: nothing may start or park any more.
+      if (disposed) {
+        run.resolve({ status: "superseded" });
+        return run.promise;
+      }
+      // An abort listener or `onState` may have held the engine or started a read just now: it is
+      // newer than the write. A read parked by that code, with its hold already released, waits
+      // for its microtask and counts too.
+      const newer = holds > 0 ? park() : current && !current.accepted ? current : parked;
+      if (newer) {
+        forward(run, newer);
+        return newer.promise;
+      }
       current = run;
       queueMicrotask(() => {
         if (current !== run || run.started) return;
@@ -322,6 +372,7 @@ export function createViewerRefresh<T>(options: ViewerRefreshOptions<T>): Viewer
       return run.promise;
     }
     const run = createRun();
+    run.tracked = kind === "manual";
     start(run);
     return run.promise;
   }
@@ -332,12 +383,38 @@ export function createViewerRefresh<T>(options: ViewerRefreshOptions<T>): Viewer
       // Replace first: an abort listener or `onState` that refreshes must meet the new target.
       read = next;
       invalidatePending();
+      // Waiting calls read the new target, or have nothing to read. The target is tested now: an
+      // abort listener or `onState` may have set a newer one meanwhile.
+      if (read === undefined && parked) {
+        const run = parked;
+        parked = undefined;
+        run.resolve({ status: "skipped", reason: "no-read" });
+      }
       // A failure belonged to the previous target.
       if (state.state === "failed") setState({ state: "idle" });
     },
     invalidate(): void {
       if (disposed) return;
       invalidatePending();
+    },
+    hold(): () => void {
+      if (disposed) return () => {};
+      holds++;
+      // Held before invalidating: an abort listener that refreshes must meet the hold.
+      invalidatePending(park);
+      let released = false;
+      return (): void => {
+        if (released) return;
+        released = true;
+        holds--;
+        const run = parked;
+        if (holds > 0 || !run) return;
+        queueMicrotask(() => {
+          if (disposed || holds > 0 || parked !== run) return;
+          parked = undefined;
+          start(run);
+        });
+      };
     },
     refresh(kind: RefreshTrigger = "manual"): Promise<RefreshOutcome> {
       try {
@@ -352,6 +429,9 @@ export function createViewerRefresh<T>(options: ViewerRefreshOptions<T>): Viewer
       disposed = true;
       invalidatePending();
       read = undefined;
+      const run = parked;
+      parked = undefined;
+      run?.resolve({ status: "superseded" });
     },
   };
 }

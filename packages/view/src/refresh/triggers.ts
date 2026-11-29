@@ -12,8 +12,8 @@ const MAX_TIMER_MS = 2 ** 31 - 1;
 
 /**
  * Call `refresher.refresh("passive")` on window focus, on `visibilitychange` and on the opt-in
- * timer. Each time, nothing runs unless the document is `visible` and `isHeld()` is not true; an
- * `isHeld` that throws counts as held. Returns a function that removes the listeners and the
+ * timer. Each time, nothing runs unless the document is `visible`; a held engine skips the call
+ * itself (`hold()` on the engine replaces the former `isHeld` option). Returns a function that removes the listeners and the
  * timer; calling it twice is safe.
  *
  * Throws an `MCPViewError` with code `INVALID_REFRESH_OPTIONS` when `intervalMs` is not a finite
@@ -34,7 +34,7 @@ export function bindRefreshTriggers(
   refresher: Pick<ViewerRefresh<unknown>, "refresh">,
   options: RefreshTriggerOptions = {},
 ): () => void {
-  const { intervalMs, isHeld } = options;
+  const { intervalMs } = options;
   if (
     intervalMs !== undefined &&
     (!Number.isFinite(intervalMs) || intervalMs <= 0 || intervalMs > MAX_TIMER_MS)
@@ -59,11 +59,6 @@ export function bindRefreshTriggers(
 
   const fire = (): void => {
     if (doc && doc.visibilityState !== "visible") return;
-    try {
-      if (isHeld?.() === true) return;
-    } catch {
-      return;
-    }
     try {
       Promise.resolve(refresher.refresh("passive")).catch(() => {});
     } catch {

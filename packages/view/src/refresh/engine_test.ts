@@ -950,7 +950,7 @@ Deno.test("after-write: several calls in the same tick share one read and one ou
   assertEquals(h.results, ["batch"]);
 });
 
-Deno.test("after-write: a pending read is superseded at once, before the new read answers", async () => {
+Deno.test("after-write: a pending read is invalidated at once and its manual caller follows the new read", async () => {
   const { read, calls } = controlledRead();
   const h = harness();
   h.engine.setRead(read);
@@ -962,13 +962,31 @@ Deno.test("after-write: a pending read is superseded at once, before the new rea
   assert(calls[0].signal.aborted, "invalidated at once, synchronously");
   assertEquals(h.last(), { state: "idle" });
   await flush();
-  assertEquals(older.value, { status: "superseded" });
+  assertFalse(older.settled, "the manual caller waits for the read that replaces its own");
   assertFalse(write.settled, "the new read is still pending");
   assertEquals(calls.length, 2);
 
   calls[0].deferred.resolve("before the write");
   await flush();
   assertEquals(h.results, [], "the pre-write answer is dropped");
+  assertFalse(older.settled);
+  calls[1].deferred.resolve("after the write");
+  await flush();
+  assertEquals(write.value, { status: "applied" });
+  assertEquals(older.value, { status: "applied" }, "applied means a read after its write is shown");
+  assertEquals(h.results, ["after the write"]);
+});
+
+Deno.test("after-write: a pending passive read is taken over and its caller is superseded", async () => {
+  const { read, calls } = controlledRead();
+  const h = harness();
+  h.engine.setRead(read);
+  const passive = track(h.engine.refresh("passive"));
+  await flush();
+  const write = track(h.engine.refresh("after-write"));
+  await flush();
+  assertEquals(passive.value, { status: "superseded" });
+  assertEquals(calls.length, 2);
   calls[1].deferred.resolve("after the write");
   await flush();
   assertEquals(write.value, { status: "applied" });
@@ -991,7 +1009,7 @@ Deno.test("after-write: ignores the floor and a pending read does not make it bu
   assertEquals(await write, { status: "applied" });
 });
 
-Deno.test("after-write: a call after the read started begins a new read", async () => {
+Deno.test("after-write: a call after the read started begins a new read, the earlier caller follows it", async () => {
   const { read, calls } = controlledRead();
   const h = harness();
   h.engine.setRead(read);
@@ -1000,12 +1018,86 @@ Deno.test("after-write: a call after the read started begins a new read", async 
   assertEquals(calls.length, 1);
   const second = track(h.engine.refresh("after-write"));
   await flush();
-  assertEquals(first.value, { status: "superseded" });
+  assertFalse(first.settled, "the earlier caller is not resolved superseded");
   assertEquals(calls.length, 2);
+  assert(calls[0].signal.aborted);
   calls[1].deferred.resolve("latest");
   await flush();
   assertEquals(second.value, { status: "applied" });
+  assertEquals(first.value, { status: "applied" });
   assertEquals(h.results, ["latest"]);
+});
+
+Deno.test("after-write: writes A then B, A's caller resolves with B's applied outcome", async () => {
+  const { read, calls } = controlledRead();
+  const h = harness();
+  h.engine.setRead(read);
+  const a = track(h.engine.refresh("after-write"));
+  await flush();
+  calls[0].deferred.resolve("after A");
+  const b = track(h.engine.refresh("after-write"));
+  await flush();
+  // B came before A's answer was accepted: A's answer is dropped, B's read decides for both.
+  assertEquals(calls.length, 2);
+  assertFalse(a.settled);
+  calls[1].deferred.resolve("after B");
+  await flush();
+  assertEquals(b.value, { status: "applied" });
+  assertEquals(a.value, { status: "applied" });
+  assertEquals(h.results, ["after B"]);
+});
+
+Deno.test("after-write: writes A then B, A's caller resolves with B's failure", async () => {
+  const { read, calls } = controlledRead();
+  const h = harness();
+  h.engine.setRead(read);
+  const a = h.engine.refresh("after-write");
+  await flush();
+  const b = h.engine.refresh("after-write");
+  await flush();
+  const error = new Error("down");
+  calls[1].deferred.reject(error);
+  const [oa, ob] = [await a, await b];
+  assert(oa.status === "failed" && ob.status === "failed");
+  assertEquals([oa.code, ob.code], ["failed", "failed"]);
+  assertStrictEquals(oa.error, error);
+  assertStrictEquals(ob.error, error);
+  assertEquals(h.results, []);
+});
+
+Deno.test("after-write: writes A, B and C chain, every caller resolves with the last read", async () => {
+  const { read, calls } = controlledRead();
+  const h = harness();
+  h.engine.setRead(read);
+  const outcomes = [track(h.engine.refresh("after-write"))];
+  await flush();
+  outcomes.push(track(h.engine.refresh("after-write")));
+  await flush();
+  outcomes.push(track(h.engine.refresh("after-write")));
+  await flush();
+  assertEquals(calls.length, 3);
+  assert(calls[0].signal.aborted && calls[1].signal.aborted);
+  for (const outcome of outcomes) assertFalse(outcome.settled);
+  calls[2].deferred.resolve("after C");
+  await flush();
+  for (const outcome of outcomes) assertEquals(outcome.value, { status: "applied" });
+  assertEquals(h.results, ["after C"]);
+});
+
+Deno.test("after-write: when the replacing read is dropped, the earlier caller is superseded too", async () => {
+  const { read, calls } = controlledRead();
+  const h = harness();
+  h.engine.setRead(read);
+  const a = track(h.engine.refresh("after-write"));
+  await flush();
+  const b = track(h.engine.refresh("after-write"));
+  await flush();
+  assertEquals(calls.length, 2);
+  h.engine.invalidate();
+  await flush();
+  assertEquals(b.value, { status: "superseded" });
+  assertEquals(a.value, { status: "superseded" });
+  assertEquals(h.results, []);
 });
 
 Deno.test("after-write: a failed shared read fails every caller with the same code", async () => {
@@ -1159,6 +1251,552 @@ Deno.test("onResult: a refresh asked from inside onResult does not break the pip
   // Whatever it decided, it settles without rejecting.
   if (calls.length > 1) calls[1].deferred.resolve("b");
   assert((await inner).status.length > 0);
+});
+
+// ---------------------------------------------------------------------------
+// hold
+// ---------------------------------------------------------------------------
+
+Deno.test("hold: a pending passive read is invalidated and superseded, nothing reads on release", async () => {
+  const { read, calls } = controlledRead();
+  const h = harness();
+  h.engine.setRead(read);
+  const passive = track(h.engine.refresh("passive"));
+  await flush();
+  assertEquals(calls.length, 1);
+
+  const release = h.engine.hold();
+  assert(calls[0].signal.aborted);
+  assertEquals(h.last(), { state: "idle" });
+  await flush();
+  assertEquals(passive.value, { status: "superseded" });
+  calls[0].deferred.resolve("stale");
+  await flush();
+  assertEquals(h.results, [], "the answer of the invalidated read is dropped");
+
+  release();
+  await flush();
+  assertEquals(calls.length, 1, "nobody waited, so nothing reads");
+  assertEquals(h.results, []);
+  assertEquals(h.last(), { state: "idle" });
+});
+
+Deno.test("hold: a pending manual read is taken over, its callers wait and share the read after release", async () => {
+  const { read, calls } = controlledRead();
+  const h = harness();
+  h.engine.setRead(read);
+  const a = track(h.engine.refresh("manual"));
+  await flush();
+  const b = track(h.engine.refresh("manual"));
+  assertEquals(calls.length, 1, "the second call joined the pending read");
+
+  const release = h.engine.hold();
+  assert(calls[0].signal.aborted);
+  assertEquals(h.last(), { state: "idle" });
+  await flush();
+  assertFalse(a.settled, "the caller is not resolved superseded");
+  assertFalse(b.settled);
+  calls[0].deferred.resolve("stale");
+  await flush();
+  assertEquals(h.results, []);
+  assertFalse(a.settled);
+  assertEquals(calls.length, 1, "nothing reads while held");
+
+  release();
+  assertEquals(calls.length, 1, "the read starts on the next microtask, not synchronously");
+  await flush();
+  assertEquals(calls.length, 2, "one read for both callers");
+  assertEquals(h.last(), { state: "refreshing" });
+  assertFalse(a.settled);
+  calls[1].deferred.resolve("fresh");
+  await flush();
+  assertEquals(a.value, { status: "applied" });
+  assertEquals(b.value, { status: "applied" });
+  assertEquals(h.results, ["fresh"]);
+  assertEquals(h.last(), { state: "idle" });
+});
+
+Deno.test("hold: a pending after-write read is taken over and its caller follows the read after release", async () => {
+  const { read, calls } = controlledRead();
+  const h = harness();
+  h.engine.setRead(read);
+  const write = track(h.engine.refresh("after-write"));
+  await flush();
+  assertEquals(calls.length, 1);
+
+  const release = h.engine.hold();
+  assert(calls[0].signal.aborted);
+  await flush();
+  assertFalse(write.settled);
+  release();
+  await flush();
+  assertEquals(calls.length, 2);
+  calls[1].deferred.resolve("after drag");
+  await flush();
+  assertEquals(write.value, { status: "applied" });
+  assertEquals(h.results, ["after drag"]);
+});
+
+Deno.test("hold: a drag over a pending passive read and a later manual read", async () => {
+  const { read, calls } = controlledRead();
+  const h = harness();
+  h.engine.setRead(read);
+  const passive = track(h.engine.refresh("passive"));
+  await flush();
+  const release = h.engine.hold();
+  await flush();
+  assertEquals(passive.value, { status: "superseded" });
+
+  const manual = track(h.engine.refresh("manual"));
+  assertEquals(await h.engine.refresh("passive"), { status: "skipped", reason: "held" });
+  await flush();
+  assertFalse(manual.settled);
+  assertEquals(calls.length, 1);
+
+  release();
+  await flush();
+  assertEquals(calls.length, 2);
+  calls[1].deferred.resolve("board");
+  await flush();
+  assertEquals(manual.value, { status: "applied" });
+  assertEquals(h.results, ["board"]);
+});
+
+Deno.test("hold: passive calls are skipped held, the pending state stays idle", async () => {
+  const { read, calls } = controlledRead();
+  const h = harness();
+  h.engine.setRead(read);
+  const release = h.engine.hold();
+  assertEquals(await h.engine.refresh("passive"), { status: "skipped", reason: "held" });
+  assertEquals(calls.length, 0);
+  assertEquals(h.states, []);
+  release();
+  await flush();
+  assertEquals(calls.length, 0, "a skipped passive call is not replayed on release");
+  const passive = h.engine.refresh("passive");
+  await flush();
+  assertEquals(calls.length, 1, "passive works again once released");
+  calls[0].deferred.resolve("ok");
+  assertEquals(await passive, { status: "applied" });
+});
+
+Deno.test("hold: manual and after-write calls wait for the release, then share one read", async () => {
+  const { read, calls } = controlledRead();
+  const h = harness();
+  h.engine.setRead(read);
+  const release = h.engine.hold();
+  const manual = track(h.engine.refresh("manual"));
+  const write = track(h.engine.refresh("after-write"));
+  const writeAgain = track(h.engine.refresh("after-write"));
+  await flush();
+  assertEquals(calls.length, 0);
+  assertEquals(h.states, [], "waiting is not refreshing");
+  assertFalse(manual.settled);
+  assertFalse(write.settled);
+  assertFalse(writeAgain.settled);
+
+  release();
+  await flush();
+  assertEquals(calls.length, 1, "exactly one read for every waiting call");
+  calls[0].deferred.resolve("shared");
+  await flush();
+  for (const call of [manual, write, writeAgain]) assertEquals(call.value, { status: "applied" });
+  assertEquals(h.results, ["shared"]);
+});
+
+Deno.test("hold: waiting calls ignore the floor on release", async () => {
+  const { read, calls } = controlledRead();
+  const h = harness({ floorMs: 5000 });
+  h.engine.setRead(read);
+  const first = h.engine.refresh("manual");
+  await flush();
+  calls[0].deferred.resolve("a");
+  await first;
+
+  const release = h.engine.hold();
+  const manual = track(h.engine.refresh("manual"));
+  await tick(h.clock, 1);
+  release();
+  await flush();
+  assertEquals(calls.length, 2);
+  calls[1].deferred.resolve("b");
+  await flush();
+  assertEquals(manual.value, { status: "applied" });
+});
+
+Deno.test("hold: after-write during a hold, then release", async () => {
+  const { read, calls } = controlledRead();
+  const h = harness();
+  h.engine.setRead(read);
+  const pending = track(h.engine.refresh("passive"));
+  await flush();
+  const release = h.engine.hold();
+  await flush();
+  assertEquals(pending.value, { status: "superseded" });
+
+  // Writes confirmed while the drag is still held: they invalidate but cannot read yet.
+  const first = track(h.engine.refresh("after-write"));
+  const second = track(h.engine.refresh("after-write"));
+  await flush();
+  assertEquals(calls.length, 1);
+  assertFalse(first.settled);
+  assertFalse(second.settled);
+
+  release();
+  await flush();
+  assertEquals(calls.length, 2, "one read after the last release");
+  calls[0].deferred.resolve("stale");
+  calls[1].deferred.resolve("board");
+  await flush();
+  assertEquals(first.value, { status: "applied" });
+  assertEquals(second.value, { status: "applied" });
+  assertEquals(h.results, ["board"]);
+});
+
+Deno.test("hold: a failure of the read after release reaches every waiting call", async () => {
+  const { read, calls } = controlledRead();
+  const h = harness();
+  h.engine.setRead(read);
+  const release = h.engine.hold();
+  const a = h.engine.refresh("manual");
+  const b = h.engine.refresh("after-write");
+  release();
+  await flush();
+  calls[0].deferred.reject(new Error("x"));
+  const [oa, ob] = [await a, await b];
+  assert(oa.status === "failed" && ob.status === "failed");
+  assertEquals([oa.code, ob.code], ["failed", "failed"]);
+});
+
+Deno.test("hold: nested holds wait for the last release", async () => {
+  const { read, calls } = controlledRead();
+  const h = harness();
+  h.engine.setRead(read);
+  const releaseOne = h.engine.hold();
+  const releaseTwo = h.engine.hold();
+  const manual = track(h.engine.refresh("manual"));
+  await flush();
+
+  releaseOne();
+  await flush();
+  assertEquals(calls.length, 0, "one hold is still active");
+  assertFalse(manual.settled);
+  assertEquals(await h.engine.refresh("passive"), { status: "skipped", reason: "held" });
+
+  releaseTwo();
+  await flush();
+  assertEquals(calls.length, 1);
+  calls[0].deferred.resolve("done");
+  await flush();
+  assertEquals(manual.value, { status: "applied" });
+});
+
+Deno.test("hold: releasing twice is safe and never releases another hold", async () => {
+  const { read, calls } = controlledRead();
+  const h = harness();
+  h.engine.setRead(read);
+  const releaseOne = h.engine.hold();
+  const releaseTwo = h.engine.hold();
+  releaseOne();
+  releaseOne();
+  releaseOne();
+  const manual = track(h.engine.refresh("manual"));
+  await flush();
+  assertEquals(calls.length, 0, "the second hold is untouched by the repeated release");
+  assertFalse(manual.settled);
+
+  releaseTwo();
+  releaseTwo();
+  await flush();
+  assertEquals(calls.length, 1, "one read, not one per release call");
+
+  calls[0].deferred.resolve("ok");
+  await flush();
+  assertEquals(manual.value, { status: "applied" });
+
+  // A stale release function cannot release a hold taken later.
+  const releaseThree = h.engine.hold();
+  releaseOne();
+  releaseTwo();
+  assertEquals(await h.engine.refresh("passive"), { status: "skipped", reason: "held" });
+  const waiting = track(h.engine.refresh("manual"));
+  await flush();
+  assertEquals(calls.length, 1, "the third hold is still active");
+  releaseThree();
+  await flush();
+  assertEquals(calls.length, 2);
+  calls[1].deferred.resolve("again");
+  await flush();
+  assertEquals(waiting.value, { status: "applied" });
+});
+
+Deno.test("hold: a release with nothing waiting reads nothing", async () => {
+  const { read, calls } = controlledRead();
+  const h = harness();
+  h.engine.setRead(read);
+  const release = h.engine.hold();
+  release();
+  release();
+  await flush();
+  assertEquals(calls.length, 0);
+  assertEquals(h.states, []);
+  assertEquals(h.results, []);
+
+  // Nested: still nothing, whatever the order of the releases.
+  const one = h.engine.hold();
+  const two = h.engine.hold();
+  two();
+  one();
+  await flush();
+  assertEquals(calls.length, 0);
+});
+
+Deno.test("hold: the order of checks is disposed, unknown trigger, no read, unsupported, held", async () => {
+  let supported = true;
+  const h = harness({ isSupported: () => supported });
+  const release = h.engine.hold();
+  for (const trigger of ["manual", "passive", "after-write"] as RefreshTrigger[]) {
+    assertEquals(await h.engine.refresh(trigger), { status: "skipped", reason: "no-read" });
+  }
+  h.engine.setRead(controlledRead().read);
+  supported = false;
+  for (const trigger of ["manual", "passive", "after-write"] as RefreshTrigger[]) {
+    assertEquals(await h.engine.refresh(trigger), { status: "skipped", reason: "unsupported" });
+  }
+  supported = true;
+  const refused = await h.engine.refresh("force" as RefreshTrigger);
+  assert(refused.status === "failed" && refused.error instanceof MCPViewError);
+  assertEquals(refused.error.code, "INVALID_REFRESH_OPTIONS");
+  assertEquals(await h.engine.refresh("passive"), { status: "skipped", reason: "held" });
+  release();
+  h.engine.dispose();
+  assertEquals(await h.engine.refresh("passive"), { status: "skipped", reason: "disposed" });
+});
+
+Deno.test("hold: setRead while calls wait keeps them, and they read the new target after release", async () => {
+  const oldTarget = controlledRead();
+  const newTarget = controlledRead();
+  const h = harness();
+  h.engine.setRead(oldTarget.read);
+  const release = h.engine.hold();
+  const manual = track(h.engine.refresh("manual"));
+  const write = track(h.engine.refresh("after-write"));
+  await flush();
+
+  h.engine.setRead(newTarget.read);
+  await flush();
+  assertFalse(manual.settled, "setRead keeps the waiting calls");
+  assertFalse(write.settled);
+  assertEquals(newTarget.calls.length, 0, "still held, nothing reads");
+
+  release();
+  await flush();
+  assertEquals(oldTarget.calls.length, 0, "the previous target is never read");
+  assertEquals(newTarget.calls.length, 1);
+  newTarget.calls[0].deferred.resolve("new");
+  await flush();
+  assertEquals(manual.value, { status: "applied" });
+  assertEquals(write.value, { status: "applied" });
+  assertEquals(h.results, ["new"]);
+});
+
+Deno.test("hold: setRead over a taken-over read keeps the caller and reads the new target", async () => {
+  const oldTarget = controlledRead();
+  const newTarget = controlledRead();
+  const h = harness();
+  h.engine.setRead(oldTarget.read);
+  const manual = track(h.engine.refresh("manual"));
+  await flush();
+  const release = h.engine.hold();
+  h.engine.setRead(newTarget.read);
+  await flush();
+  assertFalse(manual.settled);
+  release();
+  await flush();
+  assertEquals(oldTarget.calls.length, 1);
+  assertEquals(newTarget.calls.length, 1);
+  newTarget.calls[0].deferred.resolve("new");
+  await flush();
+  assertEquals(manual.value, { status: "applied" });
+  assertEquals(h.results, ["new"]);
+});
+
+Deno.test("hold: setRead(undefined) while calls wait resolves them skipped no-read", async () => {
+  const { read, calls } = controlledRead();
+  const h = harness();
+  h.engine.setRead(read);
+  const release = h.engine.hold();
+  const manual = track(h.engine.refresh("manual"));
+  const write = track(h.engine.refresh("after-write"));
+  await flush();
+
+  h.engine.setRead(undefined);
+  await flush();
+  assertEquals(manual.value, { status: "skipped", reason: "no-read" });
+  assertEquals(write.value, { status: "skipped", reason: "no-read" });
+
+  release();
+  await flush();
+  assertEquals(calls.length, 0);
+  assertEquals(h.results, []);
+  assertEquals(await h.engine.refresh("manual"), { status: "skipped", reason: "no-read" });
+});
+
+Deno.test("hold: a target cleared and replaced while held is read on release", async () => {
+  const oldTarget = controlledRead();
+  const newTarget = controlledRead();
+  const h = harness();
+  h.engine.setRead(oldTarget.read);
+  const release = h.engine.hold();
+  const manual = track(h.engine.refresh("manual"));
+  await flush();
+  h.engine.setRead(undefined);
+  await flush();
+  assertEquals(manual.value, { status: "skipped", reason: "no-read" });
+
+  // A call made after the clearing finds no read; once a new target exists it waits again.
+  h.engine.setRead(newTarget.read);
+  const later = track(h.engine.refresh("manual"));
+  await flush();
+  assertFalse(later.settled);
+  release();
+  await flush();
+  assertEquals(newTarget.calls.length, 1);
+  newTarget.calls[0].deferred.resolve("new");
+  await flush();
+  assertEquals(later.value, { status: "applied" });
+});
+
+Deno.test("hold: dispose while held resolves the waiting calls superseded and reads nothing", async () => {
+  const { read, calls } = controlledRead();
+  const h = harness();
+  h.engine.setRead(read);
+  const release = h.engine.hold();
+  const manual = track(h.engine.refresh("manual"));
+  const write = track(h.engine.refresh("after-write"));
+  await flush();
+  const statesBefore = h.states.length;
+
+  h.engine.dispose();
+  await flush();
+  assertEquals(manual.value, { status: "superseded" });
+  assertEquals(write.value, { status: "superseded" });
+
+  release();
+  release();
+  await flush();
+  assertEquals(calls.length, 0);
+  assertEquals(h.results, []);
+  assertEquals(h.states.length, statesBefore, "dispose is silent");
+  assertEquals(await h.engine.refresh("manual"), { status: "skipped", reason: "disposed" });
+});
+
+Deno.test("hold: taking a hold after dispose is safe, its release too", async () => {
+  const { read, calls } = controlledRead();
+  const h = harness();
+  h.engine.setRead(read);
+  h.engine.dispose();
+  const release = h.engine.hold();
+  assertEquals(typeof release, "function");
+  release();
+  release();
+  await flush();
+  assertEquals(calls.length, 0);
+  assertEquals(h.states, []);
+});
+
+Deno.test("hold: a hold taken from inside onResult keeps the answer applied and holds afterwards", async () => {
+  const { read, calls } = controlledRead();
+  const releases: (() => void)[] = [];
+  const results: string[] = [];
+  const states: RefreshState[] = [];
+  const engine = createViewerRefresh<string>({
+    onResult: (result) => {
+      results.push(result);
+      if (releases.length === 0) releases.push(engine.hold());
+    },
+    onState: (s) => states.push(s),
+    clock: new FakeClock(),
+  });
+  engine.setRead(read);
+  const first = engine.refresh("manual");
+  await flush();
+  calls[0].deferred.resolve("a");
+  assertEquals(await first, { status: "applied" });
+  assertEquals(results, ["a"], "onResult is called once");
+  assertEquals(states.at(-1), { state: "idle" });
+  assertEquals(releases.length, 1);
+
+  assertEquals(await engine.refresh("passive"), { status: "skipped", reason: "held" });
+  const manual = track(engine.refresh("manual"));
+  await flush();
+  assertFalse(manual.settled);
+  assertEquals(calls.length, 1);
+
+  releases[0]();
+  await flush();
+  assertEquals(calls.length, 2);
+  calls[1].deferred.resolve("b");
+  await flush();
+  assertEquals(manual.value, { status: "applied" });
+  assertEquals(results, ["a", "b"]);
+});
+
+Deno.test("hold: a hold taken from an async onResult after an await keeps the answer applied", async () => {
+  const { read, calls } = controlledRead();
+  const gate = deferred<void>();
+  const releases: (() => void)[] = [];
+  const engine = createViewerRefresh<string>({
+    onResult: async () => {
+      await gate.promise;
+      releases.push(engine.hold());
+    },
+    clock: new FakeClock(),
+  });
+  engine.setRead(read);
+  const outcome = track(engine.refresh("manual"));
+  await flush();
+  calls[0].deferred.resolve("a");
+  await flush();
+  gate.resolve();
+  await flush();
+  assertEquals(outcome.value, { status: "applied" });
+  assertEquals(await engine.refresh("passive"), { status: "skipped", reason: "held" });
+  releases[0]();
+});
+
+Deno.test("hold: the board scenario, drag with a pending read, queued writes, one read after the drain", async () => {
+  const { read, calls } = controlledRead();
+  const h = harness();
+  h.engine.setRead(read);
+
+  const early = track(h.engine.refresh("passive"));
+  await flush();
+  assertEquals(calls.length, 1);
+
+  const release = h.engine.hold();
+  assert(calls[0].signal.aborted);
+  await flush();
+  assertEquals(early.value, { status: "superseded" });
+  assertEquals(await h.engine.refresh("passive"), { status: "skipped", reason: "held" });
+
+  const confirmations = [
+    track(h.engine.refresh("after-write")),
+    track(h.engine.refresh("after-write")),
+  ];
+  await flush();
+  assertEquals(calls.length, 1, "no read while the drag is held");
+  calls[0].deferred.resolve("stale");
+  await flush();
+  assertEquals(h.results, []);
+
+  release();
+  await flush();
+  assertEquals(calls.length, 2, "exactly one read for the queue");
+  calls[1].deferred.resolve("board");
+  await flush();
+  for (const confirmation of confirmations) assertEquals(confirmation.value, { status: "applied" });
+  assertEquals(h.results, ["board"]);
 });
 
 // ---------------------------------------------------------------------------
@@ -1547,7 +2185,7 @@ Deno.test("review 1: after-write never strands a read started by an abort listen
   await flush();
   assert(settled.settled, "the reentrant call settles");
   assertEquals(await outer, { status: "applied" });
-  assertEquals(await first, { status: "superseded" });
+  assertEquals(await first, { status: "applied" }, "the manual caller follows the write's read");
 });
 
 Deno.test("review 2: an answer in time is not timed out while an older onResult renders", async () => {
@@ -1655,4 +2293,116 @@ Deno.test("review 5: an answer whose isError getter throws fails the call", asyn
   await flush();
   assert(call.settled, "the call settles");
   assertEquals(call.value?.status, "failed");
+});
+
+// ---------------------------------------------------------------------------
+// Re-entrancy during an after-write invalidation
+// ---------------------------------------------------------------------------
+
+Deno.test("reentrancy: a manual read parked by an abort listener serves the after-write call too", async () => {
+  const { read, calls } = controlledRead();
+  const h = harness();
+  h.engine.setRead(read);
+  const early = track(h.engine.refresh("manual"));
+  await flush();
+  assertEquals(calls.length, 1);
+  let listener: Tracked<RefreshOutcome> | undefined;
+  calls[0].signal.addEventListener("abort", () => {
+    const release = h.engine.hold();
+    listener = track(h.engine.refresh("manual"));
+    release();
+  });
+  const write = track(h.engine.refresh("after-write"));
+  await flush();
+  assertEquals(calls.length, 2, "one replacement read");
+  calls[1].deferred.resolve("fresh");
+  await flush();
+  assertEquals(write.value, { status: "applied" });
+  assertEquals(early.value, { status: "applied" });
+  assertEquals(listener?.value, { status: "applied" });
+  assertEquals(h.results, ["fresh"]);
+});
+
+Deno.test("reentrancy: a manual read started by onState idle serves the after-write call too", async () => {
+  const { read, calls } = controlledRead();
+  let listener: Tracked<RefreshOutcome> | undefined;
+  const h: ReturnType<typeof harness> = harness({
+    onState: (state) => {
+      if (state.state === "idle" && listener === undefined && calls.length === 1) {
+        const release = h.engine.hold();
+        listener = track(h.engine.refresh("manual"));
+        release();
+      }
+    },
+  });
+  h.engine.setRead(read);
+  const early = track(h.engine.refresh("manual"));
+  await flush();
+  const write = track(h.engine.refresh("after-write"));
+  await flush();
+  assertEquals(calls.length, 2);
+  calls[1].deferred.resolve("fresh");
+  await flush();
+  assertEquals(write.value, { status: "applied" });
+  assertEquals(early.value, { status: "applied" });
+  assertEquals(listener?.value, { status: "applied" });
+});
+
+Deno.test("reentrancy: dispose from an abort listener supersedes an after-write call", async () => {
+  const { read, calls } = controlledRead();
+  const h = harness();
+  h.engine.setRead(read);
+  const early = track(h.engine.refresh("manual"));
+  await flush();
+  calls[0].signal.addEventListener("abort", () => h.engine.dispose());
+  const write = track(h.engine.refresh("after-write"));
+  await flush();
+  assertEquals(write.value, { status: "superseded" });
+  assertEquals(early.value, { status: "superseded" });
+  assertEquals(calls.length, 1);
+});
+
+Deno.test("reentrancy: hold then dispose in an abort listener leaves no call pending", async () => {
+  const { read, calls } = controlledRead();
+  const h = harness();
+  h.engine.setRead(read);
+  const early = track(h.engine.refresh("manual"));
+  await flush();
+  calls[0].signal.addEventListener("abort", () => {
+    h.engine.hold();
+    h.engine.dispose();
+  });
+  const write = track(h.engine.refresh("after-write"));
+  await flush();
+  assert(write.settled, "the after-write call settles");
+  assert(early.settled, "the manual call settles");
+  assertEquals(write.value, { status: "superseded" });
+});
+
+Deno.test("reentrancy: setRead(undefined) does not clear a call made after a nested setRead", async () => {
+  const first = controlledRead();
+  const second = controlledRead();
+  let nested: Tracked<RefreshOutcome> | undefined;
+  let release: (() => void) | undefined;
+  const h: ReturnType<typeof harness> = harness({
+    onState: (state) => {
+      if (state.state === "idle" && nested === undefined && first.calls.length === 1) {
+        h.engine.setRead(second.read);
+        release = h.engine.hold();
+        nested = track(h.engine.refresh("manual"));
+      }
+    },
+  });
+  h.engine.setRead(first.read);
+  void h.engine.refresh("manual");
+  await flush();
+  h.engine.setRead(undefined);
+  await flush();
+  assertFalse(nested?.settled ?? true, "the nested call waits for the release");
+  release?.();
+  await flush();
+  assertEquals(second.calls.length, 1, "the new target is read");
+  second.calls[0].deferred.resolve("new");
+  await flush();
+  assertEquals(nested?.value, { status: "applied" });
 });

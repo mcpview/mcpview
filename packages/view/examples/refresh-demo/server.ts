@@ -75,6 +75,8 @@ export function createDemoHandler(
         return {
           content: [{ type: "text" as const, text: `${item}: ${quantity} (read ${reads})` }],
           structuredContent: { item, quantity, reads },
+          // Compose builds a panel from the view named in the result, not in the tool definition.
+          _meta: { ui: { resourceUri: VIEW_URI } },
         };
       },
     );
