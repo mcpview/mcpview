@@ -60,7 +60,7 @@ function connect(): Promise<HostPort | undefined> {
 function serve(port: HostPort): void {
   const waiting = new Map<
     number,
-    { operation: string; resolve(value: unknown): void; reject(error: unknown): void }
+    { operation: string; resolve(json: string): void; reject(error: unknown): void }
   >();
   let started = false;
   let namespace = "";
@@ -82,7 +82,7 @@ function serve(port: HostPort): void {
       if (!waiter) return;
       waiting.delete(message.id);
       if ("irreversible" in message && message.irreversible) irreversible.add(message.id);
-      if (message.ok) waiter.resolve(JSON.parse(message.json));
+      if (message.ok) waiter.resolve(message.json);
       else if ("host" in message) {
         // A host's own error: the carrier of the call this reply answers.
         waiter.reject(new HostErrorCarrier(namespace, waiter.operation, message.id, message.host));
@@ -97,7 +97,7 @@ function serve(port: HostPort): void {
     started = true;
     namespace = message.surface.namespace;
     const cancel = new Int32Array(message.cancel);
-    newEngine().then((quickjs) =>
+    newEngine(message.limits.memoryBytes).then((quickjs) =>
       runVm({
         quickjs,
         code: message.code,
@@ -121,7 +121,7 @@ function serve(port: HostPort): void {
           }),
       })
     ).then(
-      (value) => port.post({ type: "done", value }),
+      (json) => port.post({ type: "done", ...(json !== undefined && { json }) }),
       (error) =>
         port.post({
           type: "fail",

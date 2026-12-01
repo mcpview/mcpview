@@ -232,7 +232,8 @@ export function resolveSandboxSurface(surface: SandboxSurface): SandboxSurface {
   const budgets: Record<string, number> = {};
   for (const [name, limit] of Object.entries(surface.budgets)) {
     // `budgets.__proto__ = limit` would set nothing and report the budget as unlisted.
-    if (!IDENTIFIER.test(name) || FORBIDDEN_MEMBERS.has(name)) {
+    // A budget is a key of this table, never a member of the object a program gets.
+    if (!IDENTIFIER.test(name) || name === "__proto__") {
       throw new RangeError(`Sandbox budget ${name} must be a plain name other than __proto__.`);
     }
     if (!Number.isSafeInteger(limit) || limit <= 0) {

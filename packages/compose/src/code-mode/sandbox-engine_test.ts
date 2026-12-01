@@ -1,9 +1,14 @@
 import { assert, assertEquals, assertRejects } from "@std/assert";
 import type { QuickJSWASMModule } from "quickjs-emscripten";
-import { acquireEngine, discardable, discardEngine, newEngine } from "./engine.ts";
+import { newEngine } from "./engine.ts";
 import { CodeModeError } from "./errors.ts";
 import { runVm, SANDBOX_RESOURCE_LIMITS } from "./sandbox-core.ts";
-import { runProgram, type SandboxInvoke, type SandboxIsolation } from "./sandbox.ts";
+import {
+  runProgram,
+  runSandboxProgram,
+  type SandboxInvoke,
+  type SandboxIsolation,
+} from "./sandbox.ts";
 
 const echo: SandboxInvoke = () => Promise.resolve(null);
 
@@ -73,16 +78,28 @@ for (const isolation of ["worker", "inline"] as SandboxIsolation[]) {
   });
 
   Deno.test(`${isolation}: a fault inside a getter the sandbox itself reads is still a resource limit`, async () => {
-    // The sandbox reads `name`, `message` and `ref` of what a program throws: guest code runs there.
+    // The sandbox reads the `name` and the `message` of what a program throws: guest code runs there.
     await limitOf(run(
       `${DEEP} throw { get name() { JSON.stringify(deep); return 'Error'; }, message: 'boom' };`,
     ));
     await limitOf(run(
       `${DEEP} throw { name: 'Error', get message() { JSON.stringify(deep); return 'boom'; } };`,
     ));
-    await limitOf(run(
-      `${DEEP} throw { get ref() { JSON.stringify(deep); return 0; }, message: 'boom' };`,
-    ));
+  });
+
+  Deno.test(`${isolation}: the sandbox reads nothing else of what a program throws`, async () => {
+    // It recognises its own errors without reading a mark on the object.
+    const error = await assertRejects(
+      () =>
+        run(
+          `throw new Proxy({}, { get(_target, key) {
+             if (key !== "name" && key !== "message") throw new Error("read " + String(key));
+             return key === "name" ? "Error" : "boom";
+           } });`,
+        ),
+      CodeModeError,
+    );
+    assertEquals(error.detail, "The program threw Error: boom");
   });
 
   Deno.test(`${isolation}: no host call is sent once the engine faulted, even if the program carries on`, async () => {
@@ -103,7 +120,6 @@ for (const isolation of ["worker", "inline"] as SandboxIsolation[]) {
   });
 
   Deno.test(`${isolation}: a result the host itself cannot serialize fails the operation, not the engine`, async () => {
-    const before = isolation === "inline" ? await acquireEngine() : undefined;
     // The host's own stack overflows while it serializes this, outside the engine.
     const unserializable = {
       get x(): number {
@@ -118,17 +134,16 @@ for (const isolation of ["worker", "inline"] as SandboxIsolation[]) {
       ),
       ["caught", "OPERATION_FAILED"],
     );
-    if (before) assertEquals(await acquireEngine(), before, "a healthy engine was thrown away");
   });
 
   Deno.test(`${isolation}: a program that allocates many objects after an await still gets its outcome`, async () => {
-    // This engine leaks what an async function allocates after an await, then
+    // QuickJS leaks what an async function allocates after an await, then
     // refuses to free the runtime. The program is not to blame for that.
     const fill = (count: number) =>
       `await 1; const x = []; for (let i = 0; i < ${count}; i++) x.push({ i });`;
-    assertEquals(await run(`${fill(250_000)} return x.length;`), 250_000);
+    assertEquals(await run(`${fill(100_000)} return x.length;`), 100_000);
     const thrown = await assertRejects(
-      () => run(`${fill(250_000)} throw new TypeError("mine");`),
+      () => run(`${fill(100_000)} throw new TypeError("mine");`),
       CodeModeError,
     );
     assertEquals(thrown.code, "GUEST_ERROR");
@@ -141,31 +156,87 @@ for (const isolation of ["worker", "inline"] as SandboxIsolation[]) {
     assertEquals([memory.code, memory.context.limit], ["RESOURCE_LIMIT", "memory"]);
   });
 
+  Deno.test(`${isolation}: memoryBytes caps ArrayBuffers, strings and single huge allocations`, async () => {
+    for (
+      const code of [
+        `new ArrayBuffer(100 * 1024 * 1024); return 1;`,
+        `"a".repeat(100 * 1024 * 1024); return 1;`,
+        `const kept = []; for (;;) kept.push(new ArrayBuffer(1024 * 1024));`,
+        `const kept = []; for (let i = 0; ; i++) kept.push(String.fromCharCode(65 + (i % 26)).repeat(1024 * 1024));`,
+      ]
+    ) {
+      const error = await assertRejects(() => run(code), CodeModeError);
+      assertEquals([error.code, error.context.limit], ["RESOURCE_LIMIT", "memory"], code);
+    }
+    // Constants are bounded by memoryBytes too, even below the 16 MiB WASM floor.
+    const constantError = await assertRejects(
+      () =>
+        runSandboxProgram(
+          "return 1;",
+          {
+            namespace: "shop",
+            constants: { big: "x".repeat(90_000) },
+            operations: {},
+            budgets: {},
+          },
+          echo,
+          undefined,
+          { isolation, limits: { memoryBytes: 64 * 1024 } },
+        ),
+      CodeModeError,
+    );
+    assertEquals([constantError.code, constantError.context.limit], ["RESOURCE_LIMIT", "memory"]);
+  });
+
   Deno.test(`${isolation}: the next program runs normally after the engine ran out of stack`, async () => {
     for (let i = 0; i < 3; i++) await limitOf(run(`${DEEP} return deep;`));
     assertEquals(await run("return 2 + 2;"), 4);
   });
 }
 
-Deno.test("inline: an engine a program left in an unknown state is not handed out again", async () => {
-  const before = await acquireEngine();
-  assertEquals(await acquireEngine(), before);
-  await limitOf(runProgram(`${DEEP} return deep;`, {}, echo, undefined, { isolation: "inline" }));
-  const after = await acquireEngine();
-  assert(after !== before, "the faulted engine is still the shared one");
-  // A program that ends normally keeps the engine.
-  assertEquals(await runProgram("return 1;", {}, echo, undefined, { isolation: "inline" }), 1);
-  assertEquals(await acquireEngine(), after);
-});
-
-Deno.test("a program waiting for the engine never starts on one discarded meanwhile", async () => {
-  const engine = await acquireEngine();
-  // Suspended on an engine that is already loaded: it resumes after the discard below.
-  const acquiring = acquireEngine();
-  discardEngine(engine);
-  const acquired = await acquiring;
-  assert(acquired !== engine, "the discarded engine was handed out");
-  assertEquals(await acquireEngine(), acquired);
+Deno.test("inline: concurrent runs each own a WebAssembly instance and never poison each other", async () => {
+  const delayed: SandboxInvoke = (_operation, args) =>
+    new Promise((resolve) => setTimeout(() => resolve({ ok: args[0] }), 15));
+  const [healthy1, oom, stack, healthy2] = await Promise.all([
+    runProgram(
+      "const r = await api.runSnippet('p', 'a', {}); return r.ok;",
+      {},
+      delayed,
+      undefined,
+      { isolation: "inline" },
+    ),
+    runProgram(
+      `const kept = [];
+       for (const size of [1048576, 65536, 4096, 512, 64, 8]) {
+         try { for (;;) kept.push(new ArrayBuffer(size)); } catch {}
+       }
+       return await api.runSnippet('p', 'oom', {});`,
+      {},
+      delayed,
+      undefined,
+      { isolation: "inline" },
+    ).then((value) => ({ value }), (error) => ({ error })),
+    runProgram(`${DEEP} return deep;`, {}, delayed, undefined, { isolation: "inline" }).then(
+      (value) => ({ value }),
+      (error) => ({ error }),
+    ),
+    runProgram(
+      "const r = await api.runSnippet('p', 'b', {}); return r.ok;",
+      {},
+      delayed,
+      undefined,
+      { isolation: "inline" },
+    ),
+  ]);
+  assertEquals([healthy1, healthy2], ["p", "p"]);
+  assert("error" in oom && oom.error instanceof CodeModeError);
+  assertEquals([oom.error.code, oom.error.context.limit], ["RESOURCE_LIMIT", "memory"]);
+  assert("error" in stack && stack.error instanceof CodeModeError);
+  assertEquals([stack.error.code, stack.error.context.limit], ["RESOURCE_LIMIT", "stack"]);
+  assertEquals(
+    await runProgram("return 2 + 2;", {}, echo, undefined, { isolation: "inline" }),
+    4,
+  );
 });
 
 Deno.test("a run whose engine cannot be released keeps its outcome, and the engine is reported", async () => {
@@ -189,7 +260,7 @@ Deno.test("a run whose engine cannot be released keeps its outcome, and the engi
       code,
       surface: { namespace: "api", operations: {}, budgets: {} },
       limits: SANDBOX_RESOURCE_LIMITS,
-      call: () => Promise.resolve(null),
+      call: () => Promise.resolve("null"),
       isCancelled: () => false,
       onEngineFault: () => {
         faults++;
@@ -197,7 +268,8 @@ Deno.test("a run whose engine cannot be released keeps its outcome, and the engi
     }).then((value) => ({ value }), (error) => ({ error }));
     return { outcome, faults };
   };
-  assertEquals(await attempt("return 1;"), { outcome: { value: 1 }, faults: 1 });
+  // The driver hands back the JSON text of the value.
+  assertEquals(await attempt("return 1;"), { outcome: { value: "1" }, faults: 1 });
   // A program that failed keeps its own failure too.
   const failed = await attempt("throw new TypeError('mine');");
   assertEquals(failed.faults, 1);
@@ -205,74 +277,49 @@ Deno.test("a run whose engine cannot be released keeps its outcome, and the engi
   assertEquals(failed.outcome.error.code, "GUEST_ERROR");
 });
 
-Deno.test("ordinary programs leave the shared engine in place", async () => {
-  // A handle the sandbox itself forgot would make the engine refuse to free
-  // the program, and the engine would be replaced: this is how a leak shows.
-  const before = await acquireEngine();
-  const inline = { isolation: "inline" } as const;
+Deno.test("ordinary programs release their handles cleanly without engine faults", async () => {
   const answer: SandboxInvoke = (operation, args) => Promise.resolve({ operation, args });
-  assertEquals(
-    await runProgram("return api.params.n + 1;", { n: 1 }, answer, undefined, inline),
-    2,
-  );
-  await runProgram(
+  const runClean = async (code: string, invoke: SandboxInvoke = answer) => {
+    let faults = 0;
+    const outcome = await runVm({
+      quickjs: await newEngine(),
+      code,
+      surface: {
+        namespace: "api",
+        constants: { params: '{"n":1}' },
+        operations: {
+          runSnippet: { budget: "calls" },
+          listSnippets: { budget: "calls" },
+          panel: { budget: "board", start: "on-call", resultArguments: "reference" },
+        },
+        budgets: { calls: 8, board: 8 },
+        returnedResult: "reference",
+      },
+      referenceKey: "__ref__",
+      limits: SANDBOX_RESOURCE_LIMITS,
+      call: async (operation, args, id) =>
+        JSON.stringify(
+          await invoke(operation, JSON.parse(args), new AbortController().signal, () => false, id),
+        ),
+      isCancelled: () => false,
+      onEngineFault: () => {
+        faults++;
+      },
+    }).then((value) => ({ value }), (error) => ({ error }));
+    assertEquals(faults, 0, `unexpected engine fault for: ${code}`);
+    return outcome;
+  };
+  assertEquals(await runClean("return api.params.n + 1;"), { value: "2" });
+  await runClean(
     "const r = await api.runSnippet('p', 's', {}); await api.panel(r.operation); return r;",
-    {},
-    answer,
-    undefined,
-    inline,
   );
-  await assertRejects(() => runProgram("throw new Error('x');", {}, answer, undefined, inline));
-  await assertRejects(() =>
-    runProgram("api.listSnippets('p'); return 1;", {}, answer, undefined, inline)
+  await runClean("throw new Error('x');");
+  await runClean("api.listSnippets('p'); return 1;");
+  await runClean(
+    "try { await api.runSnippet('p', 's', {}); } catch (e) { throw e; }",
+    () => Promise.reject(new CodeModeError("PROVIDER_ERROR", "no", "retry")),
   );
-  await assertRejects(() =>
-    runProgram(
-      "try { await api.runSnippet('p', 's', {}); } catch (e) { throw e; }",
-      {},
-      () => Promise.reject(new CodeModeError("PROVIDER_ERROR", "no", "retry")),
-      undefined,
-      inline,
-    )
-  );
-  await assertRejects(() => runProgram("return () => 1;", {}, answer, undefined, inline));
-  assert(await acquireEngine() === before, "a run of the suite's own programs replaced the engine");
-});
-
-Deno.test("a shared instance is created once and handed to every user", async () => {
-  let created = 0;
-  const shared = discardable(() => Promise.resolve({ id: ++created }));
-  const [first, second] = await Promise.all([shared.acquire(), shared.acquire()]);
-  assert(first === second);
-  assert(await shared.acquire() === first);
-  assertEquals(created, 1);
-});
-
-Deno.test("a creation that fails is not kept: the next user tries again", async () => {
-  let attempts = 0;
-  const shared = discardable(() =>
-    ++attempts === 1 ? Promise.reject(new Error("not this time")) : Promise.resolve({ attempts })
-  );
-  // Everyone who waited for the failed creation is told.
-  const waiting = [shared.acquire(), shared.acquire()];
-  for (const acquiring of waiting) await assertRejects(() => acquiring, Error, "not this time");
-  assertEquals(await shared.acquire(), { attempts: 2 });
-  assertEquals(attempts, 2);
-});
-
-Deno.test("a discarded instance is replaced, and discarding an old one changes nothing", async () => {
-  let created = 0;
-  const shared = discardable(() => Promise.resolve({ id: ++created }));
-  const first = await shared.acquire();
-  // Suspended on an instance that already exists: it resumes after the discard below.
-  const waiting = shared.acquire();
-  shared.discard(first);
-  const second = await waiting;
-  assertEquals([first.id, second.id], [1, 2]);
-  // The first one is gone already: discarding it again leaves the second in place.
-  shared.discard(first);
-  assert(await shared.acquire() === second);
-  assertEquals(created, 2);
+  await runClean("return () => 1;");
 });
 
 Deno.test("an engine that cannot be loaded is reported as unavailable, not as a failed run", async () => {

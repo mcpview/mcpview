@@ -1,7 +1,7 @@
 import { assert, assertEquals, assertRejects } from "@std/assert";
 import { newEngine } from "./engine.ts";
 import { CodeModeError } from "./errors.ts";
-import { runVm, SANDBOX_RESOURCE_LIMITS } from "./sandbox-core.ts";
+import { type EncodedSurface, runVm, SANDBOX_RESOURCE_LIMITS } from "./sandbox-core.ts";
 import {
   runProgram,
   runSandboxProgram,
@@ -176,7 +176,7 @@ for (const isolation of ["worker", "inline"] as SandboxIsolation[]) {
     }
   });
 
-  Deno.test(`${isolation}: a program that ends its own wrapper and leaves no async function is refused`, async () => {
+  Deno.test(`${isolation}: a program that ends its own wrapper and leaves no promise-returning function is refused`, async () => {
     for (
       const code of [
         "}); globalThis.leak = 1; (function () {",
@@ -392,13 +392,13 @@ for (const isolation of ["worker", "inline"] as SandboxIsolation[]) {
 Deno.test("the driver refuses a surface it was handed unvalidated", async () => {
   const quickjs = await newEngine();
   let calls = 0;
-  const drive = (surface: SandboxSurface) =>
+  const drive = (surface: EncodedSurface) =>
     runVm({
       quickjs,
       code: "for (let i = 0; i < 40; i++) await x.call(i); return 1;",
       surface,
       limits: SANDBOX_RESOURCE_LIMITS,
-      call: () => Promise.resolve(++calls),
+      call: () => Promise.resolve(String(++calls)),
       isCancelled: () => false,
     });
   // A budget that is not listed must not mean "no limit".

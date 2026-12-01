@@ -189,6 +189,30 @@ async function smokeTestSandbox(): Promise<void> {
     for (const file of ["host.mjs", "host.cjs"]) {
       for (const isolation of ["inline", "worker"]) await node(consumer, file, isolation);
     }
+    // A worker file that never serves the sandbox: Node ends such a thread by
+    // itself, and the run must say what happened instead of a generic failure.
+    await Deno.writeTextFile(`${consumer}/idle-worker.mjs`, "export {};\n");
+    await Deno.writeTextFile(
+      `${consumer}/not-started.mjs`,
+      [
+        esm,
+        "runSandboxProgram(",
+        '  "return 1;",',
+        '  { namespace: "shop", operations: {}, budgets: {} },',
+        "  () => Promise.resolve(null),",
+        "  undefined,",
+        '  { isolation: "worker", worker: new URL("./idle-worker.mjs", import.meta.url) },',
+        ").then(() => {",
+        '  throw new Error("a program ran in a worker that serves nothing");',
+        "}, (error) => {",
+        '  if (error.code !== "SANDBOX_FAILED" || error.context?.worker !== "not-started") throw error;',
+        "}).catch((error) => {",
+        "  console.error(error);",
+        "  process.exit(1);",
+        "});",
+      ].join("\n"),
+    );
+    await node(consumer, "not-started.mjs");
 
     // Same esbuild as the view examples and the components entry test.
     const esbuild = await import("npm:esbuild@^0.24.0");
@@ -210,12 +234,18 @@ async function smokeTestSandbox(): Promise<void> {
     } finally {
       await esbuild.stop();
     }
-    // The engine library exports its WebAssembly file under this name.
-    const wasm = await node(
-      distNode,
-      "--print",
-      'require.resolve("@jitl/quickjs-wasmfile-release-sync/wasm")',
+    // The way the README gives: the WebAssembly file belongs to the engine
+    // library, found from Compose one dependency at a time.
+    await Deno.writeTextFile(
+      `${consumer}/find-wasm.mjs`,
+      [
+        'import { createRequire } from "node:module";',
+        'const fromCompose = createRequire(import.meta.resolve("@mcpview/compose/code-mode/sandbox"));',
+        'const fromEngine = createRequire(fromCompose.resolve("quickjs-emscripten"));',
+        'console.log(fromEngine.resolve("@jitl/quickjs-wasmfile-release-sync/wasm"));',
+      ].join("\n"),
     );
+    const wasm = await node(consumer, "find-wasm.mjs");
     await Deno.copyFile(wasm, `${consumer}/out/emscripten-module.wasm`);
     for (const isolation of ["inline", "worker"]) await node(consumer, "out/host.mjs", isolation);
   } finally {

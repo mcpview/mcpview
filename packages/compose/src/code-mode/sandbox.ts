@@ -6,9 +6,11 @@
  * @module code-mode/sandbox
  */
 
-import { acquireEngine, discardEngine } from "./engine.ts";
+import { newEngine } from "./engine.ts";
 import { CodeModeError } from "./errors.ts";
 import {
+  type EncodedSurface,
+  encodeHostValue,
   encodeValue,
   HostErrorCarrier,
   maxCodeLength,
@@ -126,6 +128,13 @@ function assertResourceRanges(limits: SandboxResourceLimits): void {
   }
 }
 
+/** The limits a host gave. One given as undefined was not given: its default stands. */
+function given<T extends object>(overrides: T): Partial<T> {
+  return Object.fromEntries(
+    Object.entries(overrides).filter(([, value]) => value !== undefined),
+  ) as Partial<T>;
+}
+
 /**
  * Resolve and validate resource limits. Throws a RangeError for a name that is
  * not a resource limit, or for a value out of range.
@@ -145,7 +154,7 @@ export function resolveSandboxResourceLimits(
       );
     }
   }
-  const limits = { ...SANDBOX_RESOURCE_LIMITS, ...overrides };
+  const limits = { ...SANDBOX_RESOURCE_LIMITS, ...given(overrides) };
   assertPositiveIntegers(limits);
   assertResourceRanges(limits);
   return Object.freeze(limits);
@@ -213,23 +222,25 @@ function assertProgramSource(code: unknown): asserts code is string {
 }
 
 /**
- * The surface with a JSON copy of each constant, identical in both isolations.
- * A constant that is not JSON within the value limit is a host configuration
- * error: the host checks what an agent supplied before it declares it.
+ * The surface with each constant as the JSON text of its value, identical in
+ * both isolations. A constant that is not JSON within the value limit is a
+ * host configuration error: the host checks what an agent supplied before it
+ * declares it.
  */
-function withJsonConstants(surface: SandboxSurface, limit: number): SandboxSurface {
-  if (!surface.constants) return surface;
-  const constants: Record<string, unknown> = {};
-  for (const [name, value] of Object.entries(surface.constants)) {
+function withJsonConstants(surface: SandboxSurface, limit: number): EncodedSurface {
+  const { constants: declared, ...rest } = surface;
+  if (!declared) return rest;
+  const constants: Record<string, string> = {};
+  for (const [name, value] of Object.entries(declared)) {
     try {
-      constants[name] = JSON.parse(encodeValue(value, limit));
+      constants[name] = encodeValue(value, limit);
     } catch {
       throw new RangeError(
         `Sandbox constant ${surface.namespace}.${name} must be JSON within ${limit} characters.`,
       );
     }
   }
-  return { ...surface, constants };
+  return { ...rest, constants };
 }
 
 /** Wait for `work`, but give up as soon as `signal` aborts. A late rejection of `work` is observed. */
@@ -322,11 +333,18 @@ function withReferences(args: unknown[], referenceKey: string): unknown[] {
   return root;
 }
 
+/** The list of arguments of a call, from the JSON text the guest handed over. */
+function argumentsOf(json: string): unknown[] {
+  const args: unknown = JSON.parse(json);
+  if (!Array.isArray(args)) throw new TypeError("The arguments of a call must be a list.");
+  return args;
+}
+
 /** What one run needs. Each part was checked by the function that received it from the host. */
 interface Run {
   readonly code: string;
-  /** Resolved, its constants already JSON. */
-  readonly surface: SandboxSurface;
+  /** Resolved, each constant as the JSON text of its value. */
+  readonly surface: EncodedSurface;
   readonly limits: SandboxResourceLimits;
   readonly isolation: SandboxIsolation;
   readonly worker?: URL;
@@ -394,11 +412,13 @@ async function execute(
   let refusal: { readonly error: unknown } | undefined;
   const judge = run.onUnsentCalls;
   const unsent = judge && (async (calls: UnsentCall[]): Promise<void> => {
-    const received = calls.map(({ operation, args }) => ({
-      operation,
-      args: asReceived(operation, args),
-    }));
     try {
+      // A run that was aborted asks the host nothing more.
+      signal.throwIfAborted();
+      const received = calls.map(({ operation, args }) => ({
+        operation,
+        args: asReceived(operation, argumentsOf(args)),
+      }));
       // The host may take its time, but no longer than any of its calls: the
       // wall limit and the caller's abort end the wait.
       await untilAborted(Promise.resolve(received).then(judge), signal);
@@ -409,13 +429,20 @@ async function execute(
       throw unawaitedOperation(namespace, calls.length);
     }
   });
-  const call = async (operation: string, args: unknown[], id: number) => {
-    const received = asReceived(operation, args);
-    const since = performance.now();
-    let irreversible = false;
+  /** True once the run has settled: nothing is scheduled on its behalf any more. */
+  let over = false;
+  const call = async (operation: string, args: string, id: number) => {
+    /** When the wall clock was stopped for this call, if it was. */
+    let pausedAt: number | undefined;
     try {
-      irreversible = run.irreversible?.(operation, received) === true;
+      const received = asReceived(operation, argumentsOf(args));
+      const irreversible = run.irreversible?.(operation, received) === true;
+      // The clock is read before it is stopped: a call that arrives after the
+      // wall limit is not sent, irreversible or not, and the time the host
+      // took to say which it is belongs to the program.
+      if (stopped()) throw signal.reason;
       if (irreversible) {
+        pausedAt = performance.now();
         wallPaused = true;
         clearTimeout(timer);
       }
@@ -446,38 +473,46 @@ async function execute(
       }
       throw operationFailed(namespace, operation);
     } finally {
-      if (irreversible) {
+      if (pausedAt !== undefined) {
         // The time of the call is set aside, then the clock starts again.
         wallPaused = false;
-        wallDeadline += performance.now() - since;
-        if (!signal.aborted) {
+        wallDeadline += performance.now() - pausedAt;
+        if (!signal.aborted && !over) {
           timer = setTimeout(expire, Math.max(0, wallDeadline - performance.now()));
         }
       }
     }
   };
+  /** The value of a finished run, from the JSON text the guest handed over. */
+  const valueOf = (json: string | undefined): unknown =>
+    outcome(json === undefined ? undefined : JSON.parse(json));
   try {
     if (isolation === "inline") {
-      const quickjs = await untilAborted(acquireEngine(), signal);
+      const quickjs = await untilAborted(newEngine(limits.memoryBytes), signal);
       signal.throwIfAborted();
-      const value = await runVm({
+      const json = await runVm({
         quickjs,
         code,
         surface: declared,
         limits,
-        call,
+        // The same rule as the worker path: one function decides what crosses.
+        call: async (operation, args, id) =>
+          encodeHostValue(
+            namespace,
+            operation,
+            await call(operation, args, id),
+            limits.valueLength,
+          ),
         referenceKey,
         unsent,
         mustDeliver,
-        // The next inline program must not run on an engine this one damaged.
-        onEngineFault: () => discardEngine(quickjs),
         // An inline guest holds the event loop, so the wall timer cannot fire: poll it.
         isCancelled: stopped,
       });
       if (stopped()) throw signal.reason;
-      return outcome(value);
+      return valueOf(json);
     }
-    const value = await runInWorker({
+    const json = await runInWorker({
       code,
       surface: declared,
       limits,
@@ -492,7 +527,7 @@ async function execute(
       signal,
     });
     if (stopped()) throw signal.reason;
-    return outcome(value);
+    return valueOf(json);
   } catch (error) {
     if (stopped()) throw signal.reason;
     if (refusal) throw refusal.error;
@@ -508,6 +543,7 @@ async function execute(
     if (failure.code === "SANDBOX_FAILED") controller.abort(failure);
     throw failure;
   } finally {
+    over = true;
     clearTimeout(timer);
     callerSignal?.removeEventListener("abort", abort);
   }
@@ -618,7 +654,7 @@ export const CODE_MODE_LIMITS: SandboxLimits = Object.freeze({
  * ```
  */
 export function resolveSandboxLimits(overrides: Partial<SandboxLimits> = {}): SandboxLimits {
-  const limits = { ...CODE_MODE_LIMITS, ...overrides };
+  const limits = { ...CODE_MODE_LIMITS, ...given(overrides) };
   assertPositiveIntegers(limits);
   assertResourceRanges(limits);
   return Object.freeze(limits);
@@ -697,7 +733,10 @@ export async function runProgram(
   const value = await execute(
     {
       code,
-      surface: resolveSandboxSurface(snippetSurface(input, providerCalls, boardOperations)),
+      surface: withJsonConstants(
+        resolveSandboxSurface(snippetSurface(input, providerCalls, boardOperations)),
+        limits.valueLength,
+      ),
       limits,
       isolation,
     },

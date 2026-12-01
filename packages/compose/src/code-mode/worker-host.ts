@@ -11,13 +11,13 @@
 
 import { CodeModeError, codeModeErrorFromFields } from "./errors.ts";
 import {
+  type EncodedSurface,
   encodeHostValue,
   HostErrorCarrier,
   operationFailed,
   type SandboxResourceLimits,
   type UnsentCall,
 } from "./sandbox-core.ts";
-import type { SandboxSurface } from "./surface.ts";
 import type { GuestMessage, HostMessage } from "./worker-protocol.ts";
 
 /** Time a stopped guest has to report before the host gives up on it. */
@@ -227,7 +227,8 @@ function importNodeBuiltin<T>(name: string): Promise<T> {
 
 async function spawn(
   onMessage: (message: GuestMessage) => void,
-  onFailure: () => void,
+  /** `ended` is true when the worker's module ran to its end and the thread exited by itself. */
+  onFailure: (ended?: boolean) => void,
   url: URL,
 ): Promise<GuestPort> {
   if (workerRuntime() === "node") {
@@ -239,13 +240,16 @@ async function spawn(
       execArgv: nodeWorkerExecArgv(process?.execArgv ?? []),
       env: nodeWorkerEnv(process?.env ?? {}),
     });
+    // A thread with nothing left to do exits with code 0: under Node that is
+    // how a module that never served the sandbox ends. Deno keeps it alive.
+    const onExit = (code: number) => onFailure(code === 0);
     worker.on("message", onMessage);
-    worker.on("error", onFailure);
-    worker.on("exit", onFailure);
+    worker.on("error", () => onFailure());
+    worker.on("exit", onExit);
     return {
       post: (message) => worker.postMessage(message),
       terminate: () => {
-        worker.off("exit", onFailure);
+        worker.off("exit", onExit);
         void worker.terminate();
       },
     };
@@ -287,11 +291,14 @@ export function encodeReply(
 /** Inputs of {@link runInWorker}. */
 export interface WorkerRunInput {
   readonly code: string;
-  /** What the program receives. Resolved by the caller, its constants already JSON. */
-  readonly surface: SandboxSurface;
+  /** What the program receives. Resolved by the caller, each constant as the JSON text of its value. */
+  readonly surface: EncodedSurface;
   readonly limits: SandboxResourceLimits;
-  /** Host operation for the guest; `id` identifies the call. Rejections should be {@link CodeModeError}s. */
-  call(operation: string, args: unknown[], id: number): Promise<unknown>;
+  /**
+   * Host operation for the guest. `args` is the JSON text of the list of
+   * arguments and `id` identifies the call. Rejections should be {@link CodeModeError}s.
+   */
+  call(operation: string, args: string, id: number): Promise<unknown>;
   /** The key of the record that stands for an earlier result, when the surface uses references. */
   readonly referenceKey?: string;
   /** The worker module to start instead of Compose's own, for a host that bundles its worker. */
@@ -324,15 +331,18 @@ export function workerSpawnFailure(error: unknown): CodeModeError {
 }
 
 /**
- * The error for a worker that loaded but never reported within the wall time
- * of the program: no program ran, so this is no time limit of the program.
+ * The error for a worker that loaded but never reported: it stayed silent for
+ * the wall time of the program (`wallMs`), or its module ran to its end and
+ * the thread exited. No program ran, so this is no time limit of the program.
  */
-export function workerNotStarted(wallMs: number): CodeModeError {
+export function workerNotStarted(wallMs?: number): CodeModeError {
   return new CodeModeError(
     "SANDBOX_FAILED",
-    `The Code Mode worker did not start within ${wallMs} ms`,
+    wallMs === undefined
+      ? "The Code Mode worker ended without serving the sandbox"
+      : `The Code Mode worker did not start within ${wallMs} ms`,
     'Check that the worker module loads and that its entry calls serveSandboxWorker, or configure isolation: "inline"',
-    { context: { worker: "not-started", ms: wallMs } },
+    { context: { worker: "not-started", ...(wallMs !== undefined && { ms: wallMs }) } },
   );
 }
 
@@ -345,12 +355,13 @@ function sandboxFailed(): CodeModeError {
 }
 
 /**
- * Run one program in a fresh worker and settle once with its value or a
+ * Run one program in a fresh worker and settle once: with the JSON text of
+ * what the program returned (undefined when it returned nothing), or with a
  * {@link CodeModeError}. The worker is always terminated afterwards.
  *
  * @example
  * ```ts
- * const value = await runInWorker({
+ * const json = await runInWorker({
  *   code: "return 1 + 1;",
  *   surface: { namespace: "api", operations: {}, budgets: {} },
  *   limits: SANDBOX_RESOURCE_LIMITS,
@@ -358,7 +369,7 @@ function sandboxFailed(): CodeModeError {
  * });
  * ```
  */
-export function runInWorker(input: WorkerRunInput): Promise<unknown> {
+export function runInWorker(input: WorkerRunInput): Promise<string | undefined> {
   const cancel = new Int32Array(new SharedArrayBuffer(4));
   return new Promise((resolve, reject) => {
     let port: GuestPort | undefined;
@@ -419,6 +430,8 @@ export function runInWorker(input: WorkerRunInput): Promise<unknown> {
       }
       switch (message.type) {
         case "ready":
+          // A worker reports once: a second report starts nothing.
+          if (ready) return;
           ready = true;
           input.started?.();
           send({
@@ -501,14 +514,16 @@ export function runInWorker(input: WorkerRunInput): Promise<unknown> {
         }
         case "done":
           // A guest can finish during the stop grace period: an abort still wins.
-          finish(() => input.signal.aborted ? reject(input.signal.reason) : resolve(message.value));
+          finish(() => input.signal.aborted ? reject(input.signal.reason) : resolve(message.json));
           return;
         case "fail":
           finish(() => reject(codeModeErrorFromFields(message.error) ?? sandboxFailed()));
           return;
       }
     };
-    spawn(onMessage, () => finish(() => reject(sandboxFailed())), input.worker ?? guestUrl()).then(
+    const onFailure = (ended = false) =>
+      finish(() => reject(ended && !ready ? workerNotStarted() : sandboxFailed()));
+    spawn(onMessage, onFailure, input.worker ?? guestUrl()).then(
       (spawned) => {
         if (settled) {
           spawned.terminate();

@@ -129,7 +129,7 @@ for (const isolation of ["worker", "inline"] as SandboxIsolation[]) {
     );
   });
 
-  Deno.test(`${isolation}: only engine limits report RESOURCE_LIMIT, without guest text`, async () => {
+  Deno.test(`${isolation}: an error that merely mentions a limit is the program's own, and RESOURCE_LIMIT carries no guest text`, async () => {
     const memory = await codeOf(run("const a = []; for (;;) a.push({ i: a.length, s: 'abc' });"));
     assertEquals([memory.code, memory.context.limit], ["RESOURCE_LIMIT", "memory"]);
     const forged = await codeOf(run(

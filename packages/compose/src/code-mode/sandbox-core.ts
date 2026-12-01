@@ -7,7 +7,8 @@
  */
 
 import { type QuickJSHandle, type QuickJSWASMModule, Scope } from "quickjs-emscripten";
-import { CodeModeError } from "./errors.ts";
+import { capInitialArena, didHitMemoryLimit, isWasmMemoryTrap, isWasmOom } from "./engine.ts";
+import { CodeModeError, codeModeErrorFromFields } from "./errors.ts";
 import { resolveSandboxSurface, type SandboxSurface, surfaceUsesReferences } from "./surface.ts";
 
 /**
@@ -110,8 +111,8 @@ export function sandboxFailure(): CodeModeError {
 /** A call a program made that never reached the host. */
 export interface UnsentCall {
   readonly operation: string;
-  /** Its arguments, copied when the call was made. */
-  readonly args: unknown[];
+  /** The JSON text of the list of its arguments, taken when the call was made. */
+  readonly args: string;
 }
 
 /** The error for a program that finished with calls it did not wait for. */
@@ -181,18 +182,29 @@ function nativeStackExhausted(): CodeModeError {
   );
 }
 
+/**
+ * A surface as the driver takes it: each constant is the JSON text of its
+ * value. Only JSON text crosses a boundary of the sandbox, never a tree of
+ * objects, so no boundary adds a nesting limit of its own.
+ */
+export interface EncodedSurface extends Omit<SandboxSurface, "constants"> {
+  readonly constants?: Readonly<Record<string, string>>;
+}
+
 /** Inputs of {@link runVm}. */
 export interface RunVmOptions {
   readonly quickjs: QuickJSWASMModule;
   readonly code: string;
-  /** What the program receives. Validated again here; its constants must already be JSON. */
-  readonly surface: SandboxSurface;
+  /** What the program receives. Validated again here. */
+  readonly surface: EncodedSurface;
   readonly limits: SandboxResourceLimits;
   /**
-   * Perform one host operation. `id` identifies this call within the run.
-   * Rejections should be {@link CodeModeError}s.
+   * Perform one host operation. `args` is the JSON text of the list of its
+   * arguments, and `id` identifies this call within the run. Resolves to the
+   * JSON text of the result, within `limits.valueLength`. Rejections should
+   * be {@link CodeModeError}s: one crosses into the program by its fields.
    */
-  call(operation: string, args: unknown[], id: number): Promise<unknown>;
+  call(operation: string, args: string, id: number): Promise<string>;
   /**
    * The key of the record that stands for an earlier result: `{ [key]: id }`.
    * Required when the surface uses references. The program never sees it, so
@@ -223,27 +235,6 @@ export interface RunVmOptions {
   isCancelled(): boolean;
 }
 
-const GUEST_ERROR_FACTORY = `(() => {
-  "use strict";
-  const define = Object.defineProperty, freeze = Object.freeze, parse = JSON.parse;
-  // Every property is defined on the error itself, never assigned: an
-  // assignment would go through whatever the program put on Error.prototype.
-  const own = (error, name, value, enumerable) =>
-    define(error, name, { value, writable: true, enumerable, configurable: true });
-  class CodeModeError extends Error {
-    constructor(record) {
-      super();
-      own(this, "message", record.message, false);
-      own(this, "name", "CodeModeError", false);
-      own(this, "code", record.code, true);
-      own(this, "recovery", record.recovery, true);
-      own(this, "context", freeze(record.context), true);
-      define(this, "ref", { value: record.ref });
-    }
-  }
-  return (json) => new CodeModeError(parse(json));
-})()`;
-
 /**
  * The program, compiled on its own: it is not nested in the scope that builds
  * its surface, so it reaches nothing but the object it receives.
@@ -253,64 +244,146 @@ function guestProgram(code: string, namespace: string): string {
 }
 
 /**
- * Builds the frozen object a program receives (its constants, then its
- * operations) and the three functions the host keeps to recognise results.
+ * The sandbox's own code inside the program's realm. It runs before any
+ * program text and keeps the intrinsics it needs. Afterwards it reads nothing
+ * through a prototype: a program can replace `Array.prototype[1]`,
+ * `Object.prototype.get` or `Promise.prototype.then` without changing what
+ * this code does.
+ *
+ * It builds the frozen object a program receives (its constants, then its
+ * operations) and the functions the host keeps: to hand a result or an error
+ * to the program, and to recognise later the objects it handed over.
  * `operations` lists each name with whether it starts when called.
  */
-function guestSurface(operations: ReadonlyArray<readonly [string, boolean]>): string {
-  // A call is a lazy thenable unless its operation starts when called: it
-  // reaches the host only when awaited, so one the program forgets never runs.
+function guestGlue(operations: ReadonlyArray<readonly [string, boolean]>): string {
   return `(() => {
+  "use strict";
   const declare = globalThis.__declare, start = globalThis.__start;
   const constants = globalThis.__constants, referenceKey = globalThis.__referenceKey;
   delete globalThis.__declare;
   delete globalThis.__start;
   delete globalThis.__constants;
   delete globalThis.__referenceKey;
-  const freeze = Object.freeze, values = Object.values;
-  const apply = Reflect.apply, stringify = JSON.stringify;
-  const results = new Map(), read = Map.prototype.get, write = Map.prototype.set;
-  // A result the program can designate must stay what the host kept: freeze the
-  // whole tree. A loop, not recursion, and no array method the program could replace.
-  const freezeTree = (root) => {
-    const pending = [root];
-    let size = 1;
-    while (size > 0) {
-      const value = pending[--size];
-      if (typeof value !== "object" || value === null) continue;
-      freeze(value);
-      const items = values(value);
-      for (let i = 0; i < items.length; i++) pending[size++] = items[i];
+  const define = Object.defineProperty, freeze = Object.freeze, keys = Object.keys;
+  const parse = JSON.parse, stringify = JSON.stringify, NewPromise = Promise;
+  const NewTypeError = TypeError;
+  const promiseThen = Function.prototype.call.bind(NewPromise.prototype.then);
+  const tracked = referenceKey !== undefined;
+  // Result tracking holds an object only as long as the program keeps it.
+  const results = new WeakMap();
+  const callOfResult = WeakMap.prototype.get.bind(results);
+  const keepResult = WeakMap.prototype.set.bind(results);
+  const isObject = (value) => typeof value === "object" && value !== null;
+  // Defined, never assigned, and with a descriptor that has no prototype. An
+  // assignment would go through the prototype of the target, and a plain
+  // descriptor would inherit get, set or a flag from Object.prototype.
+  const own = (target, name, value, enumerable) =>
+    define(target, name, { __proto__: null, value, writable: true, enumerable, configurable: true });
+  // Errors carry their host fields in a private field, not a WeakMap: QuickJS
+  // frees private fields immediately on refcount zero, whereas WeakMap records
+  // wait for mark-and-sweep GC. The secret stops guest code from forging one
+  // through error.constructor.
+  const secret = {};
+  class CodeModeError extends Error {
+    #fields;
+    constructor(record, fields, token) {
+      if (token !== secret) throw new NewTypeError("CodeModeError cannot be constructed directly");
+      super();
+      this.#fields = fields;
+      own(this, "message", record.message, false);
+      own(this, "name", "CodeModeError", false);
+      own(this, "code", record.code, true);
+      own(this, "recovery", record.recovery, true);
+      own(this, "context", freeze(record.context), true);
     }
-  };
-  const lazy = (id) => {
-    let promise;
-    const run = () => (promise ??= start(id));
-    return freeze({
-      then: (onFulfilled, onRejected) => run().then(onFulfilled, onRejected),
-      catch: (onRejected) => run().catch(onRejected),
-      finally: (onFinally) => run().finally(onFinally),
+    static fieldsOf(value) {
+      return isObject(value) && #fields in value ? value.#fields : undefined;
+    }
+  }
+  const fieldsOf = CodeModeError.fieldsOf;
+  freeze(CodeModeError.prototype);
+  freeze(CodeModeError);
+  // The host recognises an error it handed over by its private field, not by a
+  // visible property: the program can neither read, remove nor forge it.
+  const makeError = (shown, fields) => new CodeModeError(parse(shown), fields, secret);
+  // A result the program can designate must stay what the host kept. The
+  // reviver receives every value once, children first: each object is frozen
+  // as it is built, with no loop here and no property read through a prototype.
+  const frozen = (key, value) => freeze(value);
+  const receive = tracked
+    ? (json, call) => {
+      const value = parse(json, frozen);
+      if (isObject(value)) keepResult(value, call);
+      return value;
+    }
+    : (json) => parse(json);
+  // Whatever needs room in the engine is made before the host hears of the
+  // call. If the engine has none, the program gets the engine's exception and
+  // no call was made, or none was started. The host keeps the two functions
+  // that settle the promise.
+  const promised = () => {
+    let resolve, reject;
+    const promise = new NewPromise((onResolve, onReject) => {
+      resolve = onResolve;
+      reject = onReject;
     });
+    return (id) => {
+      start(id, resolve, reject);
+      return promise;
+    };
   };
+  // A call is a lazy thenable unless its operation starts when called: it
+  // reaches the host only when awaited, so one the program forgets never runs.
   const operation = (name, onCall) => onCall
-    ? (...args) => start(declare(name, args))
-    : (...args) => lazy(declare(name, args));
-  const callOf = (value) =>
-    typeof value === "object" && value !== null ? apply(read, results, [value]) : undefined;
+    ? (...args) => {
+      const begin = promised();
+      return begin(declare(name, args));
+    }
+    : (...args) => {
+      let id, promise;
+      const run = () => (promise ??= promised()(id));
+      const thenable = freeze({
+        then: (onFulfilled, onRejected) => promiseThen(run(), onFulfilled, onRejected),
+        catch: (onRejected) => promiseThen(run(), undefined, onRejected),
+        finally: (onFinally) =>
+          typeof onFinally === "function"
+            ? promiseThen(
+              run(),
+              (value) => promiseThen(new NewPromise((r) => r(onFinally())), () => value),
+              (reason) =>
+                promiseThen(new NewPromise((r) => r(onFinally())), () => {
+                  throw reason;
+                }),
+            )
+            : promiseThen(run(), onFinally, onFinally),
+      });
+      id = declare(name, args);
+      return thenable;
+    };
+  const callOf = (value) => isObject(value) ? callOfResult(value) : undefined;
   const reference = (key, value) => {
     const call = callOf(value);
-    return call === undefined ? value : { [referenceKey]: call };
+    return call === undefined ? value : { __proto__: null, [referenceKey]: call };
   };
   const surface = {};
-  for (const name of Object.keys(constants)) surface[name] = constants[name];
+  const given = parse(constants);
+  for (const name of keys(given)) own(surface, name, given[name], true);
   for (const [name, onCall] of ${
     JSON.stringify(operations)
-  }) surface[name] = operation(name, onCall);
+  }) own(surface, name, operation(name, onCall), true);
   return freeze({
+    __proto__: null,
     surface: freeze(surface),
-    register: (value, call) => { freezeTree(value); apply(write, results, [value, call]); },
-    callOf,
+    stringify: (value) => stringify(value),
     encode: (value) => stringify(value, reference),
+    makeError,
+    fieldsOf,
+    callOf,
+    // The value is built before the promise settles: if the engine has no
+    // room for it, the call is still open, and the host can refuse it.
+    deliver: (resolve, json, id) => { resolve(receive(json, id)); },
+    refuse: (reject, shown, fields) => { reject(makeError(shown, fields)); },
+    readProp: (target, key) => target[key],
   });
 })()`;
 }
@@ -343,29 +416,65 @@ function cap(text: string, length: number): string {
   return flat.length > length ? `${flat.slice(0, length - 1)}…` : flat;
 }
 
+/** The JSON text of the record of constants, from the JSON text of each. */
+function constantsText(constants: Readonly<Record<string, unknown>> = {}): string {
+  const members = Object.entries(constants).map(([name, text]) => {
+    if (typeof text !== "string") {
+      throw new RangeError(`Sandbox constant ${name} must reach the driver as JSON text.`);
+    }
+    return `${JSON.stringify(name)}:${text}`;
+  });
+  return `{${members.join(",")}}`;
+}
+
 /**
- * Run a function body in an isolated QuickJS context. Only JSON and the
- * operations its surface declares cross into the host. Failures are
- * {@link CodeModeError}s.
+ * A host error as it crosses into the program: by its fields, the same in
+ * both isolations. A carrier keeps what it shows. Anything that is not a
+ * sandbox error does not cross.
+ */
+function crossing(error: unknown): CodeModeError | undefined {
+  if (error instanceof HostErrorCarrier) return error;
+  if (!(error instanceof CodeModeError)) return undefined;
+  return codeModeErrorFromFields(CodeModeError.prototype.toJSON.call(error));
+}
+
+/** The sandbox's own functions inside the guest. */
+interface Glue {
+  readonly stringify: QuickJSHandle;
+  readonly encode: QuickJSHandle;
+  readonly makeError: QuickJSHandle;
+  readonly fieldsOf: QuickJSHandle;
+  readonly callOf: QuickJSHandle;
+  readonly deliver: QuickJSHandle;
+  readonly refuse: QuickJSHandle;
+  readonly readProp: QuickJSHandle;
+}
+
+/**
+ * Run a function body in an isolated QuickJS context. Only JSON text and the
+ * operations its surface declares cross into the host. Resolves to the JSON
+ * text of what the program returned, or to undefined when it returned
+ * nothing. Failures are {@link CodeModeError}s.
  *
  * @example
  * ```ts
- * const value = await runVm({
+ * const json = await runVm({
  *   quickjs: await newEngine(),
  *   code: "return shop.params.n * 2;",
- *   surface: { namespace: "shop", constants: { params: { n: 21 } }, operations: {}, budgets: {} },
+ *   surface: { namespace: "shop", constants: { params: '{"n":21}' }, operations: {}, budgets: {} },
  *   limits: SANDBOX_RESOURCE_LIMITS,
  *   call: () => Promise.reject(new Error("unused")),
  *   isCancelled: () => false,
  * });
  * ```
  */
-export async function runVm(options: RunVmOptions): Promise<unknown> {
+export async function runVm(options: RunVmOptions): Promise<string | undefined> {
   const { quickjs, code, limits, call, isCancelled } = options;
   // Checked here too, not only by the caller: an operation whose budget is
   // not listed would otherwise have no limit, and the names go into source.
   // Before the VM exists, so a configuration error is never taken for an engine fault.
   const surface = resolveSandboxSurface(options.surface);
+  const constants = constantsText(surface.constants);
   const tracksResults = surfaceUsesReferences(surface);
   const referenceKey = options.referenceKey;
   if (tracksResults && (typeof referenceKey !== "string" || !referenceKey)) {
@@ -376,17 +485,24 @@ export async function runVm(options: RunVmOptions): Promise<unknown> {
   let faulted = false;
   /** The first fault the sandbox recognised: the run ends with it, whatever follows. */
   let faultCause: CodeModeError | undefined;
-  const drive = async (): Promise<unknown> => {
+  /** Frees any C-heap padding reserved inside the initial 16 MiB WASM memory. */
+  let releaseArena = () => {};
+  const drive = async (): Promise<string | undefined> => {
     const namespace = surface.namespace;
     const operationNames = Object.keys(surface.operations);
     const keep = <T extends QuickJSHandle>(handle: T): T => scope.manage(handle);
+    /** Release a handle the sandbox owns. After a fault the engine may not be able to release anything. */
+    const drop = (handle: QuickJSHandle): void => {
+      if (!faulted && handle.alive) handle.dispose();
+    };
     const vm = scope.manage(quickjs.newContext());
     let cpuDeadline = performance.now() + limits.cpuMs;
     let cpuExpired = false;
     vm.runtime.setMemoryLimit(limits.memoryBytes);
     vm.runtime.setMaxStackSize(limits.stackBytes);
+    let fatal: CodeModeError | undefined;
     vm.runtime.setInterruptHandler(() => {
-      if (isCancelled()) return true;
+      if (fatal || isCancelled()) return true;
       if (performance.now() >= cpuDeadline) cpuExpired = true;
       return cpuExpired;
     });
@@ -410,134 +526,316 @@ export async function runVm(options: RunVmOptions): Promise<unknown> {
       return undefined;
     }
 
-    const stringify = keep(vm.unwrapResult(vm.evalCode("JSON.stringify.bind(JSON)")));
-    const parse = keep(vm.unwrapResult(vm.evalCode("JSON.parse.bind(JSON)")));
-    const makeError = keep(vm.unwrapResult(vm.evalCode(GUEST_ERROR_FACTORY)));
+    // Made before the program runs: reading the name or the message of what
+    // it throws must not need memory the program may have used up.
+    const nameKey = keep(vm.newString("name"));
+    const messageKey = keep(vm.newString("message"));
 
-    /** Errors handed to the guest, so an uncaught one maps back to the host record. */
-    const records: Array<{ error: CodeModeError; handle: QuickJSHandle }> = [];
-    const declared = new Map<number, { operation: string; args: unknown[]; onCall: boolean }>();
-    /** The failure of an operation that starts when called: it ends the program. */
-    let fatal: CodeModeError | undefined;
+    const declared = new Map<number, { operation: string; args: string; onCall: boolean }>();
+    /** True once the program's own promise settled: none of its code is run for a call any more. */
+    let finished = false;
     /**
-     * The limit error for a host stack overflow that surfaced inside one of our
-     * own calls into the engine, or undefined for any other error. The run ends
-     * with it even if the program catches what it is thrown.
+     * The limit error for a host stack overflow or a WebAssembly memory trap
+     * that surfaced inside one of our own calls into the engine, or undefined
+     * for any other error. The run ends with it even if the program catches
+     * what it is thrown.
      */
     function trapped(error: unknown): CodeModeError | undefined {
-      if (!isNativeStackOverflow(error)) return undefined;
-      faulted = true;
-      faultCause ??= nativeStackExhausted();
-      return fatal ??= faultCause;
+      if (isNativeStackOverflow(error)) {
+        faulted = true;
+        faultCause ??= nativeStackExhausted();
+        return fatal ??= faultCause;
+      }
+      if (isWasmMemoryTrap(error)) {
+        faulted = true;
+        faultCause ??= resourceLimitFor(limits, "memory");
+        return fatal ??= faultCause;
+      }
+      return undefined;
     }
-    /** Guest functions of the surface script, set once it has run. */
-    let register: QuickJSHandle | undefined;
-    let callOf: QuickJSHandle | undefined;
-    let encodeReferences: QuickJSHandle | undefined;
+    /** Convert a host stack overflow, WASM trap or clean `_malloc` refusal into its limit error. */
+    function vmFailure(error: unknown): unknown {
+      const trap = trapped(error);
+      if (trap) return trap;
+      if (isWasmOom(error)) return resourceLimitFor(limits, "memory");
+      return error;
+    }
+    // Set once the sandbox's own script has run. That script needs the two
+    // host functions below, which need it in turn: they only run after it.
+    // deno-lint-ignore prefer-const
+    let glue: Glue | undefined;
     /** Started calls, in the order they were started, waiting for their turn to reach the host. */
     const pending: Array<
-      { id: number; operation: string; args: unknown[]; onCall: boolean; run(): Promise<void> }
+      { id: number; operation: string; args: string; onCall: boolean; run(): Promise<void> }
     > = [];
     /** Calls of awaited operations that were still waiting when the program finished. */
-    const dropped: Array<{ id: number; operation: string; args: unknown[] }> = [];
+    const dropped: Array<{ id: number; operation: string; args: string }> = [];
     let nextId = 0;
     /** Calls made so far, per budget. */
     const spent = new Map<string, number>();
 
-    function readJson(
+    /** A guest string. The engine may have no room for it: that is the program's memory limit. */
+    function guestString(text: string): QuickJSHandle {
+      let handle: QuickJSHandle;
+      try {
+        handle = vm.newString(text);
+      } catch (error) {
+        throw vmFailure(error);
+      }
+      if (vm.typeof(handle) === "string") return handle;
+      drop(handle);
+      throw resourceLimitFor(limits, "memory");
+    }
+
+    /**
+     * Call one of the sandbox's own functions inside the guest. A handle is
+     * lent; a string or a number is made for the call. None of these
+     * functions runs the program's code in a way that can fail the call, so
+     * a failure is the engine's: a stop, or a limit the program reached (it
+     * may be too far out of memory for the engine to say which: memory is
+     * then the answer). The caller owns the handle it gets.
+     */
+    function inGuest(
+      fn: QuickJSHandle,
+      ...args: Array<QuickJSHandle | string | number>
+    ): QuickJSHandle {
+      const made: QuickJSHandle[] = [];
+      const make = (handle: QuickJSHandle) => (made.push(handle), handle);
+      try {
+        const handles = args.map((arg) => {
+          if (typeof arg === "number") {
+            try {
+              return make(vm.newNumber(arg));
+            } catch (error) {
+              throw vmFailure(error);
+            }
+          }
+          return typeof arg === "string" ? make(guestString(arg)) : arg;
+        });
+        let result: ReturnType<typeof vm.callFunction>;
+        try {
+          result = vm.callFunction(fn, vm.undefined, ...handles);
+        } catch (error) {
+          throw vmFailure(error);
+        }
+        if (!result.error) return result.value;
+        try {
+          const thrown = thrownBy(result.error);
+          if (thrown instanceof CodeModeError) throw thrown;
+          // The engine throws null when it cannot even build its own error.
+          if (thrown.name === "InternalError" || vm.sameValue(result.error, vm.null)) {
+            throw resourceLimitFor(limits, "memory");
+          }
+          throw new Error(`The sandbox's own code failed with ${thrown.name}`);
+        } finally {
+          drop(result.error);
+        }
+      } finally {
+        made.forEach(drop);
+      }
+    }
+
+    /**
+     * The JSON text of a guest value, within the value limit. Serializing
+     * runs the program's code (`toJSON`, getters) and the engine's own. A
+     * limit it reached, a stop, or an error the host had handed to the
+     * program is the failure itself. What the program threw on its own is
+     * not quoted: `fail` makes the error, and a host that keeps a program's
+     * text out of its errors has one code to watch.
+     */
+    function jsonText(
       handle: QuickJSHandle,
       fail: () => CodeModeError,
-      encoder: QuickJSHandle = stringify,
-    ): unknown {
+      encoder: QuickJSHandle = glue!.stringify,
+    ): string {
       let result: ReturnType<typeof vm.callFunction>;
       try {
         result = vm.callFunction(encoder, vm.undefined, handle);
       } catch (error) {
-        throw trapped(error) ?? error;
+        throw vmFailure(error);
       }
       if (result.error) {
-        // Serializing runs the program's code (`toJSON`, getters) and the
-        // engine's own. A limit it reached, a stop, or an error the host had
-        // handed to the program is the failure itself. What the program threw
-        // on its own is not quoted: the value is refused, and a host that
-        // keeps a program's text out of its errors has one code to watch.
-        const thrown = thrownBy(keep(result.error));
+        let thrown: ReturnType<typeof thrownBy>;
+        try {
+          thrown = thrownBy(result.error);
+        } finally {
+          drop(result.error);
+        }
         throw thrown instanceof CodeModeError ? thrown : fail();
       }
-      const encoded = result.value;
       try {
-        if (vm.typeof(encoded) !== "string") throw fail();
-        const text = vm.getString(encoded);
+        if (vm.typeof(result.value) !== "string") throw fail();
+        const text = vm.getString(result.value);
+        // JSON text is never empty: the engine had no room to hand it over.
+        if (!text) throw resourceLimitFor(limits, "memory");
         if (text.length > limits.valueLength) throw fail();
-        return JSON.parse(text);
+        return text;
       } finally {
-        encoded.dispose();
+        drop(result.value);
       }
     }
 
-    function toGuest(value: unknown, operation: string): QuickJSHandle {
-      return decode(encodeHostValue(namespace, operation, value, limits.valueLength));
-    }
-
-    /** Parse JSON text inside the guest. The caller has already checked its size. */
-    function decode(text: string): QuickJSHandle {
-      const encoded = vm.newString(text);
-      let result: ReturnType<typeof vm.callFunction>;
-      try {
-        result = vm.callFunction(parse, vm.undefined, encoded);
-      } catch (error) {
-        throw trapped(error) ?? error;
-      } finally {
-        // After a fault the engine may not be able to release anything.
-        if (!faulted) encoded.dispose();
-      }
-      if (result.error) {
-        // Decoding can exhaust the engine's own memory or stack: that is the
-        // program's resource limit, not a failure of the host operation.
-        const failure = fromGuest(keep(result.error));
-        if (failure.code !== "GUEST_ERROR") throw failure;
-        throw new Error("The host value could not be decoded");
-      }
-      return keep(result.value);
+    /** What the program is shown of a host error, and the fields the host finds it by. */
+    function shownAndFields(error: CodeModeError): [shown: string, fields: string] {
+      // A host's own error shows the program the host's words, not the carrier's.
+      const shown = error instanceof HostErrorCarrier ? error.shown : undefined;
+      return [
+        JSON.stringify({
+          message: shown?.message ?? error.message,
+          code: shown?.code ?? error.code,
+          recovery: shown?.recovery ?? error.recovery,
+          context: shown ? {} : error.context,
+        }),
+        JSON.stringify(CodeModeError.prototype.toJSON.call(error)),
+      ];
     }
 
     /**
-     * A guest error object for this host error. The host keeps the handle to
-     * recognise the object later; pass `.dup()` where QuickJS takes ownership.
+     * What a refused call throws into the program: the guest error built for
+     * `error`. When the engine cannot build it, the program unwinds with the
+     * engine's own exception (or `null` if even allocating the strings failed)
+     * and the run ends with that limit, whatever the program catches. The
+     * caller owns the handle.
      */
-    function guestError(error: CodeModeError): QuickJSHandle {
-      // A host's own error shows the program the host's words, not the carrier's.
-      const shown = error instanceof HostErrorCarrier ? error.shown : undefined;
-      const json = vm.newString(JSON.stringify({
-        message: shown?.message ?? error.message,
-        code: shown?.code ?? error.code,
-        recovery: shown?.recovery ?? error.recovery,
-        context: shown ? {} : error.context,
-        ref: records.length,
-      }));
+    function refusal(error: CodeModeError): QuickJSHandle {
+      const handles: QuickJSHandle[] = [];
       try {
-        const handle = keep(vm.unwrapResult(vm.callFunction(makeError, vm.undefined, json)));
-        records.push({ error, handle });
-        return handle;
+        for (const text of shownAndFields(error)) handles.push(guestString(text));
+        let built: ReturnType<typeof vm.callFunction>;
+        try {
+          built = vm.callFunction(glue!.makeError, vm.undefined, ...handles);
+        } catch (failure) {
+          const mapped = vmFailure(failure);
+          if (mapped instanceof CodeModeError) {
+            fatal ??= mapped;
+            return vm.null;
+          }
+          throw failure;
+        }
+        if (!built.error) return built.value;
+        const thrown = thrownBy(built.error);
+        fatal ??= thrown instanceof CodeModeError ? thrown : resourceLimitFor(limits, "memory");
+        return built.error;
+      } catch (failure) {
+        const mapped = vmFailure(failure);
+        if (mapped instanceof CodeModeError) {
+          fatal ??= mapped;
+          return vm.null;
+        }
+        throw failure;
       } finally {
-        json.dispose();
+        handles.forEach(drop);
       }
     }
 
-    function readString(handle: QuickJSHandle, key: string): string | undefined {
+    /** Read a plain data string property without re-entering guest glue. */
+    function rawStringProp(handle: QuickJSHandle, key: QuickJSHandle): string | undefined {
+      const value = vm.getProp(handle, key);
       try {
-        const value = vm.getProp(handle, key);
+        return vm.typeof(value) === "string" ? vm.getString(value) : undefined;
+      } finally {
+        drop(value);
+      }
+    }
+
+    /**
+     * QuickJS throws `null` when it cannot even allocate `InternalError("out of memory")`.
+     * Check both our out-of-band WASM signal (in case unwinding freed local variables)
+     * and a live probe, so an intentional `throw null` stays `GUEST_ERROR`.
+     */
+    function oomFromNull(): CodeModeError | undefined {
+      if (didHitMemoryLimit(quickjs)) return resourceLimitFor(limits, "memory");
+      try {
+        const probe = vm.newString("x".repeat(256));
+        const ok = vm.typeof(probe) === "string";
+        drop(probe);
+        if (!ok) return resourceLimitFor(limits, "memory");
+      } catch (error) {
+        const mapped = vmFailure(error);
+        if (mapped instanceof CodeModeError) return mapped;
+        return resourceLimitFor(limits, "memory");
+      }
+      return undefined;
+    }
+
+    /**
+     * Read `key` from a thrown guest object. Going through `glue.readProp`
+     * lets QuickJS surface a stack overflow or out-of-memory inside a getter
+     * instead of silently swallowing `JS_EXCEPTION`.
+     */
+    function readString(
+      handle: QuickJSHandle,
+      key: QuickJSHandle,
+    ): string | CodeModeError | undefined {
+      try {
+        if (!glue) return rawStringProp(handle, key);
+        const result = vm.callFunction(glue.readProp, vm.undefined, handle, key);
+        if (result.error) {
+          try {
+            if (isCancelled()) return halted()!;
+            if (fatal) return fatal;
+            const stop = halted();
+            if (stop) return stop;
+            if (vm.sameValue(result.error, vm.null)) return oomFromNull();
+            if (vm.typeof(result.error) === "object") {
+              const name = rawStringProp(result.error, nameKey);
+              const message = rawStringProp(result.error, messageKey);
+              const limit = name === "InternalError" && message
+                ? ENGINE_LIMITS.get(message)
+                : undefined;
+              if (limit) return resourceLimitFor(limits, limit);
+            }
+            return undefined;
+          } finally {
+            drop(result.error);
+          }
+        }
         try {
-          return vm.typeof(value) === "string" ? vm.getString(value) : undefined;
+          return vm.typeof(result.value) === "string" ? vm.getString(result.value) : undefined;
         } finally {
-          value.dispose();
+          drop(result.value);
         }
       } catch (error) {
         // Reading a property runs guest code: a getter can overflow the host's
-        // stack inside the engine, which is a fault like any other.
-        const trap = trapped(error);
-        if (trap) throw trap;
+        // stack or trigger a WASM memory limit inside the engine.
+        const mapped = vmFailure(error);
+        if (mapped instanceof CodeModeError) {
+          if (faulted) throw mapped;
+          return mapped;
+        }
         return undefined;
+      }
+    }
+
+    /**
+     * The host error this very object was built for. Only an object the
+     * sandbox built has one; the lookup runs none of the program's code.
+     */
+    function issuedError(handle: QuickJSHandle): CodeModeError | undefined {
+      if (!glue) return undefined;
+      let found: ReturnType<typeof vm.callFunction>;
+      try {
+        found = vm.callFunction(glue.fieldsOf, vm.undefined, handle);
+      } catch (error) {
+        const mapped = vmFailure(error);
+        if (mapped instanceof CodeModeError) {
+          if (faulted) throw mapped;
+          return mapped;
+        }
+        throw error;
+      }
+      if (found.error) {
+        drop(found.error);
+        return undefined;
+      }
+      try {
+        if (vm.typeof(found.value) !== "string") return undefined;
+        const text = vm.getString(found.value);
+        // Serialized fields JSON is never empty: empty means QuickJS ran out of memory reading it.
+        if (!text) return resourceLimitFor(limits, "memory");
+        return codeModeErrorFromFields(JSON.parse(text));
+      } finally {
+        drop(found.value);
       }
     }
 
@@ -559,34 +857,32 @@ export async function runVm(options: RunVmOptions): Promise<unknown> {
     /**
      * What a value thrown inside the guest is: an error of the sandbox (a
      * stop, a limit, an error the host had handed to the program), or the
-     * program's own, by its name and message.
+     * program's own, by its name and message. A program can imitate the
+     * engine's limit errors, which are ordinary objects: it then reports a
+     * limit it did not reach, in the sandbox's words, and gains nothing.
      */
     function thrownBy(handle: QuickJSHandle): CodeModeError | { name: string; message: string } {
+      if (isCancelled()) return halted()!;
+      if (fatal) return fatal;
       const stop = halted();
       if (stop) return stop;
       let name = "Error";
       let message = "";
+      if (vm.sameValue(handle, vm.null)) {
+        return oomFromNull() ?? { name, message };
+      }
       if (vm.typeof(handle) === "object") {
-        try {
-          const refHandle = vm.getProp(handle, "ref");
-          try {
-            if (vm.typeof(refHandle) === "number") {
-              // Only the very object the host created maps back to its record.
-              const record = records[vm.getNumber(refHandle)];
-              if (record && vm.sameValue(record.handle, handle)) return record.error;
-            }
-          } finally {
-            refHandle.dispose();
-          }
-        } catch (error) {
-          const trap = trapped(error);
-          if (trap) return trap;
-          // A hostile getter: fall through to an untyped guest error.
-        }
-        const guestName = readString(handle, "name");
+        const issued = issuedError(handle);
+        if (issued) return issued;
+        const guestName = readString(handle, nameKey);
+        if (guestName instanceof CodeModeError) return guestName;
         if (guestName && STANDARD_ERROR_NAMES.has(guestName)) name = guestName;
-        message = readString(handle, "message") ?? "";
+        const guestMessage = readString(handle, messageKey);
+        if (guestMessage instanceof CodeModeError) return guestMessage;
+        message = guestMessage ?? "";
         // Reading a property runs guest getters: they may have crossed the limits.
+        if (isCancelled()) return halted()!;
+        if (fatal) return fatal;
         const late = halted();
         if (late) return late;
       } else if (vm.typeof(handle) === "string") {
@@ -598,7 +894,8 @@ export async function runVm(options: RunVmOptions): Promise<unknown> {
     }
 
     const declare = keep(vm.newFunction("declare", (nameHandle, argsHandle) => {
-      // Only the surface script calls this, with a name of the table it was built from.
+      if (fatal) return { error: vm.null };
+      // Only the sandbox's own script calls this, with a name of the table it was built from.
       const operation = vm.getString(nameHandle);
       const declaration = surface.operations[operation];
       const budget = declaration.budget;
@@ -607,14 +904,14 @@ export async function runVm(options: RunVmOptions): Promise<unknown> {
       if (used >= limit) {
         const members = operationNames.filter((name) => surface.operations[name].budget === budget);
         return {
-          error: guestError(
+          error: refusal(
             new CodeModeError(
               "OPERATION_LIMIT",
               `A program can make at most ${limit} ${budget} calls (${listed(members)})`,
               "Make fewer calls per run, or split the work into several runs",
               { context: { budget, limit } },
             ),
-          ).dup(),
+          ),
         };
       }
       // The place is taken before the arguments are read: reading them runs
@@ -622,9 +919,9 @@ export async function runVm(options: RunVmOptions): Promise<unknown> {
       // refused here was not made, and gives its place back.
       spent.set(budget, used + 1);
       const release = () => spent.set(budget, spent.get(budget)! - 1);
-      let args: unknown;
+      let args: string;
       try {
-        args = readJson(
+        args = jsonText(
           argsHandle,
           () =>
             new CodeModeError(
@@ -634,141 +931,183 @@ export async function runVm(options: RunVmOptions): Promise<unknown> {
               { context: { operation, limit: limits.valueLength } },
             ),
           // An earlier result becomes a record that designates its call.
-          declaration.resultArguments === "reference" ? encodeReferences : undefined,
+          declaration.resultArguments === "reference" ? glue!.encode : undefined,
         );
       } catch (error) {
         release();
-        // After a fault the engine cannot be asked to build an error object:
-        // the program gets a plain exception, and the run ends with `fatal`.
-        if (faulted) throw error;
-        return { error: guestError(error as CodeModeError).dup() };
+        const mapped = vmFailure(error);
+        // After a fault or clean WASM OOM inside the callback, avoid letting a
+        // host error escape back into QuickJS FFI.
+        if (faulted) {
+          fatal ??= mapped instanceof CodeModeError ? mapped : faultCause;
+          return { error: vm.null };
+        }
+        if (!(mapped instanceof CodeModeError)) throw error;
+        return { error: refusal(mapped) };
       }
-      if (!Array.isArray(args)) {
+      // The text of a list opens with a bracket. Anything else means the
+      // program replaced how its arguments serialize.
+      if (!args.startsWith("[")) {
         release();
         return {
-          error: guestError(
+          error: refusal(
             new CodeModeError(
               "ARGUMENT_INVALID",
               `The arguments of ${namespace}.${operation} did not serialize as a list`,
               "Do not override Array.prototype.toJSON",
               { context: { operation } },
             ),
-          ).dup(),
+          ),
         };
       }
       const id = nextId++;
-      // Arguments are copied now, so later changes by the program do not reach the host.
-      declared.set(id, {
-        operation,
-        args: args as unknown[],
-        onCall: declaration.start === "on-call",
-      });
-      return vm.newNumber(id);
+      let idHandle: QuickJSHandle;
+      try {
+        idHandle = vm.newNumber(id);
+      } catch (error) {
+        release();
+        const mapped = vmFailure(error);
+        if (mapped instanceof CodeModeError) {
+          fatal ??= mapped;
+          return { error: vm.null };
+        }
+        throw error;
+      }
+      // The text is taken now, so later changes by the program do not reach the host.
+      declared.set(id, { operation, args, onCall: declaration.start === "on-call" });
+      return idHandle;
     }));
 
-    const start = keep(vm.newFunction("start", (idHandle) => {
-      // Only the surface script calls this, once for each id `declare` gave it.
+    const start = keep(vm.newFunction("start", (idHandle, resolveHandle, rejectHandle) => {
+      if (fatal) return vm.undefined;
+      // Only the sandbox's own script calls this, once for each id `declare`
+      // gave it, with the two functions that settle the promise of the call.
       const id = vm.getNumber(idHandle);
       const entry = declared.get(id)!;
       declared.delete(id);
-      const deferred = scope.manage(vm.newPromise());
+      const resolve = keep(resolveHandle.dup());
+      const reject = keep(rejectHandle.dup());
       const run = async () => {
         try {
           // Only the wait for the host is excluded from guest CPU time: credit it back
           // before QuickJS parses the result or runs the settlement.
           const before = performance.now();
-          let value: unknown;
+          let json: string;
           try {
-            value = await call(entry.operation, entry.args, id);
+            json = await call(entry.operation, entry.args, id);
           } finally {
             cpuDeadline += performance.now() - before;
           }
-          const result = toGuest(value, entry.operation);
-          if (register && value !== null && typeof value === "object") {
-            // The object the program is about to receive is the one it can designate later.
-            const registered = vm.callFunction(
-              register,
-              vm.undefined,
-              result,
-              keep(vm.newNumber(id)),
-            );
-            if (registered.error) {
-              // Freezing a large result can exhaust the engine's memory or stack:
-              // that is the program's resource limit, not a failure of the operation.
-              const failure = fromGuest(keep(registered.error));
-              if (failure.code !== "GUEST_ERROR") throw failure;
-              throw new Error("The host value could not be registered");
-            }
-            registered.value.dispose();
-          }
-          deferred.resolve(result);
+          // The program has finished: none of its code runs any more, and
+          // handing it a value would run some. A promise that resolves reads
+          // the `then` of its value, which the program may have left on a prototype.
+          if (finished) return;
+          // The object the program receives is the one it can designate later.
+          drop(inGuest(glue!.deliver, resolve, json, id));
         } catch (error) {
           const trap = trapped(error);
           if (trap) throw trap;
           if (faulted) throw fatal ?? error;
-          const failure = error instanceof CodeModeError
-            ? error
-            : operationFailed(namespace, entry.operation);
+          const failure = crossing(isWasmOom(error) ? resourceLimitFor(limits, "memory") : error) ??
+            operationFailed(namespace, entry.operation);
           // The program did not have to await this call, so it may never see a
           // rejection: the failure ends the run, before any later call is sent.
           // So does a failure to hand over the result of a call the host has
           // completed and cannot undo: the program must not be invited to repeat it.
-          if (entry.onCall || options.mustDeliver?.(id)) fatal = failure;
-          else deferred.reject(guestError(failure));
+          if (entry.onCall || finished || options.mustDeliver?.(id)) {
+            fatal ??= failure;
+            return;
+          }
+          try {
+            drop(inGuest(glue!.refuse, reject, ...shownAndFields(failure)));
+          } catch (unbuilt) {
+            // The engine has no room for the error either: the run ends with that limit.
+            const mapped = vmFailure(unbuilt);
+            if (!(mapped instanceof CodeModeError)) throw unbuilt;
+            fatal ??= mapped;
+          }
+        } finally {
+          drop(resolve);
+          drop(reject);
         }
       };
       pending.push({ id, ...entry, run });
-      return deferred.handle.dup();
+      return vm.undefined;
     }));
 
     vm.setProp(vm.global, "__declare", declare);
     vm.setProp(vm.global, "__start", start);
+    // For limits below the mandatory 16 MiB WASM floor, reserve the surplus C
+    // heap now so constants, guest glue and the program all observe `memoryBytes`.
+    releaseArena = capInitialArena(quickjs, limits.memoryBytes);
     // Each constant fits the value limit; together they may not, so only the VM's memory bounds them.
-    vm.setProp(vm.global, "__constants", decode(JSON.stringify(surface.constants ?? {})));
-    if (tracksResults) vm.setProp(vm.global, "__referenceKey", keep(vm.newString(referenceKey!)));
-    // The surface is built first, with the engine's own intrinsics: no program
-    // text has been evaluated yet, not even one that closes its wrapper early.
-    const built = vm.evalCode(
-      guestSurface(
-        operationNames.map((name) => [name, surface.operations[name].start === "on-call"] as const),
-      ),
-      "mcpview-code-mode-surface.js",
-      { type: "global" },
-    );
-    if (built.error) throw fromGuest(keep(built.error));
-    const glue = keep(built.value);
-    const surfaceObject = keep(vm.getProp(glue, "surface"));
-    if (tracksResults) {
-      register = keep(vm.getProp(glue, "register"));
-      callOf = keep(vm.getProp(glue, "callOf"));
-      encodeReferences = keep(vm.getProp(glue, "encode"));
+    vm.setProp(vm.global, "__constants", keep(guestString(constants)));
+    if (tracksResults) vm.setProp(vm.global, "__referenceKey", keep(guestString(referenceKey!)));
+    // The sandbox's own script runs first, with the engine's intrinsics: no
+    // program text has been evaluated yet, not even one that closes its wrapper early.
+    let built: ReturnType<typeof vm.evalCode>;
+    try {
+      built = vm.evalCode(
+        guestGlue(
+          operationNames.map((name) =>
+            [name, surface.operations[name].start === "on-call"] as const
+          ),
+        ),
+        "mcpview-code-mode-surface.js",
+        { type: "global" },
+      );
+    } catch (error) {
+      throw vmFailure(error);
     }
+    if (built.error) throw fromGuest(keep(built.error));
+    const made = keep(built.value);
+    const surfaceObject = keep(vm.getProp(made, "surface"));
+    glue = {
+      stringify: keep(vm.getProp(made, "stringify")),
+      encode: keep(vm.getProp(made, "encode")),
+      makeError: keep(vm.getProp(made, "makeError")),
+      fieldsOf: keep(vm.getProp(made, "fieldsOf")),
+      callOf: keep(vm.getProp(made, "callOf")),
+      deliver: keep(vm.getProp(made, "deliver")),
+      refuse: keep(vm.getProp(made, "refuse")),
+      readProp: keep(vm.getProp(made, "readProp")),
+    };
 
     /** The call whose result this very object is, when the surface reports returned results. */
     function returnedCall(handle: QuickJSHandle): number | undefined {
-      if (!callOf || surface.returnedResult !== "reference") return undefined;
-      const found = vm.callFunction(callOf, vm.undefined, handle);
+      if (!tracksResults || surface.returnedResult !== "reference") return undefined;
+      let found: ReturnType<typeof vm.callFunction>;
+      try {
+        found = vm.callFunction(glue!.callOf, vm.undefined, handle);
+      } catch (error) {
+        throw vmFailure(error);
+      }
       if (found.error) {
-        found.error.dispose();
+        drop(found.error);
         return undefined;
       }
       try {
         return vm.typeof(found.value) === "number" ? vm.getNumber(found.value) : undefined;
       } finally {
-        found.value.dispose();
+        drop(found.value);
       }
     }
 
-    const compiled = vm.evalCode(guestProgram(code, namespace), "mcpview-code-mode.js", {
-      type: "global",
-    });
+    let compiled: ReturnType<typeof vm.evalCode>;
+    try {
+      compiled = vm.evalCode(guestProgram(code, namespace), "mcpview-code-mode.js", {
+        type: "global",
+      });
+    } catch (error) {
+      throw vmFailure(error);
+    }
     if (compiled.error) throw fromGuest(keep(compiled.error));
     const program = keep(compiled.value);
     // A program that ends the wrapper itself gains nothing: what follows is
-    // evaluated at top level, where the sandbox left nothing. If that leaves
-    // something else than an async function here, the program is refused with
-    // a clear error. If it leaves another async function, that function runs
-    // in the program's place, with the same object or without it.
+    // evaluated at top level, where the sandbox left nothing. Whatever
+    // function that leaves here is called in the program's place, with the
+    // same object, and must return a promise like the wrapper does. Anything
+    // else is refused with a clear error.
     const notOneBody = () =>
       new CodeModeError(
         "RESULT_INVALID",
@@ -776,7 +1115,12 @@ export async function runVm(options: RunVmOptions): Promise<unknown> {
         "Send only the statements of the body, without closing it",
       );
     if (vm.typeof(program) !== "function") throw notOneBody();
-    const started = vm.callFunction(program, vm.undefined, surfaceObject);
+    let started: ReturnType<typeof vm.callFunction>;
+    try {
+      started = vm.callFunction(program, vm.undefined, surfaceObject);
+    } catch (error) {
+      throw vmFailure(error);
+    }
     if (started.error) throw fromGuest(keep(started.error));
     const promise = keep(started.value);
     const first = vm.getPromiseState(promise);
@@ -795,53 +1139,76 @@ export async function runVm(options: RunVmOptions): Promise<unknown> {
       }
     }
 
-    let result: { value: unknown } | { failure: unknown } | undefined;
+    /**
+     * What the program returned: the JSON text of its value. One that is not
+     * JSON is `invalid`, and waits for what the host says of unsent calls. A
+     * limit, a stop or a host error met while the value is read is recorded as
+     * `thrown` so any `"on-call"` operation queued while reading still runs
+     * before the run fails (and unsent awaited calls are skipped).
+     */
+    function returned(
+      settled: QuickJSHandle,
+    ):
+      | { json: string | undefined }
+      | { invalid: CodeModeError }
+      | { thrown: CodeModeError } {
+      const call = returnedCall(settled);
+      if (call !== undefined) return { json: JSON.stringify({ [referenceKey!]: call }) };
+      // Nothing returned is not a returned null: the host can tell them apart.
+      if (vm.typeof(settled) === "undefined") return { json: undefined };
+      const invalid = new CodeModeError(
+        "RESULT_INVALID",
+        `The program must return JSON within ${limits.valueLength} characters`,
+        "Return a small JSON summary",
+        { context: { limit: limits.valueLength } },
+      );
+      try {
+        return { json: jsonText(settled, () => invalid) };
+      } catch (failure) {
+        if (failure === invalid) return { invalid };
+        if (failure instanceof CodeModeError && !faulted) return { thrown: failure };
+        throw failure;
+      }
+    }
+
+    let outcome:
+      | { json: string | undefined }
+      | { invalid: CodeModeError }
+      | { thrown: CodeModeError }
+      | undefined;
     for (;;) {
+      if (isCancelled()) throw halted()!;
+      if (fatal) throw fatal;
       const stop = halted();
       if (stop) throw stop;
-      if (fatal) throw fatal;
       const state = vm.getPromiseState(promise);
       if (state.type !== "pending") {
-        const settled = state.type === "fulfilled" ? state.value : state.error;
         // The program has finished. None of its code runs any more, and no
         // call it left waiting is sent: a program cannot learn what became of
         // a call it did not wait for. A call of an operation that starts when
         // called was promised to the host when it was made: those still go,
         // in order, and a failure of one still ends the run.
-        const promised = nextPromisedCall();
-        if (promised) {
-          settled.dispose();
-          await promised.run();
-          continue;
-        }
-        keep(settled);
-        if (state.type === "rejected") throw fromGuest(settled);
-        // Serialize once, before the final checks: `toJSON` is the program's
-        // code and may make calls. Loop again so those are handled like the rest.
-        if (!result) {
-          // A failed serialization is kept, not thrown: what the program left
-          // unsent is judged first, then the failure is reported.
-          try {
-            const returned = returnedCall(settled);
-            result = {
-              value: returned !== undefined
-                ? { [referenceKey!]: returned }
-                // Nothing returned is not a returned null: the host can tell them apart.
-                : vm.typeof(settled) === "undefined"
-                ? undefined
-                : readJson(settled, () =>
-                  new CodeModeError(
-                    "RESULT_INVALID",
-                    `The program must return JSON within ${limits.valueLength} characters`,
-                    "Return a small JSON summary",
-                    { context: { limit: limits.valueLength } },
-                  )),
-            };
-          } catch (failure) {
-            result = { failure };
+        finished = true;
+        const settled = state.type === "fulfilled" ? state.value : state.error;
+        try {
+          const promised = nextPromisedCall();
+          if (promised) {
+            await promised.run();
+            continue;
           }
-          continue;
+          if (!outcome) {
+            // Taking what the program returned or threw reads its own objects:
+            // `toJSON` or a getter is the program's code, and may make calls.
+            // Loop again so those are handled like the rest.
+            outcome = state.type === "rejected"
+              ? { thrown: fromGuest(settled) }
+              : returned(settled);
+            continue;
+          }
+        } finally {
+          drop(settled);
         }
+        if ("thrown" in outcome) throw outcome.thrown;
         // What the program made and did not wait for, in the order it made them.
         const unsent = [
           ...[...declared].map(([id, { operation, args }]) => ({ id, operation, args })),
@@ -851,11 +1218,16 @@ export async function runVm(options: RunVmOptions): Promise<unknown> {
           if (!options.unsent) throw unawaitedOperation(namespace, unsent.length);
           await options.unsent(unsent);
         }
-        if ("failure" in result) throw result.failure;
-        return result.value;
+        if ("invalid" in outcome) throw outcome.invalid;
+        return outcome.json;
       }
       if (vm.runtime.hasPendingJob()) {
-        const job = vm.runtime.executePendingJobs(1);
+        let job: ReturnType<typeof vm.runtime.executePendingJobs>;
+        try {
+          job = vm.runtime.executePendingJobs(1);
+        } catch (error) {
+          throw vmFailure(error);
+        }
         if (job.error) throw fromGuest(keep(job.error));
       } else if (pending.length) {
         await pending.shift()!.run();
@@ -869,7 +1241,7 @@ export async function runVm(options: RunVmOptions): Promise<unknown> {
     }
   };
 
-  let value: unknown;
+  let value: string | undefined;
   let failure: { readonly error: unknown } | undefined;
   try {
     value = await drive();
@@ -884,9 +1256,13 @@ export async function runVm(options: RunVmOptions): Promise<unknown> {
     // An exception that is not ours came out of the engine: its state is unknown.
     faulted = true;
     if (isNativeStackOverflow(failure.error)) failure = { error: nativeStackExhausted() };
+    else if (isWasmMemoryTrap(failure.error) || isWasmOom(failure.error)) {
+      failure = { error: resourceLimitFor(limits, "memory") };
+    }
   }
   if (!faulted) {
     try {
+      releaseArena();
       scope.dispose();
     } catch {
       // The engine could not release the program: QuickJS aborts when a

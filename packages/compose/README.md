@@ -240,8 +240,10 @@ whether the run still succeeds. Isolation and coded errors work as for the chain
 the five resource limits of `SANDBOX_RESOURCE_LIMITS` (CPU time, wall time, memory, stack, value
 length); how many calls a program may make is set by the `budgets` of the surface, so a call count
 passed as a limit is refused. A host error cannot take a code the sandbox itself throws into a
-program, such as `OPERATION_FAILED`. A program that returns nothing gives `undefined`, not `null`.
-See [ADR 0007](docs/decision-records/0007-host-declared-sandbox-surface.md).
+program, such as `OPERATION_FAILED`. A `SandboxHostError` the program does not handle comes back as
+the host's own object; any other `CodeModeError` crosses by its fields, so the run rejects with an
+equal error. A program that returns nothing gives `undefined`, not `null`. See
+[ADR 0007](docs/decision-records/0007-host-declared-sandbox-surface.md).
 
 A host that is bundled into one file ships two more files next to its bundle. A bundler carries
 neither of them, because both are found by a URL at run time.
@@ -262,9 +264,17 @@ await runSandboxProgram(code, surface, invoke, signal, {
 });
 ```
 
-The second is the QuickJS WebAssembly file, `emscripten-module.wasm`. The engine library exports it
-as `@jitl/quickjs-wasmfile-release-sync/wasm`: copy that file next to the bundle, under the same
-name. It serves the main file and the worker.
+The second is the QuickJS WebAssembly file, `emscripten-module.wasm`: copy it next to the bundle,
+under the same name. It serves the main file and the worker. The file belongs to the engine library,
+which Compose depends on, so a build script finds it from Compose, one dependency at a time:
+
+```typescript
+import { createRequire } from "node:module";
+
+const fromCompose = createRequire(import.meta.resolve("@mcpview/compose/code-mode/sandbox"));
+const fromEngine = createRequire(fromCompose.resolve("quickjs-emscripten"));
+const wasm = fromEngine.resolve("@jitl/quickjs-wasmfile-release-sync/wasm");
+```
 
 Each mistake has its own answer, and nothing falls back to `inline`:
 
@@ -275,7 +285,8 @@ Each mistake has its own answer, and nothing falls back to `inline`:
 | The worker file never calls `serveSandboxWorker` | `SANDBOX_FAILED`, `context.worker: not-started`      |
 | `worker` is given with `isolation: "inline"`     | a `RangeError`, before anything runs                 |
 
-The last but one is reported only once the wall time of the program has passed (30 s by default), so
+Node reports the last but one at once: a worker with nothing to do ends by itself. Deno keeps such a
+worker alive, and reports it only once the wall time of the program has passed (30 s by default), so
 run one program at startup. `createSnippetChain` has no `worker` option: a bundled host of the chain
 still uses `isolation: "inline"`, and ships the `.wasm` file the same way.
 

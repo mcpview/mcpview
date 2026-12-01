@@ -1,21 +1,27 @@
 /**
- * Messages between the host and the Code Mode guest worker. Only JSON values
- * and one SharedArrayBuffer (the cancel flag) cross the boundary.
+ * Messages between the host and the Code Mode guest worker. Every value of a
+ * program crosses as JSON text, never as a tree of objects: copying a tree
+ * between threads has a nesting limit of its own, which the other isolation
+ * does not have. One SharedArrayBuffer crosses too: the cancel flag.
  *
  * @module code-mode/worker-protocol
  */
 
 import type { CodeModeErrorFields } from "./errors.ts";
-import type { HostErrorShown, SandboxResourceLimits, UnsentCall } from "./sandbox-core.ts";
-import type { SandboxSurface } from "./surface.ts";
+import type {
+  EncodedSurface,
+  HostErrorShown,
+  SandboxResourceLimits,
+  UnsentCall,
+} from "./sandbox-core.ts";
 
 /** Host to worker. */
 export type HostMessage =
   | {
     readonly type: "run";
     readonly code: string;
-    /** Plain data: a name, JSON constants and the table of operations. */
-    readonly surface: SandboxSurface;
+    /** Plain data: a name, the JSON text of each constant and the table of operations. */
+    readonly surface: EncodedSurface;
     readonly limits: SandboxResourceLimits;
     /** The key of the record that stands for an earlier result, when the surface uses references. */
     readonly referenceKey?: string;
@@ -70,9 +76,11 @@ export type GuestMessage =
     readonly type: "call";
     readonly id: number;
     readonly operation: string;
-    readonly args: unknown[];
+    /** The JSON text of the list of arguments. */
+    readonly args: string;
   }
   /** The program finished normally with calls it did not wait for: the host decides. */
   | { readonly type: "unsent"; readonly calls: UnsentCall[] }
-  | { readonly type: "done"; readonly value: unknown }
+  /** `json` is the JSON text of what the program returned; absent when it returned nothing. */
+  | { readonly type: "done"; readonly json?: string }
   | { readonly type: "fail"; readonly error: CodeModeErrorFields };
