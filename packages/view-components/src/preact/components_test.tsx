@@ -486,7 +486,10 @@ Deno.test("DataTable context gestures keep columns, explicit disclosures and nes
   const observed: string[] = [];
   const selected = new Set<string>();
   let acknowledge: (() => void) | undefined;
-  function draw(context = true) {
+  function draw(
+    context = true,
+    extra: { doubleClickDelayMs?: number; selectionMode?: boolean } = {},
+  ) {
     render(
       <DataTable
         label="Parts"
@@ -501,18 +504,21 @@ Deno.test("DataTable context gestures keep columns, explicit disclosures and nes
         contextSelection={context
           ? {
             labels: { selected: "Dans le contexte", unselected: "Hors contexte" },
+            selectionMode: extra.selectionMode,
+            onExitSelectionMode: () => observed.push("exit"),
+            doubleClickDelayMs: extra.doubleClickDelayMs,
             onToggle: (row) => {
               observed.push(`toggle:${row.id}`);
               acknowledge = () => {
                 if (!selected.delete(row.id)) selected.add(row.id);
-                draw();
+                draw(context, extra);
               };
             },
             onAdd: (rows) => {
               observed.push(`add:${rows.map((row) => row.id).join(",")}`);
               acknowledge = () => {
                 for (const row of rows) selected.add(row.id);
-                draw();
+                draw(context, extra);
               };
             },
           }
@@ -543,7 +549,8 @@ Deno.test("DataTable context gestures keep columns, explicit disclosures and nes
       }),
       fields,
     ) as unknown as Event);
-  const click = (element: Element, detail = 1) => dispatch(element, "click", { detail });
+  const click = (element: Element, detail = 1, init: Record<string, unknown> = {}) =>
+    dispatch(element, "click", { detail, ...init });
   const key = (element: Element, key: string, shiftKey = false) =>
     dispatch(element, "keydown", { key, shiftKey });
   const pointer = (element: EventTarget, type: string, clientX: number, clientY: number) =>
@@ -569,7 +576,7 @@ Deno.test("DataTable context gestures keep columns, explicit disclosures and nes
     const [a, b, c] = marks();
     const first = a.querySelector("td")!;
     const second = b.querySelector("td")!;
-    await test.step("uses its existing cells and controlled selection state", async () => {
+    await test.step("uses its existing cells and controlled selection state at 0 ms", () => {
       assertEquals(root.querySelectorAll("thead th").length, 2);
       assertEquals(marks().map((row) => row.cells?.length ?? row.querySelectorAll("td").length), [
         2,
@@ -579,10 +586,11 @@ Deno.test("DataTable context gestures keep columns, explicit disclosures and nes
       assertEquals(b.getAttribute("aria-keyshortcuts"), "Shift+Space");
       assertEquals(outline(), 0);
       click(first);
-      await settleClick();
       assertEquals(read(), ["disclose:a"]);
       click(second);
       click(second, 2);
+      assertEquals(read(), ["select:b", "select:b"]);
+      click(second, 1, { metaKey: true });
       assertEquals(read(), ["toggle:b"]);
       assertEquals(description(b), "Hors contexte");
       assertEquals(outline(), 0);
@@ -594,7 +602,8 @@ Deno.test("DataTable context gestures keep columns, explicit disclosures and nes
       key(b, "Enter");
       assertEquals(read(), ["select:b"]);
     });
-    await test.step("row clicks followed by explicit activation open once", async () => {
+    await test.step("legacy doubleClickDelayMs row clicks followed by explicit activation open once", async () => {
+      draw(true, { doubleClickDelayMs: 500 });
       const chevron = a.querySelector(".mcp-view-table-disclosure")!;
       click(first);
       // Linkedom runs ancestor capture listeners while bubbling. Deliver
@@ -609,6 +618,7 @@ Deno.test("DataTable context gestures keep columns, explicit disclosures and nes
       assertEquals(read(), ["select:b"]);
       await settleClick();
       assertEquals(read(), []);
+      draw();
     });
     await test.step("leaves explicit and nested controls independent", () => {
       click(a.querySelector(".mcp-view-table-disclosure")!, 0);
@@ -618,6 +628,19 @@ Deno.test("DataTable context gestures keep columns, explicit disclosures and nes
       click(b.querySelector('[role="button"]')!);
       assertEquals(read(), ["disclose:a", "nested:button", "nested:button", "nested:role"]);
       assertEquals(outline(), 1);
+    });
+    await test.step("selectionMode toggles rows on primary click and exits on Escape", () => {
+      draw(true, { selectionMode: true });
+      assertEquals(tbody.getAttribute("data-visual-selection-mode"), "true");
+      click(first);
+      click(second);
+      assertEquals(read(), ["toggle:a", "toggle:b"]);
+      click(a.querySelector("button:not(.mcp-view-table-disclosure)")!);
+      assertEquals(read(), ["nested:button"]);
+      key(b, "Escape");
+      assertEquals(read(), ["exit"]);
+      draw();
+      assertEquals(tbody.getAttribute("data-visual-selection-mode"), null);
     });
     await test.step("adds a rectangle as one callback and toggles in place with Shift+Space", () => {
       tbody.getBoundingClientRect = () => box(0, 0, 280, 120) as DOMRect;

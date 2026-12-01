@@ -193,24 +193,31 @@ Deno.test("the next preset first slides a compact neighbor on the same row, also
   assertEquals(kpi.style.gridRow, "1 / span 1");
   assertEquals(kpi.style.width, "640px");
 
-  // A compact first viewer keeps its native neighbor snug, both when the
-  // neighbor starts alongside it and when it returns from the row below.
+  // A compact or medium first viewer shares its row flexibly with an unchosen
+  // fluid neighbor, and returns it smoothly from row 2 when narrowed again.
   const stockOnly = new Map([[stock, 380]]);
   flow.layout(stockOnly);
   assertEquals(kpi.style.gridRow, "1 / span 1");
   assertEquals(kpi.style.marginLeft, "388px");
-  assertEquals(kpi.style.width, "606px");
+  assertEquals(kpi.style.width, "832px");
   stockOnly.set(stock, 640);
   flow.layout(stockOnly);
+  assertEquals(kpi.style.gridRow, "1 / span 1");
+  assertEquals(kpi.style.marginLeft, "34px");
+  assertEquals(kpi.style.width, "572px");
+  stockOnly.set(stock, 960);
+  flow.layout(stockOnly);
   assertEquals(kpi.style.gridRow, "2 / span 1");
+  assertEquals(kpi.style.width, "606px");
   stockOnly.set(stock, 380);
   flow.layout(stockOnly, { panel: stock, skeleton });
-  assertEquals(stock.style.width, "640px");
+  assertEquals(stock.style.width, "960px");
   assertEquals(kpi.style.gridRow, "1 / span 1");
   assertEquals(kpi.style.marginLeft, "388px");
+  assertEquals(kpi.style.width, "832px");
   flow.layout(stockOnly);
   assertEquals(kpi.style.marginLeft, "388px");
-  assertEquals(kpi.style.width, "606px");
+  assertEquals(kpi.style.width, "832px");
 });
 
 Deno.test("a drop can fill an authored gap while preserving the anchor and other areas in LTR and RTL", () => {
@@ -323,5 +330,228 @@ Deno.test("a drop can fill an authored gap while preserving the anchor and other
     assertEquals(c.style.gridRow, "2 / span 1");
     flow.reset();
     assertEquals(c.style.gridRow || "", "");
+  }
+});
+
+Deno.test("fluid unchosen panels flex beside chosen panels, wrap below their minimum width, and pack densely after reorder", () => {
+  const { document } = parseHTML(
+    '<main><section data-compose-panel data-compose-widths="380 640 960"></section>' +
+      '<section data-compose-panel data-compose-widths="380 640 960"></section></main>',
+  );
+  const container = document.querySelector("main")!;
+  const [list, get] = Array.from(container.querySelectorAll("section"));
+  list.style.order = "0";
+  get.style.order = "1";
+  Object.defineProperty(document, "defaultView", {
+    value: {
+      getComputedStyle: (el: Element) =>
+        el === container
+          ? {
+            direction: "ltr",
+            columnGap: "16px",
+            rowGap: "16px",
+            paddingLeft: "0",
+            paddingTop: "0",
+            gridTemplateColumns: "592px 592px",
+            gridTemplateRows: "260px",
+            gridTemplateAreas: "none",
+          }
+          : { minWidth: "0px" },
+    },
+  });
+  for (const prop of ["clientLeft", "clientTop", "scrollLeft", "scrollTop"]) {
+    Object.defineProperty(container, prop, { value: 0 });
+  }
+  const rect = (left: number, top: number, width: number, height: number) =>
+    ({ left, top, right: left + width, bottom: top + height, width, height }) as DOMRect;
+  container.getBoundingClientRect = () => rect(0, 0, 1200, 260);
+  const naturalSlot = (panel: HTMLElement) => Number(panel.style.order) === 0 ? 0 : 608;
+  list.getBoundingClientRect = () =>
+    rect(naturalSlot(list), 0, parseFloat(list.style.width) || 592, 260);
+  get.getBoundingClientRect = () =>
+    rect(naturalSlot(get), 0, parseFloat(get.style.width) || 592, 260);
+
+  const flow = createPanelReflow(container);
+
+  // Bug 1a: widening list to 640 keeps unchosen get on row 1, flexing into 544px.
+  flow.layout(new Map([[list, 640]]));
+  assertEquals(list.style.gridRow, "1 / span 1");
+  assertEquals(list.style.width, "640px");
+  assertEquals(get.style.gridRow, "1 / span 1");
+  assertEquals(get.style.width, "544px");
+  assertEquals(get.style.marginLeft, "48px");
+  assertEquals(flow.measureWidth(list, new Map()), 592);
+
+  // Bug 1b: widening list to 960 leaves only 224px (< 380px), wrapping get to row 2.
+  flow.layout(new Map([[list, 960]]));
+  assertEquals(list.style.gridRow, "1 / span 1");
+  assertEquals(get.style.gridRow, "2 / span 1");
+  assertEquals(get.style.marginLeft, "0px");
+
+  // Bug 1c: shrinking list to 380 expands unchosen get into the remaining 804px.
+  flow.layout(new Map([[list, 380]]));
+  assertEquals(list.style.gridRow, "1 / span 1");
+  assertEquals(get.style.gridRow, "1 / span 1");
+  assertEquals(get.style.width, "804px");
+  assertEquals(get.style.marginLeft, "396px");
+  assertEquals(flow.measureWidth(get, new Map([[list, 380]])), 804);
+
+  // Bug 3a: swap [get, list] with both at 640 packs densely with no column-1 hole.
+  list.style.order = "1";
+  get.style.order = "0";
+  flow.layout(new Map([[list, 640], [get, 640]]));
+  assertEquals(get.style.gridRow, "1 / span 1");
+  assertEquals(get.style.gridColumn, "1 / span 2");
+  assertEquals(get.style.marginLeft, "0px");
+  assertEquals(list.style.gridRow, "2 / span 1");
+  assertEquals(list.style.gridColumn, "1 / span 2");
+  assertEquals(list.style.marginLeft, "0px");
+
+  // Bug 3b: swap [get (unchosen), list (960)] puts get on row 1 col 1, list on row 2.
+  flow.layout(new Map([[list, 960]]));
+  assertEquals(get.style.gridRow, "1 / span 1");
+  assertEquals(get.style.gridColumn, "1 / span 1");
+  assertEquals(get.style.marginLeft, "0px");
+  assertEquals(list.style.gridRow, "2 / span 1");
+  assertEquals(list.style.gridColumn, "1 / span 2");
+  assertEquals(list.style.marginLeft, "0px");
+
+  // Bug 3c: swap [get (unchosen), list (640)] keeps both on row 1, get on left (544px).
+  flow.layout(new Map([[list, 640]]));
+  assertEquals(get.style.gridRow, "1 / span 1");
+  assertEquals(get.style.marginLeft, "0px");
+  assertEquals(get.style.width, "544px");
+  assertEquals(list.style.gridRow, "1 / span 1");
+  assertEquals(list.style.marginLeft, "560px");
+  assertEquals(list.style.width, "640px");
+});
+
+Deno.test("3-panel row packs unchosen siblings flexibly and preserves row structure when narrowed", () => {
+  const { document } = parseHTML(
+    "<main>" +
+      '<section data-compose-panel data-compose-widths="380 640 960"></section>'.repeat(3) +
+      "</main>",
+  );
+  const container = document.querySelector("main")!;
+  const [a, b, c] = Array.from(container.querySelectorAll("section"));
+  Object.defineProperty(document, "defaultView", {
+    value: {
+      getComputedStyle: (el: Element) =>
+        el === container
+          ? {
+            direction: "ltr",
+            columnGap: "16px",
+            rowGap: "16px",
+            paddingLeft: "0",
+            paddingTop: "0",
+            gridTemplateColumns: "389px 389px 389px",
+            gridTemplateRows: "220px",
+            gridTemplateAreas: "none",
+          }
+          : { minWidth: "0px" },
+    },
+  });
+  for (const prop of ["clientLeft", "clientTop", "scrollLeft", "scrollTop"]) {
+    Object.defineProperty(container, prop, { value: 0 });
+  }
+  const rect = (left: number, top: number, width: number) =>
+    ({ left, top, right: left + width, bottom: top + 220, width, height: 220 }) as DOMRect;
+  container.getBoundingClientRect = () => rect(0, 0, 1199);
+  a.getBoundingClientRect = () => rect(0, 0, 389);
+  b.getBoundingClientRect = () => rect(405, 0, 389);
+  c.getBoundingClientRect = () => rect(810, 0, 389);
+
+  const flow = createPanelReflow(container);
+  flow.layout(new Map([[a, 640]]));
+  assertEquals(b.style.gridRow, "1 / span 1");
+  assertEquals(b.style.width, "543px");
+  assertEquals(c.style.gridRow, "2 / span 1");
+
+  flow.layout(new Map([[a, 380]]));
+  assertEquals([a.style.gridRow, b.style.gridRow, c.style.gridRow], [
+    "1 / span 1",
+    "1 / span 1",
+    "1 / span 1",
+  ]);
+  assertEquals([a.style.width, b.style.width, c.style.width], ["380px", "393.5px", "393.5px"]);
+});
+
+Deno.test("dense named-area boards flex fluid neighbors, drop beside/below cleanly, and pack densely in LTR and RTL", () => {
+  for (const rtl of [false, true]) {
+    const { document } = parseHTML(
+      '<main><section data-compose-panel data-area="list" data-compose-widths="380 640 960"></section>' +
+        '<section data-compose-panel data-area="get" data-compose-widths="380 640 960"></section></main>',
+    );
+    const container = document.querySelector("main")!;
+    const [list, get] = Array.from(container.querySelectorAll("section"));
+    Object.defineProperty(document, "defaultView", {
+      value: {
+        getComputedStyle: (el: Element) =>
+          el === container
+            ? {
+              direction: rtl ? "rtl" : "ltr",
+              columnGap: "16px",
+              rowGap: "16px",
+              paddingLeft: "0",
+              paddingTop: "0",
+              gridTemplateColumns: "592px 592px",
+              gridTemplateRows: "240px",
+              gridTemplateAreas: '"list get"',
+            }
+            : { minWidth: "0px" },
+      },
+    });
+    for (const prop of ["clientLeft", "clientTop", "scrollLeft", "scrollTop"]) {
+      Object.defineProperty(container, prop, { value: 0 });
+    }
+    const bounds = (start: number, width: number) => {
+      const left = rtl ? 1200 - start - width : start;
+      return { left, right: left + width, width, top: 0, bottom: 240, height: 240 } as DOMRect;
+    };
+    container.getBoundingClientRect = () => bounds(0, 1200);
+    const areaStart = (panel: HTMLElement) => (panel.dataset.area === "list" ? 0 : 608);
+    list.getBoundingClientRect = () => bounds(areaStart(list), 592);
+    get.getBoundingClientRect = () => bounds(areaStart(get), 592);
+
+    const flow = createPanelReflow(container);
+    flow.layout(new Map([[list, 640]]));
+    assertEquals(list.style.gridRow, "1 / span 1");
+    assertEquals(get.style.gridRow, "1 / span 1");
+    assertEquals(get.style.width, "544px");
+
+    // Manual drop below and back beside an unchosen fluid sibling leaves no holes.
+    assertEquals(
+      flow.layout(
+        new Map([[list, 640]]),
+        undefined,
+        new Map([[list, { beside: get, side: "below" }]]),
+      ),
+      true,
+    );
+    assertEquals(get.style.gridRow, "1 / span 1");
+    assertEquals(get.style.marginLeft, "0px");
+    assertEquals(list.style.gridRow, "2 / span 1");
+    assertEquals(list.style.marginLeft, rtl ? "560px" : "0px");
+    assertEquals(
+      flow.layout(
+        new Map([[list, 640]]),
+        undefined,
+        new Map([[list, { beside: get, side: rtl ? "left" : "right" }]]),
+      ),
+      true,
+    );
+    assertEquals(get.style.gridRow, "1 / span 1");
+    assertEquals(get.style.width, "544px");
+    assertEquals(list.style.gridRow, "1 / span 1");
+    assertEquals(list.style.width, "640px");
+
+    // Swap areas with list at 960px: get takes row 1 col 1, list takes row 2 with no col-1 hole.
+    list.dataset.area = "get";
+    get.dataset.area = "list";
+    flow.layout(new Map([[list, 960]]));
+    assertEquals(get.style.gridRow, "1 / span 1");
+    assertEquals(get.style.marginLeft, "0px");
+    assertEquals(list.style.gridRow, "2 / span 1");
+    assertEquals(list.style.marginLeft, rtl ? "240px" : "0px");
   }
 });

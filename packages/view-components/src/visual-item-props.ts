@@ -7,15 +7,21 @@ export interface VisualItemPropsOptions {
     controls?: string;
   };
   /**
-   * Context pin state. Enables the toggle gestures (Shift+Space, double-click, long press).
-   * It is exposed as `data-visual-pinned`. An item with an `activation` opens a detail, so it is
-   * not a toggle button and never gets `aria-pressed`. An item without an `activation` is a true
-   * toggle button: Enter, Space and assistive-technology clicks toggle it and it exposes
-   * `aria-pressed`. A single pointer click does nothing; double-click and long press toggle.
+   * Context pin state. Enables the toggle gestures (Cmd/Ctrl+click, Shift+Space, long press,
+   * and primary click/Enter/Space in `selectionMode` or on pin-only items). It is exposed as
+   * `data-visual-pinned`. Outside `selectionMode`, an item with an `activation` opens a detail,
+   * so it is not a toggle button and omits `aria-pressed`; an item without an `activation` is a
+   * true toggle button and exposes `aria-pressed`. In `selectionMode`, any toggle-capable item
+   * toggles on primary action and exposes `aria-pressed`.
    */
   pinned?: boolean | "mixed";
   /** @deprecated Use `pinned`. */
   pressed?: boolean | "mixed";
+  /**
+   * When `true`, primary action toggles selection even if `activation` is defined, so
+   * `aria-pressed` is exposed for any toggle-capable item. Default `false`.
+   */
+  selectionMode?: boolean;
   /**
    * Id of a visually hidden element that states the pin status ("Pinned to context"). Emitted as
    * `aria-describedby` when the item can toggle; otherwise the property is omitted, so spreading
@@ -32,6 +38,7 @@ export function visualItemProps({
   activation,
   pinned,
   pressed,
+  selectionMode = false,
   pinnedStatusId,
   selectionStart,
 }: VisualItemPropsOptions): {
@@ -66,7 +73,7 @@ export function visualItemProps({
     "aria-expanded": activation?.expanded,
     "aria-controls": activation?.controls,
     title: activation?.label,
-    ...(canToggle && !activation ? { "aria-pressed": state } : {}),
+    ...(canToggle && (selectionMode || !activation) ? { "aria-pressed": state } : {}),
     ...(canToggle && pinnedStatusId !== undefined ? { "aria-describedby": pinnedStatusId } : {}),
   };
 }

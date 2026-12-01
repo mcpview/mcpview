@@ -109,3 +109,184 @@ Deno.test({
     });
   },
 });
+
+Deno.test({
+  name:
+    "useVisualItemGestures toggles selectionMode dynamically without breaking active marquee drag",
+  permissions: PERMISSIONS,
+  async fn() {
+    await withDocument((root) => {
+      const previousDOMRect = Object.getOwnPropertyDescriptor(globalThis, "DOMRect");
+      Object.defineProperty(globalThis, "DOMRect", {
+        configurable: true,
+        value: class {
+          constructor(
+            public x: number,
+            public y: number,
+            public width: number,
+            public height: number,
+          ) {
+            Object.assign(this, {
+              left: x,
+              top: y,
+              right: x + width,
+              bottom: y + height,
+            });
+          }
+        },
+      });
+      const observed: string[] = [];
+      const refs = new Set<unknown>();
+      function Probe({ selectionMode }: { selectionMode: boolean }) {
+        const ref = useVisualItemGestures<HTMLDivElement>({
+          selectionMode,
+          onExitSelectionMode: () => observed.push("exit"),
+          onActivate: (id) => observed.push(`activate:${id}`),
+          onToggle: (id) => observed.push(`toggle:${id}`),
+          onAdd: (ids) => observed.push(`add:${ids.join(",")}`),
+        });
+        refs.add(ref);
+        return (
+          <div ref={ref} data-visual-selection-surface="">
+            <button type="button" data-visual-item="a" data-visual-selection-start="">A</button>
+            <button type="button" data-visual-item="b" data-visual-selection-start="">B</button>
+          </div>
+        );
+      }
+      try {
+        render(<Probe selectionMode={false} />, root);
+        const container = root.querySelector("div")!;
+        const a = root.querySelector('[data-visual-item="a"]')!;
+        const b = root.querySelector('[data-visual-item="b"]')!;
+        let listenerChanges = 0;
+        const origAdd = container.addEventListener.bind(container);
+        const origRemove = container.removeEventListener.bind(container);
+        container.addEventListener = (...args: Parameters<Element["addEventListener"]>) => {
+          listenerChanges += 1;
+          return origAdd(...args);
+        };
+        container.removeEventListener = (...args: Parameters<Element["removeEventListener"]>) => {
+          listenerChanges += 1;
+          return origRemove(...args);
+        };
+        const rect = (x: number, y: number, w: number, h: number) =>
+          ({ x, y, width: w, height: h, left: x, top: y, right: x + w, bottom: y + h }) as DOMRect;
+        container.getBoundingClientRect = () => rect(0, 0, 200, 120);
+        a.getBoundingClientRect = () => rect(10, 10, 80, 30);
+        b.getBoundingClientRect = () => rect(10, 50, 80, 30);
+
+        assertEquals(container.getAttribute("data-visual-selection-mode"), null);
+        assertEquals(refs.size, 1);
+        send(a, "click", { detail: 1 });
+        assertEquals(observed.splice(0), ["activate:a"]);
+
+        // Start a marquee drag in default mode, toggle selectionMode mid-drag, and complete drag.
+        send(a, "pointerdown", {
+          button: 0,
+          clientX: 20,
+          clientY: 20,
+          pointerId: 1,
+          pointerType: "mouse",
+          isPrimary: true,
+        });
+        send(b, "pointermove", {
+          button: 0,
+          clientX: 60,
+          clientY: 65,
+          pointerId: 1,
+          pointerType: "mouse",
+          isPrimary: true,
+        });
+        render(<Probe selectionMode />, root);
+        assertEquals(container.getAttribute("data-visual-selection-mode"), "true");
+        assertEquals(refs.size, 1);
+        assertEquals(listenerChanges, 0);
+        send(b, "pointerup", {
+          button: 0,
+          clientX: 60,
+          clientY: 65,
+          pointerId: 1,
+          pointerType: "mouse",
+          isPrimary: true,
+        });
+        assertEquals(observed.splice(0), ["add:a,b"]);
+        // Trailing click from marquee release is suppressed.
+        send(a, "click", { detail: 1 });
+        assertEquals(observed.splice(0), []);
+
+        // Primary click now toggles at 0 ms, Escape exits selectionMode.
+        send(a, "pointerdown", {
+          button: 0,
+          clientX: 20,
+          clientY: 20,
+          pointerId: 1,
+          pointerType: "mouse",
+          isPrimary: true,
+        });
+        send(a, "pointerup", {
+          button: 0,
+          clientX: 20,
+          clientY: 20,
+          pointerId: 1,
+          pointerType: "mouse",
+          isPrimary: true,
+        });
+        send(a, "click", { detail: 1 });
+        assertEquals(observed.splice(0), ["toggle:a"]);
+        send(a, "keydown", { key: "Escape" });
+        assertEquals(observed.splice(0), ["exit"]);
+
+        // Switching back to false removes attribute and restores 0 ms activation.
+        render(<Probe selectionMode={false} />, root);
+        assertEquals(container.getAttribute("data-visual-selection-mode"), null);
+        assertEquals(refs.size, 1);
+        assertEquals(listenerChanges, 0);
+        send(a, "click", { detail: 1 });
+        assertEquals(observed.splice(0), ["activate:a"]);
+
+        // Re-entering selectionMode then unmounting cleans up the attribute.
+        render(<Probe selectionMode />, root);
+        assertEquals(container.getAttribute("data-visual-selection-mode"), "true");
+        render(null, root);
+        assertEquals(container.getAttribute("data-visual-selection-mode"), null);
+      } finally {
+        if (previousDOMRect) Object.defineProperty(globalThis, "DOMRect", previousDOMRect);
+        else Reflect.deleteProperty(globalThis, "DOMRect");
+      }
+    });
+  },
+});
+
+Deno.test({
+  name: "DataTable forwards selectionMode and onExitSelectionMode without setting aria-pressed",
+  permissions: PERMISSIONS,
+  async fn() {
+    await withDocument((root) => {
+      const observed: string[] = [];
+      render(
+        <DataTable
+          label="Parts"
+          rows={["a"]}
+          rowKey={(id) => id}
+          selected={() => true}
+          onSelect={(id) => observed.push(`select:${id}`)}
+          contextSelection={{
+            selectionMode: true,
+            onExitSelectionMode: () => observed.push("exit"),
+            onToggle: (id) => observed.push(`toggle:${id}`),
+          }}
+          columns={[{ id: "id", label: "Id", render: (id) => id }]}
+        />,
+        root,
+      );
+      const tbody = root.querySelector("tbody")!;
+      const row = tbody.querySelector("tr")!;
+      assertEquals(tbody.getAttribute("data-visual-selection-mode"), "true");
+      assertEquals(row.getAttribute("aria-pressed"), null);
+      send(row.querySelector("td")!, "click", { detail: 1 });
+      send(row, "keydown", { key: "Escape" });
+      assertEquals(observed.splice(0), ["toggle:a", "exit"]);
+      render(null, root);
+    });
+  },
+});

@@ -16,3 +16,17 @@ Deno.test("the standalone outline follows pinned items and keeps the aria-presse
   assert(compact.includes(`.${CONTEXT_ROW_OUTLINE}:is(`));
   assert(!compact.includes('[data-visual-pinned="false"]'));
 });
+
+Deno.test("selection mode styles visual items cleanly without violating CSS constraints", () => {
+  const compact = MCP_VIEW_CONTEXT_ROW_CSS.replace(/\s+/g, " ");
+  assert(
+    compact.includes(
+      '[data-visual-selection-mode="true"] [data-visual-item]:not([data-visual-no-toggle])',
+    ),
+  );
+  assert(compact.includes("cursor: pointer;"));
+  assert(compact.includes("user-select: none;"));
+  assert(compact.includes("user-select: text;"));
+  assert(!compact.includes(":root"));
+  assert(!compact.includes("--color-accent"));
+});

@@ -3,6 +3,8 @@
 import { assertEquals, assertStrictEquals } from "@std/assert";
 import { parseHTML } from "npm:linkedom@0.18.12";
 import { capturePanelLayout, restorePanelLayout } from "./panel-controls.js";
+import { createPanelReflow } from "./panel-reflow.js";
+import { installPanelResizing } from "./panel-resizing.js";
 import { installPanelMovement } from "./panel-movement.js";
 
 function board(markup: string) {
@@ -293,4 +295,130 @@ Deno.test("named template restores by stable panel identity when fresh area name
   assertEquals([panelA.dataset.area, panelB.dataset.area], ["right", "left"]);
   assertStrictEquals(panelA.querySelector("iframe"), frame);
   assertEquals(capturePanelLayout(fresh), snapshot);
+});
+
+Deno.test("swapping a widened panel onto a wrapped row-2 neighbor packs row 1 densely with no column-1 hole", () => {
+  const { document, Event, CustomEvent } = parseHTML(
+    "<html><body><main>" +
+      '<section data-compose-panel data-compose-panel-id="list" data-panel-label="List" data-compose-widths="380 640 960"><iframe></iframe></section>' +
+      '<section data-compose-panel data-compose-panel-id="get" data-panel-label="Get" data-compose-widths="380 640 960"><iframe></iframe></section>' +
+      "</main></body></html>",
+  );
+  const container = document.querySelector("main")!;
+  const [list, get] = Array.from(container.querySelectorAll<HTMLElement>("section"));
+  let frame: FrameRequestCallback | undefined;
+  Object.defineProperty(container, "clientWidth", { value: 1200 });
+  for (const prop of ["clientLeft", "clientTop", "scrollLeft", "scrollTop"]) {
+    Object.defineProperty(container, prop, { value: 0 });
+  }
+  Object.defineProperty(document, "defaultView", {
+    value: {
+      Event,
+      CustomEvent,
+      innerWidth: 1280,
+      addEventListener: () => {},
+      getComputedStyle: (el: Element) =>
+        el === container
+          ? {
+            display: "grid",
+            direction: "ltr",
+            columnGap: "16px",
+            rowGap: "16px",
+            paddingLeft: "0",
+            paddingRight: "0",
+            paddingTop: "0",
+            gridTemplateColumns: "592px 592px",
+            gridTemplateRows: "220px",
+            gridTemplateAreas: "none",
+          }
+          : { minWidth: "0px" },
+      ResizeObserver: class {
+        observe() {}
+        disconnect() {}
+      },
+      requestAnimationFrame: (fn: FrameRequestCallback) => {
+        frame = fn;
+        return 1;
+      },
+      cancelAnimationFrame: () => {
+        frame = undefined;
+      },
+    },
+  });
+  const rect = (left: number, top: number, width: number, height: number) =>
+    ({ left, top, right: left + width, bottom: top + height, width, height }) as DOMRect;
+  const rowOf = (panel: HTMLElement) =>
+    panel.style.gridRow?.startsWith("2")
+      ? 236
+      : (!panel.style.gridRow && Number(panel.style.order) === 1 && list.style.width === "960px")
+      ? 236
+      : 0;
+  const leftOf = (panel: HTMLElement) => {
+    if (panel.style.marginLeft) {
+      const colStart = panel.style.gridColumn?.startsWith("2") ? 608 : 0;
+      return colStart + parseFloat(panel.style.marginLeft);
+    }
+    return Number(panel.style.order) === 0 ? 0 : 608;
+  };
+  container.getBoundingClientRect = () => rect(0, 0, 1200, 456);
+  list.getBoundingClientRect = () =>
+    rect(leftOf(list), rowOf(list), parseFloat(list.style.width) || 592, 220);
+  get.getBoundingClientRect = () =>
+    rect(leftOf(get), rowOf(get), parseFloat(get.style.width) || 592, 220);
+
+  const ctrl = new AbortController();
+  const prevGlobalEvent = globalThis.Event;
+  const prevGlobalCustomEvent = globalThis.CustomEvent;
+  globalThis.Event = Event as typeof globalThis.Event;
+  globalThis.CustomEvent = CustomEvent as typeof globalThis.CustomEvent;
+  try {
+    installPanelMovement(container, ctrl.signal);
+    installPanelResizing(container, ctrl.signal, createPanelReflow);
+
+    // Widen list to 960px (pushes get to row 2).
+    const corner = list.querySelector<HTMLButtonElement>('[data-compose-corner="right"]')!;
+    corner.dispatchEvent(Object.assign(new Event("keydown"), { key: "End" }));
+    frame?.(0);
+    assertEquals(list.style.gridRow, "1 / span 1");
+    assertEquals(get.style.gridRow, "2 / span 1");
+
+    // Drag list's grip down onto get on row 2.
+    const grip = list.querySelector<HTMLButtonElement>("[data-compose-grip]")!;
+    grip.focus = () => {};
+    grip.setPointerCapture = () => {};
+    grip.hasPointerCapture = () => false;
+    const pointer = (type: string, x: number, y: number) =>
+      grip.dispatchEvent(Object.assign(new Event(type, { bubbles: true }), {
+        pointerId: 3,
+        button: 0,
+        isPrimary: true,
+        clientX: x,
+        clientY: y,
+      }));
+    pointer("pointerdown", 8, 8);
+    pointer("pointermove", 200, 320);
+    // Preview already places get in column 1 of row 1, list on row 2 (no blank col-1 hole).
+    assertEquals(get.style.gridRow, "1 / span 1");
+    assertEquals(get.style.marginLeft, "0px");
+    assertEquals(list.style.gridRow, "2 / span 1");
+    assertEquals(list.style.marginLeft, "0px");
+
+    pointer("pointerup", 200, 320);
+    frame?.(0);
+    assertEquals(get.style.gridRow, "1 / span 1");
+    assertEquals(get.style.gridColumn, "1 / span 1");
+    assertEquals(get.style.marginLeft, "0px");
+    assertEquals(list.style.gridRow, "2 / span 1");
+    assertEquals(list.style.marginLeft, "0px");
+    assertEquals(capturePanelLayout(container), {
+      version: 1,
+      order: ["get", "list"],
+      widths: [{ panel: "list", width: 960 }],
+      placements: [],
+    });
+    ctrl.abort();
+  } finally {
+    globalThis.Event = prevGlobalEvent;
+    globalThis.CustomEvent = prevGlobalCustomEvent;
+  }
 });

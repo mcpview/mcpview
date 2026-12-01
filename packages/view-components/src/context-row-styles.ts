@@ -99,4 +99,23 @@ tr[data-mcp-view-context-row="selected"] > td:only-child::after {
   background: none;
   border-inline: 2px solid var(--mcp-view-context-row-accent, var(--mcp-view-accent, Highlight));
 }
+
+[data-visual-selection-mode="true"] [data-visual-item]:not([data-visual-no-toggle]):not([disabled]):not([aria-disabled="true"]) {
+  cursor: pointer;
+  user-select: none;
+}
+
+[data-visual-selection-mode="true"] [data-visual-item]:is(input, textarea, [contenteditable="true"]),
+[data-visual-selection-mode="true"] [data-visual-item] :is(input, textarea, [contenteditable="true"]) {
+  user-select: text;
+}
+
+[data-visual-selection-mode="true"] [data-visual-item]:not([data-visual-no-toggle]):not([disabled]):not([aria-disabled="true"]):hover {
+  outline: 1px dashed color-mix(
+    in srgb,
+    var(--mcp-view-context-row-accent, var(--mcp-view-accent, Highlight)) 55%,
+    transparent
+  );
+  outline-offset: -1px;
+}
 `;

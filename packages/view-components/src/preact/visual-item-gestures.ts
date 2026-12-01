@@ -1,8 +1,9 @@
 import type { RefCallback } from "preact";
-import { useCallback, useRef } from "preact/hooks";
+import { useCallback, useLayoutEffect, useRef } from "preact/hooks";
 import {
   bindVisualItemGestures,
   resolveVisualItemGestureDelays,
+  syncSelectionModeAttribute,
   type VisualItemGestureOptions,
 } from "../visual-item-gestures.ts";
 
@@ -11,12 +12,21 @@ export function useVisualItemGestures<T extends Element = HTMLElement>(
   options: VisualItemGestureOptions,
 ): RefCallback<T> {
   const current = useRef(options);
+  const rootRef = useRef<T | null>(null);
   const detach = useRef<() => void>();
   resolveVisualItemGestureDelays(options);
   current.current = options;
+  const selectionMode = Boolean(options.selectionMode);
+
+  useLayoutEffect(() => {
+    if (rootRef.current) {
+      syncSelectionModeAttribute(rootRef.current, selectionMode);
+    }
+  }, [selectionMode]);
 
   return useCallback((root: T | null) => {
     detach.current?.();
+    rootRef.current = root;
     detach.current = root
       ? bindVisualItemGestures(root, {
         get onActivate() {
@@ -27,6 +37,12 @@ export function useVisualItemGestures<T extends Element = HTMLElement>(
         },
         get onAdd() {
           return current.current.onAdd;
+        },
+        get selectionMode() {
+          return current.current.selectionMode;
+        },
+        get onExitSelectionMode() {
+          return current.current.onExitSelectionMode;
         },
         get getItemBounds() {
           return current.current.getItemBounds;

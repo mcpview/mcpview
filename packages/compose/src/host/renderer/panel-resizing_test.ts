@@ -3,6 +3,7 @@
 import { assertEquals, assertStrictEquals, assertStringIncludes } from "@std/assert";
 import { parseHTML } from "npm:linkedom@0.18.12";
 import { capturePanelLayout, restorePanelLayout } from "./panel-snapshot.js";
+import { createPanelReflow } from "./panel-reflow.js";
 import { installPanelResizing } from "./panel-resizing.js";
 
 function board(options: { noWidths?: boolean } = {}) {
@@ -354,4 +355,167 @@ Deno.test("entering intrinsic layout recomputes committed placements", () => {
   const before = b.calls.length;
   b.fire(b.root, "compose-layout-intrinsic");
   assertEquals(b.calls.length, before + 1);
+});
+
+function fluidTwoColBoard(widths = "380 640 960") {
+  const { document, Event } = parseHTML(
+    `<main><section data-compose-panel data-compose-panel-id="list" data-panel-label="List" data-compose-widths="${widths}"><iframe></iframe></section>` +
+      `<section data-compose-panel data-compose-panel-id="get" data-panel-label="Get" data-compose-widths="${widths}"><iframe></iframe></section></main>`,
+  );
+  const root = document.querySelector("main")!;
+  const [list, get] = Array.from(root.querySelectorAll<HTMLElement>("section"));
+  list.style.order = "0";
+  get.style.order = "1";
+  const browserEvents = document.createElement("span");
+  let frame: FrameRequestCallback | undefined;
+  Object.defineProperty(root, "clientWidth", { value: 1200 });
+  for (const prop of ["clientLeft", "clientTop", "scrollLeft", "scrollTop"]) {
+    Object.defineProperty(root, prop, { value: 0 });
+  }
+  Object.defineProperty(document, "defaultView", {
+    value: {
+      Event,
+      innerWidth: 1280,
+      addEventListener: browserEvents.addEventListener.bind(browserEvents),
+      getComputedStyle: (el: Element) =>
+        el === root
+          ? {
+            display: "grid",
+            direction: "ltr",
+            columnGap: "16px",
+            rowGap: "16px",
+            paddingLeft: "8px",
+            paddingRight: "8px",
+            paddingTop: "8px",
+            gridTemplateColumns: "584px 584px",
+            gridTemplateRows: "260px",
+            gridTemplateAreas: "none",
+          }
+          : { minWidth: "0px" },
+      ResizeObserver: class {
+        observe() {}
+        disconnect() {}
+      },
+      requestAnimationFrame: (fn: FrameRequestCallback) => {
+        frame = fn;
+        return 1;
+      },
+      cancelAnimationFrame: () => {
+        frame = undefined;
+      },
+    },
+  });
+  const rect = (left: number, top: number, width: number) =>
+    ({ left, top, right: left + width, bottom: top + 260, width, height: 260 }) as DOMRect;
+  root.getBoundingClientRect = () => rect(0, 0, 1200);
+  const posLeft = (panel: HTMLElement) => {
+    const col = Number(panel.style.order) === 0 ? 8 : 608;
+    return panel.style.marginLeft ? col + parseFloat(panel.style.marginLeft) : col;
+  };
+  list.getBoundingClientRect = () => rect(posLeft(list), 8, parseFloat(list.style.width) || 584);
+  get.getBoundingClientRect = () => rect(posLeft(get), 8, parseFloat(get.style.width) || 584);
+
+  const ctrl = new AbortController();
+  installPanelResizing(root, ctrl.signal, createPanelReflow);
+  const grip = (panel: HTMLElement) =>
+    panel.querySelector<HTMLButtonElement>('[data-compose-corner="right"]')!;
+  for (const panel of [list, get]) {
+    const g = grip(panel);
+    if (g) {
+      g.focus = () => {};
+      g.setPointerCapture = () => {};
+      g.hasPointerCapture = () => false;
+    }
+  }
+  const fire = (el: HTMLElement, type: string, props: object = {}) =>
+    el.dispatchEvent(Object.assign(new Event(type), props));
+  const pointer = (panel: HTMLElement, type: string, x: number, y = 100) =>
+    fire(grip(panel), type, { isPrimary: true, button: 0, pointerId: 9, clientX: x, clientY: y });
+  const key = (panel: HTMLElement, k: string) => {
+    fire(grip(panel), "keydown", { key: k });
+    frame?.(0);
+  };
+  return { root, list, get, grip, pointer, key, flush: () => frame?.(0), ctrl };
+}
+
+Deno.test("shrinking a widened fluid panel restores its natural auto width on drag and keyboard", () => {
+  const b = fluidTwoColBoard();
+  const preview = () => b.root.querySelector<HTMLElement>("[data-compose-resize-preview]");
+
+  // Step 1: Drag outward +60px from natural 584px -> commits 640px, get flexes to 528px.
+  b.pointer(b.list, "pointerdown", 580);
+  b.pointer(b.list, "pointermove", 640);
+  assertEquals(preview()?.style.width, "640px");
+  b.pointer(b.list, "pointerup", 640);
+  b.flush();
+  assertEquals(b.list.style.width, "640px");
+  assertEquals(b.get.style.gridRow, "1 / span 1");
+  assertEquals(b.get.style.width, "528px");
+  assertEquals(capturePanelLayout(b.root)?.widths, [{ panel: "list", width: 640 }]);
+
+  // Step 2: Drag left -91px from 640px -> snaps cleanly to auto (584px), clearing choice.
+  b.pointer(b.list, "pointerdown", 635);
+  b.pointer(b.list, "pointermove", 544);
+  assertEquals(preview()?.style.width, "584px");
+  b.pointer(b.list, "pointerup", 544);
+  b.flush();
+  assertEquals(b.list.style.width || "", "");
+  assertEquals(b.get.style.width || "", "");
+  assertEquals(b.root.querySelector('[role="status"]')?.textContent, "List width auto.");
+  assertEquals(capturePanelLayout(b.root)?.widths, []);
+
+  // Step 3: Commit 640px again, then drag further left past auto/380 midpoint -> 380px.
+  b.key(b.list, "ArrowRight");
+  assertEquals(b.list.style.width, "640px");
+  b.pointer(b.list, "pointerdown", 635);
+  b.pointer(b.list, "pointermove", 450); // dx = -185 < -164 midpoint-hysteresis -> 380px
+  assertEquals(preview()?.style.width, "380px");
+  b.pointer(b.list, "pointerup", 450);
+  b.flush();
+  assertEquals(b.list.style.width, "380px");
+  assertEquals(b.get.style.width, "788px");
+
+  // Step 4: Keyboard ArrowRight from 380px returns to auto (584px), then 640px, ArrowLeft -> auto.
+  b.key(b.list, "ArrowRight");
+  assertEquals(capturePanelLayout(b.root)?.widths, []);
+  b.key(b.list, "ArrowRight");
+  assertEquals(capturePanelLayout(b.root)?.widths, [{ panel: "list", width: 640 }]);
+  b.key(b.list, "ArrowLeft");
+  assertEquals(capturePanelLayout(b.root)?.widths, []);
+
+  // Step 5: Restoring a committed choice still allows dragging back to auto.
+  const fresh = fluidTwoColBoard();
+  assertEquals(
+    restorePanelLayout(fresh.root, {
+      version: 1,
+      order: ["list", "get"],
+      widths: [{ panel: "list", width: 640 }],
+      placements: [],
+    }),
+    true,
+  );
+  fresh.flush();
+  assertEquals(fresh.list.style.width, "640px");
+  fresh.pointer(fresh.list, "pointerdown", 635);
+  fresh.pointer(fresh.list, "pointermove", 544);
+  assertEquals(
+    fresh.root.querySelector<HTMLElement>("[data-compose-resize-preview]")?.style.width,
+    "584px",
+  );
+  fresh.pointer(fresh.list, "pointerup", 544);
+  assertEquals(capturePanelLayout(fresh.root)?.widths, []);
+
+  b.ctrl.abort();
+  fresh.ctrl.abort();
+});
+
+Deno.test("a single declared option keeps its handle after committing so the user can return to auto", () => {
+  const b = fluidTwoColBoard("640");
+  b.key(b.list, "ArrowRight");
+  assertEquals(b.list.style.width, "640px");
+  assertEquals(Boolean(b.grip(b.list)), true);
+  b.key(b.list, "ArrowLeft");
+  assertEquals(b.list.style.width || "", "");
+  assertEquals(capturePanelLayout(b.root)?.widths, []);
+  b.ctrl.abort();
 });
