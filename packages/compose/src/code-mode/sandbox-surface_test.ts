@@ -331,7 +331,7 @@ for (const isolation of ["worker", "inline"] as SandboxIsolation[]) {
     );
     const wall = await codeOf(
       run("return await erp.call('slow');", () => new Promise(() => {}), {
-        limits: { wallMs: 100 },
+        limits: { wallMs: 400 },
       }),
     );
     assertEquals([wall.code, wall.recovery], ["TIME_LIMIT", "Split the work into several runs"]);

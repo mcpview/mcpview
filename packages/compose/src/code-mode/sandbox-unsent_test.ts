@@ -139,7 +139,7 @@ for (const isolation of ["worker", "inline"] as SandboxIsolation[]) {
     const code = "erp.call('write').then(() => {}); return 'ok';";
     const never = () => new Promise<void>(() => {});
     const timed = await failure(
-      run(code, invoke, { onUnsentCalls: never, limits: { wallMs: 200 } }),
+      run(code, invoke, { onUnsentCalls: never, limits: { wallMs: 400 } }),
     );
     assertEquals([timed.code, timed.context.limit], ["TIME_LIMIT", "wall"]);
     const controller = new AbortController();

@@ -270,9 +270,9 @@ for (const isolation of ["worker", "inline"] as SandboxIsolation[]) {
 
   Deno.test(`${isolation}: a finite computation past the wall limit does not succeed`, async () => {
     const error = await codeOf(run(
-      "let x = 0; for (let i = 0; i < 4e6; i++) x += i % 7; return x;",
+      "let x = 0; for (let i = 0; i < 3e7; i++) x += i % 7; return x;",
       echo,
-      { limits: { wallMs: 20, cpuMs: 10_000 } },
+      { limits: { wallMs: 400, cpuMs: 10_000 } },
     ));
     assertEquals([error.code, error.context.limit], ["TIME_LIMIT", "wall"]);
   });
@@ -292,7 +292,7 @@ for (const isolation of ["worker", "inline"] as SandboxIsolation[]) {
     const wall = await codeOf(run(
       "await api.runSnippet('p','hang',{});",
       () => new Promise(() => {}),
-      { limits: { wallMs: 200 } },
+      { limits: { wallMs: 400 } },
     ));
     assertEquals([wall.code, wall.context.limit], ["TIME_LIMIT", "wall"]);
   });

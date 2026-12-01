@@ -476,7 +476,7 @@ for (const isolation of ["worker", "inline"] as SandboxIsolation[]) {
     // not fire, and stopping the clock for the call must not hide that.
     const { sent, invoke } = recorder((_operation, args) => {
       if (args[0] === "first") {
-        const until = performance.now() + 160;
+        const until = performance.now() + 650;
         queueMicrotask(() => {
           while (performance.now() < until) { /* the host is busy */ }
         });
@@ -485,7 +485,7 @@ for (const isolation of ["worker", "inline"] as SandboxIsolation[]) {
     });
     const error = await failure(
       run(`await erp.call("first"); await erp.call("write"); return "written";`, invoke, {
-        limits: { wallMs: 80 },
+        limits: { wallMs: 500 },
         irreversible: (_operation, args) => args[0] === "write",
       }),
     );
@@ -496,9 +496,9 @@ for (const isolation of ["worker", "inline"] as SandboxIsolation[]) {
     const { sent, invoke } = recorder();
     const error = await failure(
       run(`await erp.call("write"); return "written";`, invoke, {
-        limits: { wallMs: 60 },
+        limits: { wallMs: 400 },
         irreversible: () => {
-          const until = performance.now() + 120;
+          const until = performance.now() + 550;
           while (performance.now() < until) { /* a slow predicate */ }
           return true;
         },
@@ -664,11 +664,11 @@ Deno.test("worker: a run that ended leaves no wall timer behind, even with an ir
   const value = await runSandboxProgram("return 1;", surface, invoke, undefined, {
     isolation: "worker",
     worker: new URL("../../tests/fixtures/early-done-worker.ts", import.meta.url),
-    limits: { wallMs: 150 },
+    limits: { wallMs: 600 },
     irreversible: () => true,
   });
   assertEquals(value, "early");
   release!();
-  await new Promise((resolve) => setTimeout(resolve, 300));
+  await new Promise((resolve) => setTimeout(resolve, 750));
   assertEquals(aborted?.aborted, false);
 });
