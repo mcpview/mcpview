@@ -5,7 +5,7 @@ import {
   resolveSandboxLimits,
   runProgram,
   type SandboxIsolation,
-  type SandboxOptions,
+  type SnippetProgramOptions,
   untilAborted,
   waitForOperation,
 } from "./sandbox.ts";
@@ -24,7 +24,7 @@ for (const isolation of ["worker", "inline"] as SandboxIsolation[]) {
   const run = (
     code: string,
     invoke: Invoke = echo,
-    options: SandboxOptions = {},
+    options: SnippetProgramOptions = {},
     signal?: AbortSignal,
   ) => runProgram(code, { n: 21 }, invoke, signal, { isolation, ...options });
 
@@ -141,7 +141,7 @@ for (const isolation of ["worker", "inline"] as SandboxIsolation[]) {
     assertEquals(named.message.includes("SECRETNAME"), false);
   });
 
-  Deno.test(`${isolation}: a started call is committed even when Promise.race or a failed Promise.all moved on`, async () => {
+  Deno.test(`${isolation}: once the program has finished, a call it started but did not wait for is not sent`, async () => {
     const calls: string[] = [];
     const failing: Invoke = (_operation, args) => {
       calls.push((args as string[])[1]);
@@ -149,14 +149,18 @@ for (const isolation of ["worker", "inline"] as SandboxIsolation[]) {
         ? Promise.reject(new CodeModeError("PROVIDER_ERROR", "boom", "retry"))
         : Promise.resolve("ok");
     };
-    assertEquals(
-      await run(
+    // The first call fails the Promise.all, the program moves on and returns:
+    // the second was still waiting for its turn, and is never sent.
+    const abandoned = await codeOf(
+      run(
         "try { await Promise.all([api.runSnippet('p','boom',{}), api.runSnippet('p','two',{})]); } catch (e) { return e.code; }",
         failing,
       ),
-      "PROVIDER_ERROR",
     );
-    // The losing call of a race ran, in the order it was started, before the next one.
+    assertEquals([abandoned.code, abandoned.context.count], ["UNAWAITED_OPERATION", 1]);
+    assertEquals(calls, ["boom"]);
+    // While the program is still running, the loser of a race is sent in the
+    // order it was started, before the next call.
     calls.length = 0;
     assertEquals(
       await run(
@@ -166,33 +170,34 @@ for (const isolation of ["worker", "inline"] as SandboxIsolation[]) {
       "first",
     );
     assertEquals(calls, ["loser", "next"]);
-    // A race the program returns from still runs the started call before completing.
+    // A race the program returns from leaves the started call unsent.
     calls.length = 0;
-    assertEquals(
-      await run(
+    const raced = await codeOf(
+      run(
         "return await Promise.race([api.runSnippet('p','two',{}), Promise.resolve('first')]);",
         failing,
       ),
-      "first",
     );
-    assertEquals(calls, ["two"]);
+    assertEquals(raced.code, "UNAWAITED_OPERATION");
+    assertEquals(calls, []);
   });
 
-  Deno.test(`${isolation}: a call with a handler attached is started, so it runs before the program completes`, async () => {
+  Deno.test(`${isolation}: a call with a handler attached, that the program does not wait for, is not sent`, async () => {
     const calls: string[] = [];
     const invoke: Invoke = (_operation, args) => {
       calls.push((args as string[])[1]);
       return Promise.resolve(null);
     };
-    assertEquals(
-      await run("api.runSnippet('p','detached',{}).then(() => {}); return 1;", invoke),
-      1,
+    const detached = await codeOf(
+      run("api.runSnippet('p','detached',{}).then(() => {}); return 1;", invoke),
     );
-    assertEquals(calls, ["detached"]);
-    // A failing detached call does not change the completed program's result.
-    const failing: Invoke = () => Promise.reject(new CodeModeError("PROVIDER_ERROR", "x", "y"));
-    assertEquals(await run("api.runSnippet('p','d',{}).catch(() => {}); return 2;", failing), 2);
-    // A call that was never started still fails the program.
+    assertEquals(detached.code, "UNAWAITED_OPERATION");
+    const handled = await codeOf(
+      run("api.runSnippet('p','d',{}).catch(() => {}); return 2;", invoke),
+    );
+    assertEquals(handled.code, "UNAWAITED_OPERATION");
+    assertEquals(calls, []);
+    // A call that was never started fails the program the same way.
     const error = await codeOf(run("api.runSnippet('p','idle',{}); return 3;", invoke));
     assertEquals(error.code, "UNAWAITED_OPERATION");
   });
@@ -308,19 +313,19 @@ for (const isolation of ["worker", "inline"] as SandboxIsolation[]) {
     await assertRejects(() => run("return 1;", echo, {}, AbortSignal.abort()), DOMException);
   });
 
-  Deno.test(`${isolation}: a call started while the result is serialized still runs`, async () => {
+  Deno.test(`${isolation}: a call made while the result is serialized is not sent`, async () => {
     const calls: string[] = [];
     const record: Invoke = (_operation, args) => {
       calls.push((args as string[])[1]);
       return Promise.resolve(null);
     };
-    const value = await run(
+    const started = await codeOf(run(
       "return { toJSON() { api.runSnippet('p', 'save', {}).then(() => {}); return { ok: true }; } };",
       record,
-    );
-    assertEquals(value, { ok: true });
-    assertEquals(calls, ["save"]);
-    // A call that serialization declared but never started is still reported.
+    ));
+    assertEquals([started.code, started.context.count], ["UNAWAITED_OPERATION", 1]);
+    assertEquals(calls, []);
+    // A call that serialization made but never started is reported the same way.
     calls.length = 0;
     const error = await codeOf(run(
       "return { toJSON() { api.runSnippet('p', 'lost', {}); return 1; } };",

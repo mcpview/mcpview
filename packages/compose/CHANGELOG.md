@@ -5,6 +5,78 @@ documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- `@mcpview/compose/code-mode/sandbox`: the Code Mode sandbox for another package's own vocabulary.
+  `runSandboxProgram(code, surface, invoke, signal, options)` runs a program against a
+  `SandboxSurface` the host declares: the name of the object the program receives, JSON constants
+  and a closed table of operations with named budgets. Compose's chain declares `api` and its four
+  operations on the same sandbox. See ADR 0007.
+- Operation options: `start: "on-call"` sends a call as soon as the program makes it, and its
+  failure ends the run before any later call; `resultArguments: "reference"` passes an earlier
+  result as a `SandboxResultReference` to the call that produced it, and `returnedResult` set to
+  `"reference"` on the surface reports a returned result the same way. Results of such a surface are
+  frozen before the program receives them. The host callback receives an identifier with each call.
+- `SandboxHostError(code, message, recovery)`: an error in the host's own vocabulary. The program
+  reads it in a `catch`; if it does not handle it, the run rejects with the host's original object.
+  It cannot take a code the sandbox itself throws into a program, such as `OPERATION_FAILED`.
+- The `unbounded(operation, args)` option marks a call the wall limit must not abandon; the wall
+  clock stops while it runs.
+- The `onUnsentCalls(calls)` option: when a program finished normally with calls it did not wait
+  for, the host is told which ones, in the order they were made, and decides. It returns to let the
+  program's value stand, or throws to fail the run with its own error.
+- `SandboxResourceLimits`, `SANDBOX_RESOURCE_LIMITS` and `resolveSandboxResourceLimits`: the five
+  resource limits of a program (CPU time, wall time, memory, stack, value length), which the public
+  sandbox takes as `limits`. Call counts are the budgets of the surface; `SandboxLimits` and
+  `CODE_MODE_LIMITS` keep their shape for the chain.
+- `@mcpview/compose/code-mode/sandbox-worker` (`serveSandboxWorker`) and the `worker` option, for a
+  host bundled into one file: it ships the worker as a second file, whose entry calls
+  `serveSandboxWorker`, names that file in the option, and copies the engine's
+  `emscripten-module.wasm` next to its bundle. The README lists what each mistake fails with.
+- The build of the npm package now runs a program from the built package as ESM and as CommonJS, and
+  from an esbuild bundle with its worker and its `.wasm` file, and builds a browser-targeted bundle.
+  CI runs it for every change.
+
+### Changed
+
+- **Breaking:** once a program has finished, nothing more of it is sent. A call it started but did
+  not wait for (a handler attached without `await`, the loser of a `Promise.race`, the rest of a
+  `Promise.all` that failed early) is no longer run after the program: it is not sent, and the
+  program fails with `UNAWAITED_OPERATION`, like a call that was never started. Since 0.14.0 such a
+  call ran after the program had returned, where the program could not see whether it failed.
+  Migration: wait for every call, with `await`, `Promise.all`, or `Promise.allSettled` when one of
+  them may fail. The text of `UNAWAITED_OPERATION` now reads "did not wait for" and "were not sent".
+  This amends ADR 0006; see ADR 0007.
+- A call refused where it is written, for arguments that are not JSON, no longer counts against its
+  budget: it was not made.
+- An error of the sandbox raised while a result or an argument is serialized, such as the
+  `OPERATION_LIMIT` of a call a `toJSON` makes over the budget, is reported as itself. It was
+  replaced by `RESULT_INVALID` or `ARGUMENT_INVALID`.
+- A program reaches the object it receives and nothing else of the sandbox. Up to 0.14 it could read
+  `params` without `api.` and call the internal `declare` and `start` functions; a saved chain that
+  reads `params` directly must read `api.params`.
+- An engine that cannot be loaded, for example because its `.wasm` file is not readable, fails the
+  run with `SANDBOX_UNAVAILABLE` and a recovery that names the file. It was `SANDBOX_FAILED` with
+  the advice to run the program again.
+- The recovery texts of `OPERATION_LIMIT` and `TIME_LIMIT` say "several runs" where they named the
+  `execute` tool and the saved chain. The text of `OPERATION_LIMIT` for the board budget says "board
+  calls" where it said "board operations". Codes and contexts are unchanged.
+- In a program's own stack traces its first line is now line 2 of `mcpview-code-mode.js`. It was
+  line 25, after the sandbox's own setup code.
+
+### Fixed
+
+- Data nested a few thousand levels deep made the host's stack overflow inside the engine's native
+  JSON functions: the run ended as `SANDBOX_FAILED` and freeing the VM aborted. It now ends as
+  `RESOURCE_LIMIT` with `limit: "stack"`, and with `isolation: "inline"` the next program gets a
+  fresh engine module instead of the one left in an unknown state.
+- A program that made `code`, `recovery` or `context` read-only on `Error.prototype` turned every
+  error it was given, the host's or the sandbox's, into `SANDBOX_FAILED`. Errors handed to a program
+  are now built without going through the prototype.
+- With `isolation: "inline"`, a host result that the host itself cannot serialize is
+  `OPERATION_FAILED`, as it already was with `isolation: "worker"`. With `isolation: "worker"`, that
+  error now carries the same `context.operation` as inline.
+
 ## [0.14.1] - 2026-11-29
 
 ### Fixed

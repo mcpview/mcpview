@@ -12,7 +12,9 @@
     "./code-mode": "./code-mode.ts",
     "./code-mode/board": "./code-mode-board.ts",
     "./code-mode/layout": "./code-mode-layout.ts",
-    "./code-mode/layout-runs": "./code-mode-layout-runs.ts"
+    "./code-mode/layout-runs": "./code-mode-layout-runs.ts",
+    "./code-mode/sandbox": "./code-mode-sandbox.ts",
+    "./code-mode/sandbox-worker": "./code-mode-sandbox-worker.ts"
   },
   "publish": {
     "include": [
@@ -26,6 +28,8 @@
       "code-mode-board.ts",
       "code-mode-layout.ts",
       "code-mode-layout-runs.ts",
+      "code-mode-sandbox.ts",
+      "code-mode-sandbox-worker.ts",
       "README.md",
       "LICENSE"
     ],
@@ -36,7 +40,7 @@
   "tasks": {
     "build:npm": "deno run -A ../../../scripts/build-alias-npm.ts --target=@mcpview/compose --cjs",
     "test": "deno test --allow-read --allow-env mod_test.ts",
-    "check": "deno check mod.ts core.ts sdk.ts host.ts runtime.ts deploy.ts code-mode.ts code-mode-board.ts code-mode-layout.ts code-mode-layout-runs.ts mod_test.ts",
+    "check": "deno check mod.ts core.ts sdk.ts host.ts runtime.ts deploy.ts code-mode.ts code-mode-board.ts code-mode-layout.ts code-mode-layout-runs.ts code-mode-sandbox.ts code-mode-sandbox-worker.ts mod_test.ts",
     "lint": "deno lint",
     "fmt": "deno fmt",
     "publish:check": "deno publish --dry-run --allow-dirty",

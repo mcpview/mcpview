@@ -582,7 +582,7 @@ for (const isolation of ["worker", "inline"] as const) {
     assertEquals(called, false);
   });
 
-  Deno.test(`${isolation}: calls started by a failing toJSON still run before RESULT_INVALID`, async () => {
+  Deno.test(`${isolation}: a call made by a failing toJSON is not sent, and is reported before RESULT_INVALID`, async () => {
     let listed = 0;
     const run = createSnippetChain(
       new Map([["cad", {
@@ -603,8 +603,9 @@ for (const isolation of ["worker", "inline"] as const) {
         }),
       CodeModeError,
     );
-    assertEquals(error.code, "RESULT_INVALID");
-    assertEquals(listed, 1);
+    // The program had finished when its result was serialized: nothing more is sent.
+    assertEquals(error.code, "UNAWAITED_OPERATION");
+    assertEquals(listed, 0);
   });
 }
 

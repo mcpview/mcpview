@@ -7,6 +7,12 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `@casys/mcp-compose/code-mode/sandbox` and `@casys/mcp-compose/code-mode/sandbox-worker` mirror
+  the two new sub-paths of `@mcpview/compose`. Releasing them needs the dependency range raised to
+  the `@mcpview/compose` version that first ships those sub-paths.
+
 ## [0.14.0] - 2026-11-29
 
 ### Changed

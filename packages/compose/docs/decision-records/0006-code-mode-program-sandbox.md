@@ -2,7 +2,10 @@
 
 Date: 2026-11-29\
 Status: Accepted\
-Amends: ADR 0005 (A2UI boundary)
+Amends: ADR 0005 (A2UI boundary)\
+Amended by: ADR 0007 (the surface is declared by the host; the code of the worker is also a public
+sub-path; a host that calls the sandbox itself may name its own worker module; a started call is no
+longer committed: once the program has finished, nothing more is sent)
 
 ## Context
 
@@ -39,8 +42,10 @@ agent cannot act on.
 5. **Explicit operations.** Each api call is a lazy thenable: it reaches the host when the program
    starts it (awaits it or attaches a handler), in the order calls were started. A started call is
    committed, like an in-flight promise: it runs before the program completes, even if
-   `Promise.race` or a failed `Promise.all` moved on. A call that was never started never runs, and
-   the program fails with `UNAWAITED_OPERATION`. Budgets are counted when the call is made.
+   `Promise.race` or a failed `Promise.all` moved on. (Replaced by ADR 0007, decision 7: once the
+   program has finished, a call it did not wait for is not sent.) A call that was never started
+   never runs, and the program fails with `UNAWAITED_OPERATION`. Budgets are counted when the call
+   is made.
 6. **Errors.** Every failure is a `CodeModeError` with a stable code, a recovery hint and context,
    rendered as `[execute] CODE: detail. Recovery: hint.` Inside the program, failed calls throw an
    `Error` carrying the same fields. Errors the program throws itself map back to host records by an

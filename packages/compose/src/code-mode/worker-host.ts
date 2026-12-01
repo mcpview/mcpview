@@ -10,7 +10,14 @@
  */
 
 import { CodeModeError, codeModeErrorFromFields } from "./errors.ts";
-import { receiptTooLarge, type SandboxLimits } from "./sandbox-core.ts";
+import {
+  encodeHostValue,
+  HostErrorCarrier,
+  operationFailed,
+  type SandboxResourceLimits,
+  type UnsentCall,
+} from "./sandbox-core.ts";
+import type { SandboxSurface } from "./surface.ts";
 import type { GuestMessage, HostMessage } from "./worker-protocol.ts";
 
 /** Time a stopped guest has to report before the host gives up on it. */
@@ -35,7 +42,10 @@ function workerRuntime(scope: object = globalThis): WorkerRuntime | undefined {
  * Why worker isolation cannot run here, or undefined when it can. `scope` is the
  * global object to inspect.
  */
-export function workerIsolationUnavailable(scope: object = globalThis): string | undefined {
+export function workerIsolationUnavailable(
+  scope: object = globalThis,
+  worker: URL = guestUrl(),
+): string | undefined {
   if (typeof SharedArrayBuffer !== "function") return "SharedArrayBuffer is not available";
   const runtime = workerRuntime(scope);
   if (!runtime) return "Workers are not available in this runtime";
@@ -44,7 +54,7 @@ export function workerIsolationUnavailable(scope: object = globalThis): string |
   if (runtime === "node") {
     return nodeWorkerPermission((scope as { process?: NodeProcessLike }).process);
   }
-  return denoWorkerPermission();
+  return denoWorkerPermission(worker);
 }
 
 /** The part of `process` that tells whether Node's permission model allows workers. */
@@ -91,9 +101,9 @@ export function guestModulePermission(
 
 /**
  * A Deno worker inherits the host's permissions and must be able to load its module.
- * Only the module itself is checked: its siblings and the QuickJS WASM file are not.
+ * Only the module itself is checked: the modules it imports are not.
  */
-function denoWorkerPermission(): string | undefined {
+function denoWorkerPermission(url: URL): string | undefined {
   const deno = (globalThis as {
     Deno?: {
       permissions?: {
@@ -103,7 +113,6 @@ function denoWorkerPermission(): string | undefined {
   }).Deno;
   const query = deno?.permissions?.querySync;
   if (!query) return undefined;
-  const url = guestUrl();
   const descriptor = guestModulePermission(url);
   if (!descriptor) return undefined;
   try {
@@ -219,13 +228,14 @@ function importNodeBuiltin<T>(name: string): Promise<T> {
 async function spawn(
   onMessage: (message: GuestMessage) => void,
   onFailure: () => void,
+  url: URL,
 ): Promise<GuestPort> {
   if (workerRuntime() === "node") {
     const { Worker } = await importNodeBuiltin<typeof import("node:worker_threads")>(
       "worker_threads",
     );
     const process = (globalThis as { process?: NodeProcessLike }).process;
-    const worker = new Worker(guestUrl(), {
+    const worker = new Worker(url, {
       execArgv: nodeWorkerExecArgv(process?.execArgv ?? []),
       env: nodeWorkerEnv(process?.env ?? {}),
     });
@@ -240,7 +250,7 @@ async function spawn(
       },
     };
   }
-  const worker = new Worker(guestUrl(), { type: "module" });
+  const worker = new Worker(url, { type: "module" });
   worker.onmessage = (event: MessageEvent<GuestMessage>) => onMessage(event.data);
   worker.onerror = (event) => {
     event.preventDefault();
@@ -260,39 +270,36 @@ export function encodeReply(
   operation: string,
   value: unknown,
   valueLength: number,
+  namespace: string,
 ): HostMessage {
-  let json: string | undefined;
   try {
-    // Like the inline path, drop what JSON drops (functions, undefined).
-    json = JSON.stringify(value ?? null);
-  } catch {
-    json = undefined;
+    // The same rule as the inline path: one function decides what crosses.
+    const json = encodeHostValue(namespace, operation, value, valueLength);
+    return { type: "reply", id, ok: true, json };
+  } catch (error) {
+    return { type: "reply", id, ok: false, error: (error as CodeModeError).toJSON() };
   }
-  if (json === undefined) {
-    return {
-      type: "reply",
-      id,
-      ok: false,
-      error: new CodeModeError(
-        "OPERATION_FAILED",
-        `api.${operation} returned a value that is not JSON`,
-        "Return plain JSON from the host operation",
-      ).toJSON(),
-    };
-  }
-  if (json.length > valueLength) {
-    return { type: "reply", id, ok: false, error: receiptTooLarge(valueLength).toJSON() };
-  }
-  return { type: "reply", id, ok: true, json };
 }
 
 /** Inputs of {@link runInWorker}. */
 export interface WorkerRunInput {
   readonly code: string;
-  readonly params: Record<string, unknown>;
-  readonly limits: SandboxLimits;
-  /** Host operation for the guest. Rejections should be {@link CodeModeError}s. */
-  call(operation: string, args: unknown[]): Promise<unknown>;
+  /** What the program receives. Resolved by the caller, its constants already JSON. */
+  readonly surface: SandboxSurface;
+  readonly limits: SandboxResourceLimits;
+  /** Host operation for the guest; `id` identifies the call. Rejections should be {@link CodeModeError}s. */
+  call(operation: string, args: unknown[], id: number): Promise<unknown>;
+  /** The key of the record that stands for an earlier result, when the surface uses references. */
+  readonly referenceKey?: string;
+  /** The worker module to start instead of Compose's own, for a host that bundles its worker. */
+  readonly worker?: URL;
+  /** Called once the worker reported: from then on there is a guest to run the program. */
+  started?(): void;
+  /**
+   * Decide about the calls a program that finished normally did not wait for.
+   * Reject with a {@link CodeModeError} to fail the run.
+   */
+  unsent?(calls: UnsentCall[]): Promise<void>;
   /** Aborting stops the guest at its next interrupt check. */
   readonly signal: AbortSignal;
 }
@@ -311,6 +318,19 @@ export function workerSpawnFailure(error: unknown): CodeModeError {
   return sandboxFailed();
 }
 
+/**
+ * The error for a worker that loaded but never reported within the wall time
+ * of the program: no program ran, so this is no time limit of the program.
+ */
+export function workerNotStarted(wallMs: number): CodeModeError {
+  return new CodeModeError(
+    "SANDBOX_FAILED",
+    `The Code Mode worker did not start within ${wallMs} ms`,
+    'Check that the worker module loads and that its entry calls serveSandboxWorker, or configure isolation: "inline"',
+    { context: { worker: "not-started", ms: wallMs } },
+  );
+}
+
 function sandboxFailed(): CodeModeError {
   return new CodeModeError(
     "SANDBOX_FAILED",
@@ -326,7 +346,9 @@ function sandboxFailed(): CodeModeError {
  * @example
  * ```ts
  * const value = await runInWorker({
- *   code: "return 1 + 1;", params: {}, limits: CODE_MODE_LIMITS,
+ *   code: "return 1 + 1;",
+ *   surface: { namespace: "api", operations: {}, budgets: {} },
+ *   limits: SANDBOX_RESOURCE_LIMITS,
  *   call: () => Promise.reject(new Error("unused")), signal: new AbortController().signal,
  * });
  * ```
@@ -336,6 +358,8 @@ export function runInWorker(input: WorkerRunInput): Promise<unknown> {
   return new Promise((resolve, reject) => {
     let port: GuestPort | undefined;
     let settled = false;
+    /** True once the worker reported: there is a guest that may need time to stop. */
+    let ready = false;
     let grace: ReturnType<typeof setTimeout> | undefined;
     const finish = (outcome: () => void) => {
       if (settled) return;
@@ -346,6 +370,11 @@ export function runInWorker(input: WorkerRunInput): Promise<unknown> {
       port?.terminate();
     };
     function stop() {
+      if (!ready) {
+        // No guest to wait for: the worker never reported.
+        finish(() => reject(input.signal.reason));
+        return;
+      }
       Atomics.store(cancel, 0, 1);
       // A guest blocked in a host call is released by that call's own abort;
       // one stuck in a native operation gets a grace period, then is dropped.
@@ -385,14 +414,42 @@ export function runInWorker(input: WorkerRunInput): Promise<unknown> {
       }
       switch (message.type) {
         case "ready":
+          ready = true;
+          input.started?.();
           send({
             type: "run",
             code: input.code,
-            params: input.params,
+            surface: input.surface,
             limits: input.limits,
+            referenceKey: input.referenceKey,
+            asksAboutUnsent: input.unsent !== undefined,
             cancel: cancel.buffer as SharedArrayBuffer,
           });
           return;
+        case "unsent": {
+          // The guest asks only when the host said it decides.
+          const decide = input.unsent;
+          if (!decide) {
+            finish(() => reject(sandboxFailed()));
+            return;
+          }
+          decide(message.calls).then(
+            () => {
+              if (!settled) send({ type: "unsent-reply", ok: true });
+            },
+            (error) => {
+              if (settled) return;
+              if (error instanceof CodeModeError) {
+                send({
+                  type: "unsent-reply",
+                  ok: false,
+                  error: CodeModeError.prototype.toJSON.call(error),
+                });
+              } else finish(() => reject(sandboxFailed()));
+            },
+          );
+          return;
+        }
         case "call": {
           const { id } = message;
           // Building a reply runs host-controlled code (a provider error's own
@@ -405,23 +462,34 @@ export function runInWorker(input: WorkerRunInput): Promise<unknown> {
               finish(() => reject(sandboxFailed()));
             }
           };
-          input.call(message.operation, message.args).then(
+          input.call(message.operation, message.args, id).then(
             (value) =>
-              reply(() => encodeReply(id, message.operation, value, input.limits.valueLength)),
+              reply(() =>
+                encodeReply(
+                  id,
+                  message.operation,
+                  value,
+                  input.limits.valueLength,
+                  input.surface.namespace,
+                )
+              ),
             (error) =>
-              reply(() => ({
-                type: "reply",
-                id,
-                ok: false,
-                // The base serializer reads plain fields: a subclass cannot override it.
-                error: CodeModeError.prototype.toJSON.call(
-                  error instanceof CodeModeError ? error : new CodeModeError(
-                    "OPERATION_FAILED",
-                    `api.${message.operation} failed`,
-                    "Check the arguments, then retry once",
-                  ),
-                ),
-              })),
+              reply(() => {
+                // The worker rebuilds the carrier from the call it is waiting on.
+                if (error instanceof HostErrorCarrier) {
+                  return { type: "reply", id, ok: false, host: error.shown };
+                }
+                const failure = error instanceof CodeModeError
+                  ? error
+                  : operationFailed(input.surface.namespace, message.operation);
+                return {
+                  type: "reply",
+                  id,
+                  ok: false,
+                  // The base serializer reads plain fields: a subclass cannot override it.
+                  error: CodeModeError.prototype.toJSON.call(failure),
+                };
+              }),
           );
           return;
         }
@@ -434,7 +502,7 @@ export function runInWorker(input: WorkerRunInput): Promise<unknown> {
           return;
       }
     };
-    spawn(onMessage, () => finish(() => reject(sandboxFailed()))).then(
+    spawn(onMessage, () => finish(() => reject(sandboxFailed())), input.worker ?? guestUrl()).then(
       (spawned) => {
         if (settled) {
           spawned.terminate();

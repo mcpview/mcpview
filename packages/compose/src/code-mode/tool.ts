@@ -35,7 +35,7 @@ export function createSnippetExecuteTool(options: SnippetExecuteToolOptions): MC
       "Configured provider aliases: " + JSON.stringify(available) + ".",
       "await api.runSnippet(provider, name, input) returns a receipt {id, value}.",
       "Pass values between calls. Use await api.panel(receipt.id, optionalTitle) for each result to display, in display order. Return a JSON summary.",
-      "Await every api call (or pass them to Promise.all): a call that is never awaited does not run.",
+      "Await every api call (or pass them to Promise.all): a call the program has not waited for when it ends is not sent.",
       "A failed api call throws an Error with code, recovery and context; tool errors read [execute] CODE: detail. Recovery: hint.",
       ...(eventPorts.length
         ? [

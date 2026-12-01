@@ -127,18 +127,18 @@ cannot start the worker module. An unavailable isolation fails at configuration 
 permissions: grant read access to the `code-mode` directory of the package and to the QuickJS WASM
 file shipped with `quickjs-emscripten`. Loaded from JSR, the package directory needs import access
 to `jsr.io:443` instead, which Deno grants by default. Configuration only checks the worker module
-itself; a missing grant for the other files fails the first run with `SANDBOX_FAILED`, so run one
-program at startup to verify the setup. `CODE_MODE_LIMITS` gives the defaults: 2 s of guest CPU
-(host calls excluded), 30 s of wall time, 12 MiB of memory, 16 provider calls (`listSnippets`,
-`runSnippet`) and 48 board operations (`panel`, `sync`) per program. Pass `limits` to override some
-of them (`memoryBytes` must be at least 64 KiB and `stackBytes` at least 16 KiB, or configuration
-throws a `RangeError`). `valueLength` counts UTF-16 code units of the JSON text, not UTF-8 bytes.
-Under Node's permission model, workers need `--allow-worker`; without it configuration fails with
-`SANDBOX_UNAVAILABLE` (audit mode does not count). Browsers have no worker guest: a browser-targeted
-bundle must use `isolation: "inline"` (the default `"worker"` fails at configuration with
-`SANDBOX_UNAVAILABLE`); the Node worker adapter is loaded at run time, so bundlers do not resolve
-`node:worker_threads`. `NODE_OPTIONS` that a worker cannot start with (such as `--input-type`) are
-not passed to it either.
+itself: a missing grant for the modules it imports fails the first run with `SANDBOX_FAILED`, and
+one for the WASM file with `SANDBOX_UNAVAILABLE`, so run one program at startup to verify the setup.
+`CODE_MODE_LIMITS` gives the defaults: 2 s of guest CPU (host calls excluded), 30 s of wall time, 12
+MiB of memory, 16 provider calls (`listSnippets`, `runSnippet`) and 48 board operations (`panel`,
+`sync`) per program. Pass `limits` to override some of them (`memoryBytes` must be at least 64 KiB
+and `stackBytes` at least 16 KiB, or configuration throws a `RangeError`). `valueLength` counts
+UTF-16 code units of the JSON text, not UTF-8 bytes. Under Node's permission model, workers need
+`--allow-worker`; without it configuration fails with `SANDBOX_UNAVAILABLE` (audit mode does not
+count). Browsers have no worker guest: a browser-targeted bundle must use `isolation: "inline"` (the
+default `"worker"` fails at configuration with `SANDBOX_UNAVAILABLE`); the Node worker adapter is
+loaded at run time, so bundlers do not resolve `node:worker_threads`. `NODE_OPTIONS` that a worker
+cannot start with (such as `--input-type`) are not passed to it either.
 
 **Breaking change: calls dispatch in the order they are awaited.** A call reaches the provider when
 the program starts it, not where it is written. A program that stores
@@ -148,16 +148,18 @@ first; before, the provider received the write first. Await calls in the order t
 including in saved chains: edit any saved chain that relied on declaration order and save it again.
 
 Every api call is lazy: it reaches the host once the program starts it (awaits it or attaches a
-handler). A started call is committed like an in-flight promise and runs before the program
-completes, even if `Promise.race` moved on. A call the program never started never runs and the
-program fails with `UNAWAITED_OPERATION`; that check applies when the program returns, so a program
-that throws or stalls reports `GUEST_ERROR` or `GUEST_STALLED` instead. A provider call never starts
-after the wall limit has passed, and an exhausted CPU or wall limit wins over a guest error.
-Failures are `CodeModeError`s whose message reads `[execute] CODE: detail. Recovery: hint.`, so a
-host that forwards `error.message` keeps the code. Inside the program, a failed api call throws an
-`Error` with `code`, `recovery` and `context`. Once a provider call was dispatched, errors carry
-`effects: "possible"` and never repeat guest, provider or transport text. A program's result is
-serialized once at the end, and calls its `toJSON` starts are run before the program completes.
+handler), in its turn, since calls run one at a time. Once the program has finished, nothing more is
+sent: a call it made and did not wait for (never started, the loser of a `Promise.race`, the rest of
+a `Promise.all` that failed early) does not run, and the program fails with `UNAWAITED_OPERATION`.
+That check applies when the program returns, so a program that throws or stalls reports
+`GUEST_ERROR` or `GUEST_STALLED` instead. A provider call never starts after the wall limit has
+passed, and an exhausted CPU or wall limit wins over a guest error. Failures are `CodeModeError`s
+whose message reads `[execute] CODE: detail. Recovery: hint.`, so a host that forwards
+`error.message` keeps the code. Inside the program, a failed api call throws an `Error` with `code`,
+`recovery` and `context`. Once a provider call was dispatched, errors carry `effects: "possible"`
+and never repeat guest, provider or transport text. A program's result is serialized once at the
+end; a call its `toJSON` makes then is not sent either, and counts as one the program did not wait
+for.
 
 A caller abort is not a `CodeModeError`: once a provider was dispatched or a save confirmed,
 `execute` rejects with a `DOMException` (`AbortError`, or `TimeoutError` for a timeout) so a host
@@ -198,6 +200,83 @@ implemented ports in each `resolveView` result and call
 `emitSnippetBoardEvent(descriptor, sourceReceiptId, event, data, deliver)` with the active board
 descriptor. The board's `deliver(targetReceiptId, action, data)` callback handles the action
 locally. The target view owns validation of its action data.
+
+### Running your own surface in the sandbox
+
+The chain above gives a program `api` and four snippet operations. A server that wants the same
+sandbox for its own vocabulary declares the object the program receives and implements its
+operations in one callback:
+
+```typescript
+import { runSandboxProgram, SandboxHostError } from "@mcpview/compose/code-mode/sandbox";
+
+const total = await runSandboxProgram(
+  "const order = await shop.getOrder(shop.params.id); return order.total;",
+  {
+    namespace: "shop",
+    constants: { params: { id: 1042 } },
+    operations: { getOrder: { budget: "reads" } },
+    budgets: { reads: 12 },
+  },
+  async (operation, args) => {
+    const order = await findOrder(args[0]);
+    if (!order) {
+      // The program reads this code, message and recovery in its `catch`.
+      throw new SandboxHostError("ORDER_UNKNOWN", `No order ${args[0]}`, "List the orders first");
+    }
+    return order;
+  },
+);
+```
+
+Only JSON crosses into the program, and an operation the table does not declare does not exist in
+it. An operation can start as soon as it is called (`start: "on-call"`) and can receive an earlier
+result as a `SandboxResultReference` instead of a copy (`resultArguments: "reference"`), so the
+native result stays on the host. The `unbounded` option marks a call the wall limit must not
+abandon. `onUnsentCalls` hands the host the calls a finished program did not wait for, which were
+not sent, and lets it decide whether the run still succeeds. Isolation and coded errors work as for
+the chain. `limits` overrides the five resource limits of `SANDBOX_RESOURCE_LIMITS` (CPU time, wall
+time, memory, stack, value length); how many calls a program may make is set by the `budgets` of the
+surface, so a call count passed as a limit is refused. A host error cannot take a code the sandbox
+itself throws into a program, such as `OPERATION_FAILED`. A program that returns nothing gives
+`undefined`, not `null`. See
+[ADR 0007](docs/decision-records/0007-host-declared-sandbox-surface.md).
+
+A host that is bundled into one file ships two more files next to its bundle. A bundler carries
+neither of them, because both are found by a URL at run time.
+
+The first is its worker, which Compose can no longer find beside itself. The host writes the entry,
+bundles it as a second file and says where it is:
+
+```typescript
+// sandbox-worker.ts, bundled next to the main file
+import { serveSandboxWorker } from "@mcpview/compose/code-mode/sandbox-worker";
+
+serveSandboxWorker();
+```
+
+```typescript
+await runSandboxProgram(code, surface, invoke, signal, {
+  worker: new URL("./sandbox-worker.mjs", import.meta.url),
+});
+```
+
+The second is the QuickJS WebAssembly file, `emscripten-module.wasm`. The engine library exports it
+as `@jitl/quickjs-wasmfile-release-sync/wasm`: copy that file next to the bundle, under the same
+name. It serves the main file and the worker.
+
+Each mistake has its own answer, and nothing falls back to `inline`:
+
+| What is wrong                                    | The run fails with                                   |
+| ------------------------------------------------ | ---------------------------------------------------- |
+| The `.wasm` file is missing or unreadable        | `SANDBOX_UNAVAILABLE`, `context.unavailable: engine` |
+| The worker file is missing                       | `SANDBOX_FAILED`                                     |
+| The worker file never calls `serveSandboxWorker` | `SANDBOX_FAILED`, `context.worker: not-started`      |
+| `worker` is given with `isolation: "inline"`     | a `RangeError`, before anything runs                 |
+
+The last but one is reported only once the wall time of the program has passed (30 s by default), so
+run one program at startup. `createSnippetChain` has no `worker` option: a bundled host of the chain
+still uses `isolation: "inline"`, and ships the `.wasm` file the same way.
 
 ## MCP SDK compatibility
 

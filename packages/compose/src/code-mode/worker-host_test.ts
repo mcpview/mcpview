@@ -36,18 +36,24 @@ Deno.test("a Node worker only repeats options it can start with", () => {
 });
 
 Deno.test("a reply is bounded and JSON text before it crosses the worker boundary", () => {
-  assertEquals(encodeReply(1, "runSnippet", { a: [1, undefined] }, 100), {
+  assertEquals(encodeReply(1, "runSnippet", { a: [1, undefined] }, 100, "api"), {
     type: "reply",
     id: 1,
     ok: true,
     json: '{"a":[1,null]}',
   });
-  const big = encodeReply(2, "runSnippet", "x".repeat(500), 100);
-  assertEquals(big.type === "reply" && !big.ok && big.error.code, "RECEIPT_TOO_LARGE");
+  const big = encodeReply(2, "runSnippet", "x".repeat(500), 100, "api");
+  assertEquals(
+    big.type === "reply" && !big.ok && "error" in big && big.error.code,
+    "RECEIPT_TOO_LARGE",
+  );
   const cyclic: Record<string, unknown> = {};
   cyclic.self = cyclic;
-  const bad = encodeReply(3, "listSnippets", cyclic, 100);
-  assertEquals(bad.type === "reply" && !bad.ok && bad.error.code, "OPERATION_FAILED");
+  const bad = encodeReply(3, "listSnippets", cyclic, 100, "api");
+  assertEquals(
+    bad.type === "reply" && !bad.ok && "error" in bad && [bad.error.code, bad.error.context],
+    ["OPERATION_FAILED", { operation: "listSnippets" }],
+  );
 });
 
 Deno.test("Node's enforced permission model without --allow-worker makes worker isolation unavailable", () => {

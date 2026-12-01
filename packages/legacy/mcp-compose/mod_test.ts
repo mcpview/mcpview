@@ -19,6 +19,10 @@ import * as aliasLayout from "./code-mode-layout.ts";
 import * as targetLayout from "@mcpview/compose/code-mode/layout";
 import * as aliasLayoutRuns from "./code-mode-layout-runs.ts";
 import * as targetLayoutRuns from "@mcpview/compose/code-mode/layout-runs";
+import * as aliasSandbox from "./code-mode-sandbox.ts";
+import * as targetSandbox from "@mcpview/compose/code-mode/sandbox";
+import * as aliasSandboxWorker from "./code-mode-sandbox-worker.ts";
+import * as targetSandboxWorker from "@mcpview/compose/code-mode/sandbox-worker";
 
 Deno.test("@casys/mcp-compose declares the sub-paths of @mcpview/compose", async () => {
   await assertExportMapParity(
@@ -56,4 +60,10 @@ Deno.test("@casys/mcp-compose/code-mode/layout re-exports @mcpview/compose/code-
 });
 Deno.test("@casys/mcp-compose/code-mode/layout-runs re-exports @mcpview/compose/code-mode/layout-runs", () => {
   assertModuleParity("./code-mode/layout-runs", aliasLayoutRuns, targetLayoutRuns);
+});
+Deno.test("@casys/mcp-compose/code-mode/sandbox re-exports @mcpview/compose/code-mode/sandbox", () => {
+  assertModuleParity("./code-mode/sandbox", aliasSandbox, targetSandbox);
+});
+Deno.test("@casys/mcp-compose/code-mode/sandbox-worker re-exports @mcpview/compose/code-mode/sandbox-worker", () => {
+  assertModuleParity("./code-mode/sandbox-worker", aliasSandboxWorker, targetSandboxWorker);
 });
