@@ -5,7 +5,18 @@ All notable changes to `@casys/mcp-compose` will be documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project adheres
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.15.0] - 2026-12-01
+
+### Added
+
+- Re-export `./code-mode/sandbox` and `./code-mode/sandbox-worker` from `@mcpview/compose@^0.15.0`.
+
+### Changed
+
+- Follows `@mcpview/compose` 0.15.0: both the JSR and npm publications now depend on
+  `@mcpview/compose@^0.15.0`. Still a deprecated alias that re-exports the new package unchanged;
+  see `packages/compose/CHANGELOG.md` for what 0.15.0 brings, including the host-declared sandbox
+  surface and its breaking end-of-program rule for unsent calls.
 
 ## [0.14.0] - 2026-11-29
 

@@ -65,3 +65,8 @@ jobs:
       - name: Vérifier le paquet npm de bridge
         if: matrix.package == 'packages/bridge'
         run: deno task build:npm
+      # Le build de compose essaie le bac à sable sous Node : ESM, CommonJS,
+      # bundle Node avec son worker et son fichier wasm, bundle navigateur.
+      - name: Vérifier le paquet npm de compose
+        if: matrix.package == 'packages/compose'
+        run: deno task build:npm

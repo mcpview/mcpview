@@ -50,6 +50,8 @@ await build({
     { name: "./code-mode/layout", path: "./src/code-mode/layout.ts" },
     { name: "./code-mode/layout-runs", path: "./src/code-mode/layout-runs.ts" },
     { name: "./code-mode/board", path: "./src/code-mode/board.ts" },
+    { name: "./code-mode/sandbox", path: "./src/code-mode/sandbox-api.ts" },
+    { name: "./code-mode/sandbox-worker", path: "./src/code-mode/sandbox-worker.ts" },
     // Not imported statically: worker-host.ts loads it as a worker by URL. It is built
     // as a file next to the other modules, but kept out of the public export map below.
     { name: "./code-mode/guest-worker", path: "./src/code-mode/guest-worker.ts" },
@@ -121,4 +123,132 @@ for (const asset of ["README.md", "LICENSE", "CHANGELOG.md"] as const) {
   await Deno.copyFile(asset, `dist-node/${asset}`);
 }
 
+await smokeTestSandbox();
+
 console.log("\n[build-npm] Done. Output in ./dist-node/");
+
+/**
+ * The built package runs a program in each way the README says it does:
+ * installed as it is, as ESM and as CommonJS, and from a host bundled into one
+ * file that ships its worker entry and the engine's WebAssembly file beside it.
+ * A browser-targeted bundle must still build; it is not run here.
+ */
+async function smokeTestSandbox(): Promise<void> {
+  const distNode = new URL("../dist-node", import.meta.url).pathname;
+  const consumer = await Deno.makeTempDir({ prefix: "mcpview-compose-npm-smoke-" });
+  const decode = (bytes: Uint8Array) => new TextDecoder().decode(bytes).trim();
+  const node = async (cwd: string, ...args: string[]): Promise<string> => {
+    const result = await new Deno.Command("node", { cwd, args }).output();
+    if (!result.success) {
+      throw new Error(
+        [
+          `[build-npm] sandbox smoke test failed: node ${args.join(" ")}`,
+          decode(result.stdout),
+          decode(result.stderr),
+        ].filter(Boolean).join("\n"),
+      );
+    }
+    return decode(result.stdout);
+  };
+  // One program with one host call, so a value crosses the boundary both ways.
+  const host = (load: string, worker: string) =>
+    [
+      load,
+      "const isolation = process.argv[2];",
+      "runSandboxProgram(",
+      '  "const order = await shop.getOrder(20); return order.id + 1;",',
+      '  { namespace: "shop", operations: { getOrder: { budget: "reads" } }, budgets: { reads: 2 } },',
+      "  (_operation, args) => Promise.resolve({ id: args[0] }),",
+      "  undefined,",
+      `  { isolation${worker} },`,
+      ").then((value) => {",
+      '  if (value !== 21) throw new Error("unexpected value: " + JSON.stringify(value));',
+      "}).catch((error) => {",
+      "  console.error(error);",
+      "  process.exit(1);",
+      "});",
+    ].join("\n");
+  const esm = 'import { runSandboxProgram } from "@mcpview/compose/code-mode/sandbox";';
+  const bundledWorker =
+    ', ...(isolation === "worker" && { worker: new URL("./sandbox-worker.mjs", import.meta.url) })';
+  try {
+    const scope = `${consumer}/node_modules/@mcpview`;
+    await Deno.mkdir(scope, { recursive: true });
+    await Deno.symlink(distNode, `${scope}/compose`, { type: "dir" });
+    await Deno.writeTextFile(`${consumer}/package.json`, '{ "type": "module" }\n');
+    await Deno.writeTextFile(`${consumer}/host.mjs`, host(esm, ""));
+    await Deno.writeTextFile(
+      `${consumer}/host.cjs`,
+      host('const { runSandboxProgram } = require("@mcpview/compose/code-mode/sandbox");', ""),
+    );
+    await Deno.writeTextFile(`${consumer}/bundled-host.mjs`, host(esm, bundledWorker));
+    await Deno.writeTextFile(
+      `${consumer}/sandbox-worker.mjs`,
+      'import { serveSandboxWorker } from "@mcpview/compose/code-mode/sandbox-worker";\nserveSandboxWorker();\n',
+    );
+    for (const file of ["host.mjs", "host.cjs"]) {
+      for (const isolation of ["inline", "worker"]) await node(consumer, file, isolation);
+    }
+    // A worker file that never serves the sandbox: Node ends such a thread by
+    // itself, and the run must say what happened instead of a generic failure.
+    await Deno.writeTextFile(`${consumer}/idle-worker.mjs`, "export {};\n");
+    await Deno.writeTextFile(
+      `${consumer}/not-started.mjs`,
+      [
+        esm,
+        "runSandboxProgram(",
+        '  "return 1;",',
+        '  { namespace: "shop", operations: {}, budgets: {} },',
+        "  () => Promise.resolve(null),",
+        "  undefined,",
+        '  { isolation: "worker", worker: new URL("./idle-worker.mjs", import.meta.url) },',
+        ").then(() => {",
+        '  throw new Error("a program ran in a worker that serves nothing");',
+        "}, (error) => {",
+        '  if (error.code !== "SANDBOX_FAILED" || error.context?.worker !== "not-started") throw error;',
+        "}).catch((error) => {",
+        "  console.error(error);",
+        "  process.exit(1);",
+        "});",
+      ].join("\n"),
+    );
+    await node(consumer, "not-started.mjs");
+
+    // Same esbuild as the view examples and the components entry test.
+    const esbuild = await import("npm:esbuild@^0.24.0");
+    try {
+      const bundle = (entry: string, outfile: string, platform: "node" | "browser") =>
+        esbuild.build({
+          absWorkingDir: consumer,
+          entryPoints: [entry],
+          outfile,
+          bundle: true,
+          format: "esm",
+          platform,
+          external: ["node:*"],
+          logLevel: "silent",
+        });
+      await bundle("bundled-host.mjs", "out/host.mjs", "node");
+      await bundle("sandbox-worker.mjs", "out/sandbox-worker.mjs", "node");
+      await bundle("host.mjs", "out/browser.js", "browser");
+    } finally {
+      await esbuild.stop();
+    }
+    // The way the README gives: the WebAssembly file belongs to the engine
+    // library, found from Compose one dependency at a time.
+    await Deno.writeTextFile(
+      `${consumer}/find-wasm.mjs`,
+      [
+        'import { createRequire } from "node:module";',
+        'const fromCompose = createRequire(import.meta.resolve("@mcpview/compose/code-mode/sandbox"));',
+        'const fromEngine = createRequire(fromCompose.resolve("quickjs-emscripten"));',
+        'console.log(fromEngine.resolve("@jitl/quickjs-wasmfile-release-sync/wasm"));',
+      ].join("\n"),
+    );
+    const wasm = await node(consumer, "find-wasm.mjs");
+    await Deno.copyFile(wasm, `${consumer}/out/emscripten-module.wasm`);
+    for (const isolation of ["inline", "worker"]) await node(consumer, "out/host.mjs", isolation);
+  } finally {
+    await Deno.remove(consumer, { recursive: true });
+  }
+}
