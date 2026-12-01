@@ -3,7 +3,7 @@
 All notable changes to `@mcpview/compose` (published as `@casys/mcp-compose` up to 0.9.1) will be
 documented in this file.
 
-## [Unreleased]
+## [0.15.0] - 2026-12-01
 
 ### Added
 
@@ -21,9 +21,10 @@ documented in this file.
   reads it in a `catch`; if it does not handle it, the run rejects with the host's original object.
   It cannot take a code the sandbox itself throws into a program, such as `OPERATION_FAILED`.
 - The `irreversible(operation, args)` option marks a call whose effect cannot be undone, such as an
-  approved write. The wall limit does not cut it: the wall clock stops while it runs. Once the host
-  has completed it, a result that cannot be handed to the program (too large, not JSON, no memory
-  left) ends the run, where another call gets an error the program can catch.
+  approved write. The wall limit does not cut it: the wall clock stops while it runs, and a call
+  that arrives after the limit is not sent. Once the host has completed it, a result that cannot be
+  handed to the program (too large, not JSON, no memory left) ends the run, where another call gets
+  an error the program can catch.
 - The `onUnsentCalls(calls)` option: when a program finished normally with calls it did not wait
   for, the host is told which ones, in the order they were made, and decides. It returns to let the
   program's value stand, or throws to fail the run with its own error.
@@ -34,10 +35,11 @@ documented in this file.
 - `@mcpview/compose/code-mode/sandbox-worker` (`serveSandboxWorker`) and the `worker` option, for a
   host bundled into one file: it ships the worker as a second file, whose entry calls
   `serveSandboxWorker`, names that file in the option, and copies the engine's
-  `emscripten-module.wasm` next to its bundle. The README lists what each mistake fails with.
+  `emscripten-module.wasm` next to its bundle. The README says how a build script finds that file
+  and lists what each mistake fails with.
 - The build of the npm package now runs a program from the built package as ESM and as CommonJS, and
-  from an esbuild bundle with its worker and its `.wasm` file, and builds a browser-targeted bundle.
-  CI runs it for every change.
+  from an esbuild bundle with its worker and its `.wasm` file, starts a worker that serves nothing,
+  and builds a browser-targeted bundle. CI runs it for every change.
 
 ### Changed
 
@@ -51,6 +53,12 @@ documented in this file.
   This amends ADR 0006; see ADR 0007.
 - A call refused where it is written, for arguments that are not JSON, no longer counts against its
   budget: it was not made.
+- An error handed to a program no longer has a `ref` property: the sandbox recognises its own errors
+  without writing on them. A `CodeModeError` a host operation rejects with crosses by its fields in
+  both isolations: when the program does not handle it, the run rejects with an equal error. With
+  `isolation: "inline"` it was the host's own object.
+- `resolveSandboxLimits` and `resolveSandboxResourceLimits` treat a limit given as `undefined` as
+  not given, instead of refusing it.
 - An error of the sandbox raised while a result or an argument is serialized, such as the
   `OPERATION_LIMIT` of a call a `toJSON` makes over the budget, is reported as itself. It was
   replaced by `RESULT_INVALID` or `ARGUMENT_INVALID`.
@@ -68,16 +76,31 @@ documented in this file.
 
 ### Fixed
 
+- Every program now runs in its own fresh WebAssembly instance, in `inline` as well as `worker`
+  isolation, with a bounded `WebAssembly.Memory` (and initial C-heap reservation below the 16 MiB
+  WASM floor) plus a guarded `_malloc`. QuickJS's Emscripten build lacks `malloc_usable_size`, which
+  let `ArrayBuffer`s, strings and arrays bypass `memoryBytes` up to 2 GiB and let `newString` write
+  at WASM address `0` when `_malloc` returned `0`, poisoning later inline runs. `memoryBytes` now
+  genuinely caps every allocation type, and no program state can cross to another run.
 - Data nested a few thousand levels deep made the host's stack overflow inside the engine's native
   JSON functions: the run ended as `SANDBOX_FAILED` and freeing the VM aborted. It now ends as
-  `RESOURCE_LIMIT` with `limit: "stack"`, and with `isolation: "inline"` the next program gets a
-  fresh engine module instead of the one left in an unknown state.
+  `RESOURCE_LIMIT` with `limit: "stack"`, and the faulted engine instance is abandoned.
 - A program that allocated many objects after an `await` could finish correctly and still fail with
   `SANDBOX_FAILED`: QuickJS leaks such objects and then aborts when the runtime is freed. The
-  program's value, or its own failure, now stands, and the engine module is replaced.
-- A program that made `code`, `recovery` or `context` read-only on `Error.prototype` turned every
-  error it was given, the host's or the sandbox's, into `SANDBOX_FAILED`. Errors handed to a program
-  are now built without going through the prototype.
+  program's value, or its own failure, now stands.
+- A program that made `code`, `recovery` or `context` read-only on `Error.prototype`, put `get` or
+  `set` on `Object.prototype`, or replaced `Promise.prototype.then` could break error delivery or
+  hijack awaited operations. The sandbox's own code inside the engine now reads nothing through a
+  prototype the program can change.
+- A program at its memory limit could freeze the host with `isolation: "inline"`, or leave a worker
+  thread spinning: the sandbox asked the engine to describe an error it had no room to build. Such a
+  program now ends with `RESOURCE_LIMIT`, and stack overflows or out-of-memory failures inside a
+  thrown error's getters report `RESOURCE_LIMIT` instead of `GUEST_ERROR`. Errors carry their host
+  fields in a private class field so QuickJS frees dropped errors immediately on refcount zero.
+- A value nested a few thousand levels deep crossed with `isolation: "inline"` and crashed the
+  worker under Deno (`SANDBOX_FAILED`, with an uncaught error on stderr), as an argument, a result,
+  a returned value or a constant. Every value now crosses the worker boundary as JSON text, so both
+  isolations accept the same values.
 - With `isolation: "inline"`, a host result that the host itself cannot serialize is
   `OPERATION_FAILED`, as it already was with `isolation: "worker"`. With `isolation: "worker"`, that
   error now carries the same `context.operation` as inline.
