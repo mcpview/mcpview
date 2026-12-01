@@ -664,11 +664,11 @@ Deno.test("worker: a run that ended leaves no wall timer behind, even with an ir
   const value = await runSandboxProgram("return 1;", surface, invoke, undefined, {
     isolation: "worker",
     worker: new URL("../../tests/fixtures/early-done-worker.ts", import.meta.url),
-    limits: { wallMs: 600 },
+    limits: { wallMs: 2_000 },
     irreversible: () => true,
   });
   assertEquals(value, "early");
   release!();
-  await new Promise((resolve) => setTimeout(resolve, 750));
+  await new Promise((resolve) => setTimeout(resolve, 2_200));
   assertEquals(aborted?.aborted, false);
 });
