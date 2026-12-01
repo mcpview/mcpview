@@ -232,15 +232,16 @@ const total = await runSandboxProgram(
 Only JSON crosses into the program, and an operation the table does not declare does not exist in
 it. An operation can start as soon as it is called (`start: "on-call"`) and can receive an earlier
 result as a `SandboxResultReference` instead of a copy (`resultArguments: "reference"`), so the
-native result stays on the host. The `unbounded` option marks a call the wall limit must not
-abandon. `onUnsentCalls` hands the host the calls a finished program did not wait for, which were
-not sent, and lets it decide whether the run still succeeds. Isolation and coded errors work as for
-the chain. `limits` overrides the five resource limits of `SANDBOX_RESOURCE_LIMITS` (CPU time, wall
-time, memory, stack, value length); how many calls a program may make is set by the `budgets` of the
-surface, so a call count passed as a limit is refused. A host error cannot take a code the sandbox
-itself throws into a program, such as `OPERATION_FAILED`. A program that returns nothing gives
-`undefined`, not `null`. See
-[ADR 0007](docs/decision-records/0007-host-declared-sandbox-surface.md).
+native result stays on the host. The `irreversible` option marks a call whose effect cannot be
+undone: the wall limit does not cut it, and if its result cannot be handed to the program the run
+ends, instead of an error the program could catch and answer by calling again. `onUnsentCalls` hands
+the host the calls a finished program did not wait for, which were not sent, and lets it decide
+whether the run still succeeds. Isolation and coded errors work as for the chain. `limits` overrides
+the five resource limits of `SANDBOX_RESOURCE_LIMITS` (CPU time, wall time, memory, stack, value
+length); how many calls a program may make is set by the `budgets` of the surface, so a call count
+passed as a limit is refused. A host error cannot take a code the sandbox itself throws into a
+program, such as `OPERATION_FAILED`. A program that returns nothing gives `undefined`, not `null`.
+See [ADR 0007](docs/decision-records/0007-host-declared-sandbox-surface.md).
 
 A host that is bundled into one file ships two more files next to its bundle. A bundler carries
 neither of them, because both are found by a URL at run time.

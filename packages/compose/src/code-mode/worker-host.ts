@@ -271,13 +271,16 @@ export function encodeReply(
   value: unknown,
   valueLength: number,
   namespace: string,
+  /** True when the host completed the call and its effect cannot be undone. */
+  irreversible = false,
 ): HostMessage {
+  const done = irreversible ? { irreversible: true as const } : {};
   try {
     // The same rule as the inline path: one function decides what crosses.
     const json = encodeHostValue(namespace, operation, value, valueLength);
-    return { type: "reply", id, ok: true, json };
+    return { type: "reply", id, ok: true, json, ...done };
   } catch (error) {
-    return { type: "reply", id, ok: false, error: (error as CodeModeError).toJSON() };
+    return { type: "reply", id, ok: false, error: (error as CodeModeError).toJSON(), ...done };
   }
 }
 
@@ -295,6 +298,8 @@ export interface WorkerRunInput {
   readonly worker?: URL;
   /** Called once the worker reported: from then on there is a guest to run the program. */
   started?(): void;
+  /** True when the host completed call `id` and its effect cannot be undone. */
+  mustDeliver?(id: number): boolean;
   /**
    * Decide about the calls a program that finished normally did not wait for.
    * Reject with a {@link CodeModeError} to fail the run.
@@ -471,6 +476,7 @@ export function runInWorker(input: WorkerRunInput): Promise<unknown> {
                   value,
                   input.limits.valueLength,
                   input.surface.namespace,
+                  input.mustDeliver?.(id) === true,
                 )
               ),
             (error) =>

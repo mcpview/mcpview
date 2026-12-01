@@ -55,12 +55,20 @@ export interface SandboxOptions {
    */
   readonly limits?: Partial<SandboxResourceLimits>;
   /**
-   * Marks a call that must not be abandoned at the wall limit, such as a write
-   * the user already approved. Decided on the host just before the call is
-   * sent, from the arguments the host receives. The wall clock stops while
-   * such a call runs. A caller abort still ends the run.
+   * Marks a call whose effect cannot be undone, such as a write the user
+   * already approved. Decided on the host just before the call is sent, from
+   * the arguments the host receives. Two things follow.
+   *
+   * The wall limit does not cut such a call: the wall clock stops while it
+   * runs. A caller abort still ends the run.
+   *
+   * Once the host has completed it, a result that cannot be handed to the
+   * program (too large, not JSON, no memory left for it) ends the run with
+   * that failure. The program is not given an error it could catch and answer
+   * by calling again. A call the host itself rejects stays an error the
+   * program can catch: nothing was done.
    */
-  readonly unbounded?: (operation: string, args: unknown[]) => boolean;
+  readonly irreversible?: (operation: string, args: unknown[]) => boolean;
   /**
    * Decides about the calls a program made and did not wait for, when it
    * finished normally. They were not sent, and never will be: once a program
@@ -322,7 +330,7 @@ interface Run {
   readonly limits: SandboxResourceLimits;
   readonly isolation: SandboxIsolation;
   readonly worker?: URL;
-  readonly unbounded?: SandboxOptions["unbounded"];
+  readonly irreversible?: SandboxOptions["irreversible"];
   readonly onUnsentCalls?: SandboxOptions["onUnsentCalls"];
 }
 
@@ -350,7 +358,7 @@ async function execute(
   const abort = () => controller.abort(callerSignal?.reason);
   callerSignal?.addEventListener("abort", abort, { once: true });
   let wallDeadline = performance.now() + limits.wallMs;
-  /** True while an unbounded call runs: the wall clock is stopped. */
+  /** True while an irreversible call runs: the wall clock is stopped. */
   let wallPaused = false;
   /** False until there is a guest to run the program: at once inline, once it reported in a worker. */
   let guestStarted = isolation === "inline";
@@ -379,6 +387,9 @@ async function execute(
     referenceKey !== undefined && declared.operations[operation]?.resultArguments === "reference"
       ? withReferences(args, referenceKey)
       : args;
+  /** Irreversible calls the host completed: their result must reach the program. */
+  const done = new Set<number>();
+  const mustDeliver = (id: number) => done.has(id);
   /** What the host threw when it refused the calls a program left unsent. */
   let refusal: { readonly error: unknown } | undefined;
   const judge = run.onUnsentCalls;
@@ -401,18 +412,20 @@ async function execute(
   const call = async (operation: string, args: unknown[], id: number) => {
     const received = asReceived(operation, args);
     const since = performance.now();
-    let unbounded = false;
+    let irreversible = false;
     try {
-      unbounded = run.unbounded?.(operation, received) === true;
-      if (unbounded) {
+      irreversible = run.irreversible?.(operation, received) === true;
+      if (irreversible) {
         wallPaused = true;
         clearTimeout(timer);
       }
-      return await waitForOperation(
+      const value = await waitForOperation(
         () => invoke(operation, received, signal, stopped, id),
         signal,
         stopped,
       );
+      if (irreversible) done.add(id);
+      return value;
     } catch (error) {
       if (error instanceof SandboxHostError) {
         // The program is shown the host's words; the host keeps its object.
@@ -433,7 +446,7 @@ async function execute(
       }
       throw operationFailed(namespace, operation);
     } finally {
-      if (unbounded) {
+      if (irreversible) {
         // The time of the call is set aside, then the clock starts again.
         wallPaused = false;
         wallDeadline += performance.now() - since;
@@ -455,6 +468,7 @@ async function execute(
         call,
         referenceKey,
         unsent,
+        mustDeliver,
         // The next inline program must not run on an engine this one damaged.
         onEngineFault: () => discardEngine(quickjs),
         // An inline guest holds the event loop, so the wall timer cannot fire: poll it.
@@ -471,6 +485,7 @@ async function execute(
       referenceKey,
       worker: run.worker,
       unsent,
+      mustDeliver,
       started: () => {
         guestStarted = true;
       },
@@ -551,7 +566,7 @@ export async function runSandboxProgram(
   assertProgramSource(code);
   const isolation = options.isolation ?? "worker";
   assertSandboxIsolation(isolation, options.worker);
-  for (const name of ["unbounded", "onUnsentCalls"] as const) {
+  for (const name of ["irreversible", "onUnsentCalls"] as const) {
     if (options[name] !== undefined && typeof options[name] !== "function") {
       throw new RangeError(`The Code Mode ${name} option must be a function.`);
     }
@@ -564,7 +579,7 @@ export async function runSandboxProgram(
       limits,
       isolation,
       worker: options.worker,
-      unbounded: options.unbounded,
+      irreversible: options.irreversible,
       onUnsentCalls: options.onUnsentCalls,
     },
     invoke,

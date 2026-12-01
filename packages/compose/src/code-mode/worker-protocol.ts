@@ -41,12 +41,19 @@ export type HostMessage =
     readonly ok: true;
     /** The JSON text of the result, already within `limits.valueLength`. */
     readonly json: string;
+    /** The host completed this call and its effect cannot be undone. */
+    readonly irreversible?: true;
   }
   | {
     readonly type: "reply";
     readonly id: number;
     readonly ok: false;
     readonly error: CodeModeErrorFields;
+    /**
+     * The host completed this call, its effect cannot be undone, and this error
+     * is about its result, which could not be sent.
+     */
+    readonly irreversible?: true;
   }
   | {
     readonly type: "reply";

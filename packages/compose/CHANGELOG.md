@@ -20,8 +20,10 @@ documented in this file.
 - `SandboxHostError(code, message, recovery)`: an error in the host's own vocabulary. The program
   reads it in a `catch`; if it does not handle it, the run rejects with the host's original object.
   It cannot take a code the sandbox itself throws into a program, such as `OPERATION_FAILED`.
-- The `unbounded(operation, args)` option marks a call the wall limit must not abandon; the wall
-  clock stops while it runs.
+- The `irreversible(operation, args)` option marks a call whose effect cannot be undone, such as an
+  approved write. The wall limit does not cut it: the wall clock stops while it runs. Once the host
+  has completed it, a result that cannot be handed to the program (too large, not JSON, no memory
+  left) ends the run, where another call gets an error the program can catch.
 - The `onUnsentCalls(calls)` option: when a program finished normally with calls it did not wait
   for, the host is told which ones, in the order they were made, and decides. It returns to let the
   program's value stand, or throws to fail the run with its own error.
@@ -70,6 +72,9 @@ documented in this file.
   JSON functions: the run ended as `SANDBOX_FAILED` and freeing the VM aborted. It now ends as
   `RESOURCE_LIMIT` with `limit: "stack"`, and with `isolation: "inline"` the next program gets a
   fresh engine module instead of the one left in an unknown state.
+- A program that allocated many objects after an `await` could finish correctly and still fail with
+  `SANDBOX_FAILED`: QuickJS leaks such objects and then aborts when the runtime is freed. The
+  program's value, or its own failure, now stands, and the engine module is replaced.
 - A program that made `code`, `recovery` or `context` read-only on `Error.prototype` turned every
   error it was given, the host's or the sandbox's, into `SANDBOX_FAILED`. Errors handed to a program
   are now built without going through the prototype.

@@ -203,8 +203,15 @@ export interface RunVmOptions {
    * Called when the engine is left in a state nobody can vouch for (the host's
    * stack overflowed inside it, or it could not release the program). The VM
    * is then abandoned, not disposed: the caller should stop reusing the engine.
+   * The run still settles with its own outcome.
    */
   onEngineFault?(): void;
+  /**
+   * True when the host completed call `id` and its effect cannot be undone. A
+   * result of such a call that cannot be handed to the program ends the run:
+   * the program is not given a failure it could answer by calling again.
+   */
+  mustDeliver?(id: number): boolean;
   /**
    * Decide about the calls a program that finished normally did not wait for.
    * They were not sent. Resolve to let the program's value stand; reject with
@@ -704,7 +711,9 @@ export async function runVm(options: RunVmOptions): Promise<unknown> {
             : operationFailed(namespace, entry.operation);
           // The program did not have to await this call, so it may never see a
           // rejection: the failure ends the run, before any later call is sent.
-          if (entry.onCall) fatal = failure;
+          // So does a failure to hand over the result of a call the host has
+          // completed and cannot undo: the program must not be invited to repeat it.
+          if (entry.onCall || options.mustDeliver?.(id)) fatal = failure;
           else deferred.reject(guestError(failure));
         }
       };
@@ -879,11 +888,13 @@ export async function runVm(options: RunVmOptions): Promise<unknown> {
   if (!faulted) {
     try {
       scope.dispose();
-    } catch (error) {
-      // The engine could not release the program (QuickJS asserts on what is
-      // left): as before, an unexpected failure, and an engine not to reuse.
+    } catch {
+      // The engine could not release the program: QuickJS aborts when a
+      // runtime it frees still holds an object, and it leaks some itself
+      // (what an async function allocated after an await). The program had
+      // finished and its outcome was read, so the outcome stands. The engine
+      // is not to be used again.
       faulted = true;
-      failure = { error };
     }
   }
   if (faulted) options.onEngineFault?.();

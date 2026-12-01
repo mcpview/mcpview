@@ -64,6 +64,8 @@ function serve(port: HostPort): void {
   >();
   let started = false;
   let namespace = "";
+  /** Calls the host completed and cannot undo: their result must reach the program. */
+  const irreversible = new Set<number>();
   /** The run waiting for the host's decision about the calls it did not send. */
   let decision: { resolve(): void; reject(error: unknown): void } | undefined;
 
@@ -79,6 +81,7 @@ function serve(port: HostPort): void {
       const waiter = waiting.get(message.id);
       if (!waiter) return;
       waiting.delete(message.id);
+      if ("irreversible" in message && message.irreversible) irreversible.add(message.id);
       if (message.ok) waiter.resolve(JSON.parse(message.json));
       else if ("host" in message) {
         // A host's own error: the carrier of the call this reply answers.
@@ -102,6 +105,7 @@ function serve(port: HostPort): void {
         limits: message.limits,
         referenceKey: message.referenceKey,
         isCancelled: () => Atomics.load(cancel, 0) === 1,
+        mustDeliver: (id) => irreversible.has(id),
         ...(message.asksAboutUnsent && {
           unsent: (calls) =>
             new Promise<void>((resolve, reject) => {

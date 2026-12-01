@@ -121,6 +121,26 @@ for (const isolation of ["worker", "inline"] as SandboxIsolation[]) {
     if (before) assertEquals(await acquireEngine(), before, "a healthy engine was thrown away");
   });
 
+  Deno.test(`${isolation}: a program that allocates many objects after an await still gets its outcome`, async () => {
+    // This engine leaks what an async function allocates after an await, then
+    // refuses to free the runtime. The program is not to blame for that.
+    const fill = (count: number) =>
+      `await 1; const x = []; for (let i = 0; i < ${count}; i++) x.push({ i });`;
+    assertEquals(await run(`${fill(250_000)} return x.length;`), 250_000);
+    const thrown = await assertRejects(
+      () => run(`${fill(250_000)} throw new TypeError("mine");`),
+      CodeModeError,
+    );
+    assertEquals(thrown.code, "GUEST_ERROR");
+    assert(thrown.message.includes("mine"), thrown.message);
+    // Running out of memory there is the memory limit, as anywhere else.
+    const memory = await assertRejects(
+      () => run("await 1; const x = []; for (;;) x.push({ i: x.length });"),
+      CodeModeError,
+    );
+    assertEquals([memory.code, memory.context.limit], ["RESOURCE_LIMIT", "memory"]);
+  });
+
   Deno.test(`${isolation}: the next program runs normally after the engine ran out of stack`, async () => {
     for (let i = 0; i < 3; i++) await limitOf(run(`${DEEP} return deep;`));
     assertEquals(await run("return 2 + 2;"), 4);
@@ -148,23 +168,25 @@ Deno.test("a program waiting for the engine never starts on one discarded meanwh
   assertEquals(await acquireEngine(), acquired);
 });
 
-Deno.test("a handle the sandbox leaks still fails the run, and the engine is reported", async () => {
-  // QuickJS refuses to free a runtime that still holds an object: the suite
-  // relies on that to catch a leaked handle. Its own module, because the
-  // refusal is an abort (it prints a line on stderr).
-  const engine = await newEngine();
-  const leaking = {
-    newContext: () => {
-      const vm = engine.newContext();
-      vm.newObject();
-      return vm;
-    },
-  } as unknown as QuickJSWASMModule;
-  let faults = 0;
-  const failure = await assertRejects(() =>
-    runVm({
-      quickjs: leaking,
-      code: "return 1;",
+Deno.test("a run whose engine cannot be released keeps its outcome, and the engine is reported", async () => {
+  // QuickJS refuses to free a runtime that still holds an object, with an
+  // abort (it prints a line on stderr). The program had finished and its value
+  // was read: the outcome stands, and the caller is told not to reuse the engine.
+  const leaking = async (): Promise<QuickJSWASMModule> => {
+    const engine = await newEngine();
+    return {
+      newContext: () => {
+        const vm = engine.newContext();
+        vm.newObject();
+        return vm;
+      },
+    } as unknown as QuickJSWASMModule;
+  };
+  const attempt = async (code: string) => {
+    let faults = 0;
+    const outcome = await runVm({
+      quickjs: await leaking(),
+      code,
       surface: { namespace: "api", operations: {}, budgets: {} },
       limits: SANDBOX_RESOURCE_LIMITS,
       call: () => Promise.resolve(null),
@@ -172,10 +194,49 @@ Deno.test("a handle the sandbox leaks still fails the run, and the engine is rep
       onEngineFault: () => {
         faults++;
       },
-    })
+    }).then((value) => ({ value }), (error) => ({ error }));
+    return { outcome, faults };
+  };
+  assertEquals(await attempt("return 1;"), { outcome: { value: 1 }, faults: 1 });
+  // A program that failed keeps its own failure too.
+  const failed = await attempt("throw new TypeError('mine');");
+  assertEquals(failed.faults, 1);
+  assert("error" in failed.outcome && failed.outcome.error instanceof CodeModeError);
+  assertEquals(failed.outcome.error.code, "GUEST_ERROR");
+});
+
+Deno.test("ordinary programs leave the shared engine in place", async () => {
+  // A handle the sandbox itself forgot would make the engine refuse to free
+  // the program, and the engine would be replaced: this is how a leak shows.
+  const before = await acquireEngine();
+  const inline = { isolation: "inline" } as const;
+  const answer: SandboxInvoke = (operation, args) => Promise.resolve({ operation, args });
+  assertEquals(
+    await runProgram("return api.params.n + 1;", { n: 1 }, answer, undefined, inline),
+    2,
   );
-  assert(!(failure instanceof CodeModeError), "a leak must not look like an ordinary failure");
-  assertEquals(faults, 1);
+  await runProgram(
+    "const r = await api.runSnippet('p', 's', {}); await api.panel(r.operation); return r;",
+    {},
+    answer,
+    undefined,
+    inline,
+  );
+  await assertRejects(() => runProgram("throw new Error('x');", {}, answer, undefined, inline));
+  await assertRejects(() =>
+    runProgram("api.listSnippets('p'); return 1;", {}, answer, undefined, inline)
+  );
+  await assertRejects(() =>
+    runProgram(
+      "try { await api.runSnippet('p', 's', {}); } catch (e) { throw e; }",
+      {},
+      () => Promise.reject(new CodeModeError("PROVIDER_ERROR", "no", "retry")),
+      undefined,
+      inline,
+    )
+  );
+  await assertRejects(() => runProgram("return () => 1;", {}, answer, undefined, inline));
+  assert(await acquireEngine() === before, "a run of the suite's own programs replaced the engine");
 });
 
 Deno.test("a shared instance is created once and handed to every user", async () => {

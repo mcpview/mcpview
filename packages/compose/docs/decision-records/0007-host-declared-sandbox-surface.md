@@ -91,12 +91,17 @@ Rules that already bind the answer:
    chain, which mean nothing to another host, and codes such as `INVALID_INPUT` or `TIME_LIMIT`,
    which a program never catches from the sandbox. Errors still map back by an id the host assigned,
    never by fields the program set.
-5. **Unbounded calls.** The `unbounded(operation, args)` option, evaluated on the host just before a
-   call is sent, marks one that must not be abandoned. It sees the arguments as the host receives
-   them, references included. The wall clock stops while such a call runs, its duration is not
-   charged to the program, and `stopped()` stays false in it past the limit. Everything else keeps
-   the wall limit, and a caller abort still ends the run. A predicate that throws fails the call,
-   which is not sent.
+5. **Irreversible calls.** The `irreversible(operation, args)` option, evaluated on the host just
+   before a call is sent, marks one whose effect cannot be undone, such as a write the user
+   approved. It sees the arguments as the host receives them, references included. A predicate that
+   throws fails the call, which is not sent. Two things follow for a call it marks:
+   - The wall limit does not cut it. The wall clock stops while it runs, its duration is not charged
+     to the program, and `stopped()` stays false in it past the limit. Everything else keeps the
+     wall limit, and a caller abort still ends the run.
+   - Once the host has completed it, a result that cannot be handed to the program (too large, not
+     JSON, no memory left for it) ends the run with that failure. Any other call gets, in the same
+     case, an error the program can catch; here the program must not be invited to repeat what was
+     done. A call the host itself rejects stays an error the program can catch: nothing was done.
 6. **Ending a run from the host.** Unchanged: the host aborts the caller signal with its own reason
    and the run rejects with that very object. This is the supported way to suspend a program, for
    example to wait for an approval.
@@ -218,6 +223,11 @@ Rules that already bind the answer:
   `toJSON`, a host error rethrown from it) is reported as itself, where it was replaced by
   `ARGUMENT_INVALID` or `RESULT_INVALID`. What the program threw on its own is still not quoted
   there, so a host that keeps a program's text out of its errors has `GUEST_ERROR` alone to watch.
+- A run whose engine cannot be released keeps its outcome. QuickJS 0.32 leaks what an async function
+  allocates after an await and then refuses, with an abort, to free the runtime. Such a run ended as
+  `SANDBOX_FAILED` with the advice to run again, although the program had finished and its value was
+  read. The value or the program's own failure now stands; the engine module is not reused (a worker
+  is terminated anyway), and the abort still prints one line on stderr.
 - A consumer that adopts the worker pays what ADR 0006 measured: 17 to 30 ms and about 14 MB per
   running program, once per replay.
 - A Deno host still grants read access to the QuickJS `.wasm` file, as ADR 0006 says. Without it the

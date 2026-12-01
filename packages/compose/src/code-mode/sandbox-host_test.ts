@@ -260,7 +260,7 @@ for (const isolation of ["worker", "inline"] as SandboxIsolation[]) {
     );
   });
 
-  Deno.test(`${isolation}: a call the host marks unbounded outlives the wall limit and is not charged to it`, async () => {
+  Deno.test(`${isolation}: a call the host marks irreversible outlives the wall limit and is not charged to it`, async () => {
     const seen: string[] = [];
     const finished: string[] = [];
     const invoke: SandboxInvoke = async (_operation, args) => {
@@ -272,9 +272,9 @@ for (const isolation of ["worker", "inline"] as SandboxIsolation[]) {
     };
     const options: SandboxOptions = {
       limits: { wallMs: 900 },
-      unbounded: (operation, args) => operation === "call" && args[0] === "approved write",
+      irreversible: (operation, args) => operation === "call" && args[0] === "approved write",
     };
-    // 1300 ms inside an unbounded call, then 400 ms inside an ordinary one:
+    // 1300 ms inside an irreversible call, then 400 ms inside an ordinary one:
     // more than the wall limit in total, less than it once the first is set aside.
     assertEquals(
       await run(
@@ -294,7 +294,7 @@ for (const isolation of ["worker", "inline"] as SandboxIsolation[]) {
     );
     assertEquals([expired.code, expired.context.limit], ["TIME_LIMIT", "wall"]);
 
-    // After an unbounded call the limit holds again, and it still ABANDONS a
+    // After an irreversible call the limit holds again, and it still ABANDONS a
     // call: the run ends at the limit (200 ms set aside + 900 ms) while the
     // slow read, which the host does not cancel, is still running (200 + 1300 ms).
     const later = await assertRejects(
@@ -311,7 +311,7 @@ for (const isolation of ["worker", "inline"] as SandboxIsolation[]) {
     assertEquals(finished.includes("abandoned read"), false, "the run waited for the slow read");
   });
 
-  Deno.test(`${isolation}: during an unbounded call the host is not told to stop at the wall limit`, async () => {
+  Deno.test(`${isolation}: during an irreversible call the host is not told to stop at the wall limit`, async () => {
     // The host checks \`stopped\` right before an effect: past the wall limit it
     // must still read false inside a call that is exempt from it.
     assertEquals(
@@ -321,13 +321,13 @@ for (const isolation of ["worker", "inline"] as SandboxIsolation[]) {
           await new Promise((resolve) => setTimeout(resolve, 600));
           return stopped();
         },
-        { limits: { wallMs: 300 }, unbounded: () => true },
+        { limits: { wallMs: 300 }, irreversible: () => true },
       ),
       false,
     );
   });
 
-  Deno.test(`${isolation}: the host decides an unbounded call from what it receives, references included`, async () => {
+  Deno.test(`${isolation}: the host decides an irreversible call from what it receives, references included`, async () => {
     const received: unknown[][] = [];
     const referencing: SandboxSurface = {
       namespace: "erp",
@@ -344,7 +344,7 @@ for (const isolation of ["worker", "inline"] as SandboxIsolation[]) {
       undefined,
       {
         isolation,
-        unbounded: (operation, args) => {
+        irreversible: (operation, args) => {
           if (operation === "keep") received.push(args);
           return false;
         },
@@ -365,7 +365,7 @@ for (const isolation of ["worker", "inline"] as SandboxIsolation[]) {
           return Promise.resolve(null);
         },
         {
-          unbounded: () => {
+          irreversible: () => {
             throw new Error("a bug in the host's predicate");
           },
         },
@@ -375,20 +375,66 @@ for (const isolation of ["worker", "inline"] as SandboxIsolation[]) {
     assertEquals(invoked, false);
   });
 
-  Deno.test(`${isolation}: an unbounded option that is not a function is refused before anything runs`, async () => {
+  Deno.test(`${isolation}: an irreversible option that is not a function is refused before anything runs`, async () => {
     let invoked = false;
     await assertRejects(
       () =>
         run("return await erp.call('x');", () => {
           invoked = true;
           return Promise.resolve(null);
-        }, { unbounded: true as never }),
+        }, { irreversible: true as never }),
       RangeError,
     );
     assertEquals(invoked, false);
   });
 
-  Deno.test(`${isolation}: the caller can still end a run during an unbounded call`, async () => {
+  Deno.test(`${isolation}: once an irreversible call is done, a result that cannot be handed over ends the run`, async () => {
+    // The program must not be given a failure it could answer by calling again.
+    const retrying =
+      "try { return await erp.call('write'); } catch { return await erp.call('write'); }";
+    const cyclic: Record<string, unknown> = {};
+    cyclic.self = cyclic;
+    for (
+      const [result, code, limits] of [
+        ["x".repeat(200_000), "RECEIPT_TOO_LARGE", {}],
+        [cyclic, "OPERATION_FAILED", {}],
+        // Within the size limit, but the program has no memory left to hold it.
+        ["x".repeat(100_000), "RESOURCE_LIMIT", { memoryBytes: 64 * 1024 }],
+      ] as const
+    ) {
+      let writes = 0;
+      const error = await assertRejects(
+        () =>
+          run(retrying, () => {
+            writes++;
+            return Promise.resolve(result);
+          }, { irreversible: () => true, limits }),
+        CodeModeError,
+      );
+      assertEquals([error.code, writes], [code, 1]);
+      // A call that is not marked keeps a failure the program can catch.
+      let reads = 0;
+      await run(retrying, () => {
+        reads++;
+        return Promise.resolve(reads === 1 ? result : "small");
+      }, { limits });
+      assertEquals(reads, 2, code);
+    }
+  });
+
+  Deno.test(`${isolation}: an irreversible call the host itself refuses can still be caught`, async () => {
+    // Nothing was done: the host says so, and the program may decide what to do.
+    assertEquals(
+      await run(
+        "try { await erp.call('write'); return 'written'; } catch (error) { return error.code; }",
+        () => Promise.reject(changed()),
+        { irreversible: () => true },
+      ),
+      "DOCUMENT_CHANGED",
+    );
+  });
+
+  Deno.test(`${isolation}: the caller can still end a run during an irreversible call`, async () => {
     const controller = new AbortController();
     const reason = new Error("suspended for approval");
     const failure = await assertRejects(() =>
@@ -400,7 +446,7 @@ for (const isolation of ["worker", "inline"] as SandboxIsolation[]) {
           return new Promise(() => {});
         },
         controller.signal,
-        { isolation, unbounded: () => true },
+        { isolation, irreversible: () => true },
       )
     );
     assertStrictEquals(failure, reason);
