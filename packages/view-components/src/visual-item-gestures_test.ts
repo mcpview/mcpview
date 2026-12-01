@@ -103,16 +103,50 @@ Deno.test("visual items distinguish activation, context and rectangle selection"
   const click = (element: Element, detail = 1) => dispatch(element, "click", { detail });
 
   try {
-    await test.step("mouse single activates once and mouse double toggles once", async () => {
+    await test.step("mouse single activates immediately at 0 ms and double-click never toggles", async () => {
       click(a);
-      assertEquals(output(), []);
-      await wait(520);
       assertEquals(output(), [["activate", "a"]]);
 
       click(a);
       click(a, 2);
+      assertEquals(output(), [["activate", "a"], ["activate", "a"]]);
+      await wait(30);
+      assertEquals(output(), []);
+    });
+
+    await test.step("Cmd/Ctrl+click toggles immediately at 0 ms without activating", () => {
+      let stopped = false;
+      const ctrlEvent = dispatch(a, "click", {
+        detail: 1,
+        ctrlKey: true,
+        stopPropagation() {
+          stopped = true;
+        },
+      });
+      assert(ctrlEvent.defaultPrevented);
+      assert(stopped);
       assertEquals(output(), [["toggle", "a"]]);
-      await wait(520);
+
+      stopped = false;
+      const metaEvent = dispatch(a, "click", {
+        detail: 1,
+        metaKey: true,
+        stopPropagation() {
+          stopped = true;
+        },
+      });
+      assert(metaEvent.defaultPrevented);
+      assert(stopped);
+      assertEquals(output(), [["toggle", "a"]]);
+    });
+
+    await test.step("Shift+click and Alt+click are not swallowed or activated", () => {
+      assertEquals(dispatch(a, "click", { detail: 1, shiftKey: true }).defaultPrevented, false);
+      assertEquals(dispatch(a, "click", { detail: 1, altKey: true }).defaultPrevented, false);
+      assertEquals(
+        dispatch(a, "click", { detail: 1, ctrlKey: true, shiftKey: true }).defaultPrevented,
+        false,
+      );
       assertEquals(output(), []);
     });
 
@@ -288,11 +322,11 @@ Deno.test("doubleClickDelayMs sets the wait for a second mouse click", async (te
     h.detach();
   });
 
-  await test.step("the default still arbitrates", async () => {
+  await test.step("the default is 0 ms and double-click never toggles", async () => {
     const h = await timingHarness({});
     h.click(h.a);
     h.click(h.a, 2);
-    assertEquals(h.output(), ["toggle:a"]);
+    assertEquals(h.output(), ["activate:a", "activate:a"]);
     h.detach();
   });
 
@@ -367,7 +401,7 @@ Deno.test("invalid timing options throw a RangeError when binding", async () => 
       "holdDelayMs must be a finite number greater than 0",
     );
   }
-  assertEquals(VISUAL_ITEM_DOUBLE_CLICK_DELAY_MS, 500);
+  assertEquals(VISUAL_ITEM_DOUBLE_CLICK_DELAY_MS, 0);
   assertEquals(VISUAL_ITEM_HOLD_DELAY_MS, 550);
   bindVisualItemGestures(root, { doubleClickDelayMs: 0, holdDelayMs: 1 })();
 });
@@ -581,22 +615,44 @@ Deno.test("items that can toggle but not activate are true toggle buttons", asyn
     const q = (id: string) => root.querySelector(`[data-visual-item="${id}"]`)!;
     return { dom, seen, detach, click, pointer, q };
   };
-  await test.step("Enter, Space and detail-0 clicks toggle", () => {
+  await test.step("Enter, Space, Shift+Space and detail-0 clicks toggle", () => {
     const h = setup();
     key(h.dom, h.q("p"), { key: "Enter" });
     key(h.dom, h.q("p"), { key: " " });
+    key(h.dom, h.q("p"), { key: " ", shiftKey: true });
     h.click(h.q("n"), 0);
-    assertEquals(h.seen, ["toggle:p", "toggle:p", "toggle:n"]);
+    assertEquals(h.seen, ["toggle:p", "toggle:p", "toggle:p", "toggle:n"]);
     h.detach();
   });
-  await test.step("a single pointer click does nothing and a double-click toggles once", async () => {
+  await test.step("a single pointer click and touch tap toggle immediately at 0 ms", () => {
     const h = setup(40);
+    h.pointer(h.q("p"), "pointerdown");
+    h.pointer(h.q("p"), "pointerup");
     h.click(h.q("p"), 1);
-    await wait(80);
-    assertEquals(h.seen, []);
+    assertEquals(h.seen, ["toggle:p"]);
+    h.seen.length = 0;
+
+    h.q("p").dispatchEvent(
+      Object.assign(new h.dom.Event("pointerdown", { bubbles: true, cancelable: true }), {
+        button: 0,
+        clientX: 5,
+        clientY: 5,
+        pointerId: 1,
+        pointerType: "touch",
+        isPrimary: true,
+      }) as unknown as Event,
+    );
+    h.q("p").dispatchEvent(
+      Object.assign(new h.dom.Event("pointerup", { bubbles: true, cancelable: true }), {
+        button: 0,
+        clientX: 5,
+        clientY: 5,
+        pointerId: 1,
+        pointerType: "touch",
+        isPrimary: true,
+      }) as unknown as Event,
+    );
     h.click(h.q("p"), 1);
-    h.click(h.q("p"), 2);
-    await wait(80);
     assertEquals(h.seen, ["toggle:p"]);
     h.detach();
   });
@@ -765,18 +821,33 @@ Deno.test("Space toggles a pin-only anchor but stays native on buttons", async (
   h.detach();
 });
 
-Deno.test("context-only rows and non-button roles keep native Enter, Space and detail-0 clicks", async () => {
+Deno.test("pin-only rows and non-button roles toggle on click, Enter, Space, Shift+Space and detail-0", async () => {
   const h = await richHarness(
-    `<div role="row" tabindex="0" data-visual-item="r" data-visual-no-activate></div>
-     <div role="row" tabindex="0" data-visual-item="s" data-visual-no-activate aria-pressed="false"></div>`,
+    `<div role="row" tabindex="0" data-visual-item="r" data-visual-no-activate="true"></div>
+     <div role="row" tabindex="0" data-visual-item="s" data-visual-no-activate aria-pressed="false"></div>
+     <div role="row" tabindex="0" data-visual-item="a" data-visual-no-activate="false"></div>`,
     { onActivate: undefined },
   );
-  for (const row of ["[data-visual-item=r]", "[data-visual-item=s]"]) {
-    assertEquals(h.key(h.q(row), "Enter"), true);
-    assertEquals(h.key(h.q(row), " "), true);
+  for (const row of ["[data-visual-item=r]", "[data-visual-item=s]", "[data-visual-item=a]"]) {
+    assertEquals(h.key(h.q(row), "Enter"), false);
+    assertEquals(h.key(h.q(row), " "), false);
+    h.click(h.q(row), 1);
     h.click(h.q(row), 0);
   }
-  assertEquals(h.seen, []);
+  assertEquals(h.seen, [
+    "toggle:r",
+    "toggle:r",
+    "toggle:r",
+    "toggle:r",
+    "toggle:s",
+    "toggle:s",
+    "toggle:s",
+    "toggle:s",
+    "toggle:a",
+    "toggle:a",
+    "toggle:a",
+    "toggle:a",
+  ]);
   h.detach();
 });
 
@@ -798,5 +869,247 @@ Deno.test("auto-repeat keydown on a native pin button is cancelled", async () =>
   assertEquals(fire({ key: "Enter", repeat: true }), false, "repeats are cancelled");
   h.click(h.q("button"), 0);
   assertEquals(h.seen, ["toggle:n"]);
+  h.detach();
+});
+
+Deno.test("selectionMode toggles at 0 ms, sets container attribute, and exits on Escape", async (test) => {
+  const { parseHTML } = await import("npm:linkedom@0.18.12");
+  const dom = parseHTML(`
+    <html><body>
+      <section data-visual-selection-surface>
+        <div role="button" tabindex="0" data-visual-item="a" data-visual-selection-start>
+          A
+          <button type="button" id="inner-btn">Inner</button>
+          <a href="#row" id="inner-link">Link</a>
+          <span data-visual-ignore id="ignored">Ignored</span>
+        </div>
+        <a href="#item" data-visual-item="lnk" data-visual-selection-start>Item link</a>
+        <div role="button" tabindex="0" data-visual-item="pin" data-visual-no-activate="true">Pin</div>
+        <div role="button" tabindex="0" data-visual-item="act" data-visual-no-toggle>Act</div>
+        <div role="button" tabindex="0" data-visual-item="b" data-visual-no-activate="false" data-visual-selection-start>B</div>
+      </section>
+    </body></html>
+  `);
+  const document = dom.document as unknown as Document;
+  const root = document.querySelector("section")!;
+  const a = root.querySelector('[data-visual-item="a"]')!;
+  const b = root.querySelector('[data-visual-item="b"]')!;
+  const lnk = root.querySelector('[data-visual-item="lnk"]')!;
+  const pin = root.querySelector('[data-visual-item="pin"]')!;
+  const act = root.querySelector('[data-visual-item="act"]')!;
+  const setBounds = (el: Element, x: number, y: number, w: number, h: number) => {
+    el.getBoundingClientRect = () => box(x, y, w, h) as DOMRect;
+  };
+  setBounds(root, 0, 0, 300, 200);
+  setBounds(a, 10, 10, 100, 30);
+  setBounds(b, 10, 50, 100, 30);
+  const previousDOMRect = Object.getOwnPropertyDescriptor(globalThis, "DOMRect");
+  Object.defineProperty(globalThis, "DOMRect", {
+    configurable: true,
+    value: class {
+      constructor(x: number, y: number, width: number, height: number) {
+        Object.assign(this, box(x, y, width, height));
+      }
+    },
+  });
+
+  const seen: string[] = [];
+  let exits = 0;
+  let selectionMode = true;
+  const detach = bindVisualItemGestures(root, {
+    get selectionMode() {
+      return selectionMode;
+    },
+    onExitSelectionMode: () => {
+      exits += 1;
+    },
+    onActivate: (id) => seen.push(`activate:${id}`),
+    onToggle: (id) => seen.push(`toggle:${id}`),
+    onAdd: (ids) => seen.push(`add:${ids.join(",")}`),
+    doubleClickDelayMs: 500,
+    holdDelayMs: 40,
+  });
+  const fire = (el: EventTarget, type: string, data: Record<string, unknown> = {}) => {
+    const ev = Object.assign(
+      new dom.Event(type, { bubbles: true, cancelable: true }),
+      data,
+    ) as unknown as Event;
+    el.dispatchEvent(ev);
+    return ev;
+  };
+  const pointer = (el: EventTarget, type: string, x = 20, y = 20, pointerType = "mouse") =>
+    fire(el, type, {
+      button: 0,
+      clientX: x,
+      clientY: y,
+      pointerId: 1,
+      pointerType,
+      isPrimary: true,
+    });
+  const output = () => seen.splice(0);
+
+  try {
+    await test.step("reflects data-visual-selection-mode on container", () => {
+      assertEquals(root.getAttribute("data-visual-selection-mode"), "true");
+    });
+
+    await test.step("clicks and touch taps toggle dual-action and pin-only items at 0 ms without activating", () => {
+      let stopped = false;
+      pointer(a, "pointerdown");
+      pointer(a, "pointerup");
+      const ev = fire(a, "click", {
+        detail: 1,
+        stopPropagation() {
+          stopped = true;
+        },
+      });
+      assert(ev.defaultPrevented);
+      assert(stopped);
+      assertEquals(output(), ["toggle:a"]);
+
+      pointer(b, "pointerdown", 20, 60, "touch");
+      pointer(b, "pointerup", 20, 60, "touch");
+      fire(b, "click", { detail: 1 });
+      assertEquals(output(), ["toggle:b"]);
+
+      fire(a, "click", { detail: 1, metaKey: true });
+      fire(a, "click", { detail: 1, ctrlKey: true });
+      fire(pin, "click", { detail: 1 });
+      assertEquals(output(), ["toggle:a", "toggle:a", "toggle:pin"]);
+
+      // Activate-only item (data-visual-no-toggle) still activates.
+      fire(act, "click", { detail: 1 });
+      assertEquals(output(), ["activate:act"]);
+    });
+
+    await test.step("Enter, Space and Shift+Space toggle; anchor Space prevents scroll and toggles", () => {
+      assertEquals(fire(a, "keydown", { key: "Enter" }).defaultPrevented, true);
+      assertEquals(fire(a, "keydown", { key: " " }).defaultPrevented, true);
+      assertEquals(fire(a, "keydown", { key: " ", shiftKey: true }).defaultPrevented, true);
+      assertEquals(fire(lnk, "keydown", { key: " " }).defaultPrevented, true);
+      assertEquals(fire(lnk, "click", { detail: 0 }).defaultPrevented, true);
+      assertEquals(output(), ["toggle:a", "toggle:a", "toggle:a", "toggle:lnk", "toggle:lnk"]);
+    });
+
+    await test.step("interactive children, ignored elements, and Shift+click stay undisturbed", () => {
+      const innerBtn = root.querySelector("#inner-btn")!;
+      const innerLink = root.querySelector("#inner-link")!;
+      const ignored = root.querySelector("#ignored")!;
+      assertEquals(fire(innerBtn, "click", { detail: 1 }).defaultPrevented, false);
+      assertEquals(fire(innerLink, "click", { detail: 1, metaKey: true }).defaultPrevented, false);
+      assertEquals(fire(ignored, "click", { detail: 1 }).defaultPrevented, false);
+      assertEquals(fire(a, "click", { detail: 1, shiftKey: true }).defaultPrevented, false);
+      assertEquals(fire(act, "click", { detail: 1, metaKey: true }).defaultPrevented, false);
+      assertEquals(output(), []);
+    });
+
+    await test.step("marquee drag and hold work cleanly without double-toggling", async () => {
+      pointer(a, "pointerdown", 20, 20);
+      pointer(b, "pointermove", 80, 65);
+      pointer(b, "pointerup", 80, 65);
+      assertEquals(output(), ["add:a,b"]);
+      assert(fire(a, "click", { detail: 1 }).defaultPrevented);
+      assertEquals(output(), []);
+
+      pointer(a, "pointerdown", 20, 20);
+      await wait(70);
+      assertEquals(output(), ["toggle:a"]);
+      pointer(a, "pointerup", 20, 20);
+      assert(fire(a, "click", { detail: 1 }).defaultPrevented);
+      assertEquals(output(), []);
+    });
+
+    await test.step("Escape exits selection mode unless already prevented or dragging marquee", () => {
+      // During marquee drag, Escape cancels the drag without calling onExitSelectionMode.
+      pointer(a, "pointerdown", 20, 20);
+      pointer(b, "pointermove", 80, 65);
+      const dragEsc = fire(b, "keydown", { key: "Escape" });
+      assert(dragEsc.defaultPrevented);
+      assertEquals(exits, 0);
+      assertEquals(document.body.querySelector('[aria-hidden="true"]'), null);
+
+      // Child calling preventDefault blocks onExitSelectionMode.
+      const innerBtn = root.querySelector("#inner-btn")!;
+      const blockEsc = (e: Event) => e.preventDefault();
+      innerBtn.addEventListener("keydown", blockEsc);
+      fire(innerBtn, "keydown", { key: "Escape" });
+      innerBtn.removeEventListener("keydown", blockEsc);
+      assertEquals(exits, 0);
+
+      // Normal Escape inside container calls onExitSelectionMode and prevents default.
+      const esc = fire(a, "keydown", { key: "Escape" });
+      assert(esc.defaultPrevented);
+      assertEquals(exits, 1);
+
+      // Repeat Escape is ignored.
+      fire(a, "keydown", { key: "Escape", repeat: true });
+      assertEquals(exits, 1);
+
+      // When selectionMode is false, Escape does nothing.
+      selectionMode = false;
+      const inactiveEsc = fire(a, "keydown", { key: "Escape" });
+      assertEquals(inactiveEsc.defaultPrevented, false);
+      assertEquals(exits, 1);
+    });
+  } finally {
+    detach();
+    assertEquals(root.getAttribute("data-visual-selection-mode"), null);
+    if (previousDOMRect) Object.defineProperty(globalThis, "DOMRect", previousDOMRect);
+    else Reflect.deleteProperty(globalThis, "DOMRect");
+  }
+});
+
+Deno.test("data-visual-no-activate=false allows activation and cancelled pointer does not block Cmd+click", async () => {
+  const h = await richHarness(
+    `<div role="button" tabindex="0" data-visual-item="a" data-visual-no-activate="false">A</div>
+     <div role="button" tabindex="0" data-visual-item="b" data-visual-no-activate="true">B</div>`,
+    {},
+  );
+  h.click(h.q('[data-visual-item="a"]'));
+  h.click(h.q('[data-visual-item="b"]'));
+  assertEquals(h.seen, ["activate:a", "toggle:b"]);
+  h.seen.length = 0;
+
+  // Simulate pointercancel leaving suppressClick=true without a trailing click,
+  // followed by Cmd+click.
+  h.pointer(h.q('[data-visual-item="a"]'), "pointerdown");
+  h.pointer(h.q('[data-visual-item="a"]'), "pointercancel");
+  h.q('[data-visual-item="a"]').dispatchEvent(
+    Object.assign(
+      new (h.q("div").ownerDocument.defaultView as unknown as { Event: typeof Event }).Event(
+        "click",
+        { bubbles: true, cancelable: true },
+      ),
+      { detail: 1, metaKey: true },
+    ) as unknown as Event,
+  );
+  // Note: pointerdown with metaKey=true in real browsers resets suppressClick before click.
+  h.q('[data-visual-item="a"]').dispatchEvent(
+    Object.assign(
+      new (h.q("div").ownerDocument.defaultView as unknown as { Event: typeof Event }).Event(
+        "pointerdown",
+        { bubbles: true, cancelable: true },
+      ),
+      {
+        button: 0,
+        clientX: 5,
+        clientY: 5,
+        pointerId: 1,
+        pointerType: "mouse",
+        isPrimary: true,
+        metaKey: true,
+      },
+    ) as unknown as Event,
+  );
+  h.q('[data-visual-item="a"]').dispatchEvent(
+    Object.assign(
+      new (h.q("div").ownerDocument.defaultView as unknown as { Event: typeof Event }).Event(
+        "click",
+        { bubbles: true, cancelable: true },
+      ),
+      { detail: 1, metaKey: true },
+    ) as unknown as Event,
+  );
+  assertEquals(h.seen, ["toggle:a"]);
   h.detach();
 });

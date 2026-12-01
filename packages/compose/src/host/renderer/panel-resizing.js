@@ -6,7 +6,11 @@ import { createPanelReflow } from "./panel-reflow.js";
  * factory as the third argument. A viewer always owns its intrinsic height.
  * @param {HTMLElement} container
  * @param {AbortSignal} [signal]
- * @param {typeof createPanelReflow} [createReflow]
+ * @param {(container: HTMLElement) => {
+ *   layout: ReturnType<typeof createPanelReflow>["layout"];
+ *   reset: () => void;
+ *   measureWidth?: ReturnType<typeof createPanelReflow>["measureWidth"];
+ * }} [createReflow]
  */
 export function installPanelResizing(container, signal, createReflow = createPanelReflow) {
   const doc = container.ownerDocument;
@@ -40,6 +44,8 @@ export function installPanelResizing(container, signal, createReflow = createPan
   if (declared.size) container.append(status);
   /** @type {Map<HTMLElement, number>} */
   const choices = new Map();
+  /** @type {Map<HTMLElement, number>} */
+  const naturalWidths = new Map();
   /** @typedef {{beside:HTMLElement, side:"left"|"right"|"below"}} Placement */
   /** @type {Map<HTMLElement, Placement>} */
   let placements = new Map();
@@ -85,6 +91,28 @@ export function installPanelResizing(container, signal, createReflow = createPan
     reflow.layout(fittingChoices(), undefined, manualPreview ?? placementsAfterSwap());
   }
 
+  /** @param {HTMLElement} panel @param {number[]} options */
+  function autoStopFor(panel, options) {
+    /** @type {number | undefined} */
+    let candidate;
+    if (typeof reflow.measureWidth === "function") {
+      const without = fittingChoices();
+      without.delete(panel);
+      candidate = reflow.measureWidth(panel, without, manualPreview ?? placementsAfterSwap());
+    }
+    if (candidate === undefined || !Number.isFinite(candidate) || candidate <= 0) {
+      candidate = naturalWidths.get(panel);
+    }
+    if (
+      candidate === undefined || !Number.isFinite(candidate) || candidate <= 0 ||
+      candidate > available
+    ) {
+      return undefined;
+    }
+    if (options.some((n) => Math.abs(n - candidate) < 16)) return undefined;
+    return candidate;
+  }
+
   /** @param {HTMLElement} panel @param {number} width */
   function commitWidth(panel, width) {
     choices.set(panel, width);
@@ -93,31 +121,42 @@ export function installPanelResizing(container, signal, createReflow = createPan
     status.textContent = (panel.dataset.panelLabel || "Viewer") + " width " + width + " pixels.";
   }
 
+  /** @param {HTMLElement} panel */
+  function clearWidth(panel) {
+    choices.delete(panel);
+    place();
+    container.dispatchEvent(new browser.Event("compose-panel-layout-committed"));
+    status.textContent = (panel.dataset.panelLabel || "Viewer") + " width auto.";
+  }
+
   /** @param {KeyboardEvent} event @param {HTMLElement} panel @param {number[]} widths */
   function keyboard(event, panel, widths) {
     if (cancelDrag) return;
     const options = widths.filter((n) => n <= available);
     const current = panel.getBoundingClientRect().width;
+    const auto = choices.has(panel) ? autoStopFor(panel, options) : undefined;
+    const stops = auto === undefined ? options : [...options, auto].sort((a, b) => a - b);
     let next;
     switch (event.key) {
       case "ArrowLeft":
-        next = options.filter((n) => n < current - 0.5).at(-1);
+        next = stops.filter((n) => n < current - 0.5).at(-1);
         break;
       case "ArrowRight":
-        next = options.find((n) => n > current + 0.5);
+        next = stops.find((n) => n > current + 0.5);
         break;
       case "Home":
-        next = options[0];
+        next = stops[0];
         break;
       case "End":
-        next = options.at(-1);
+        next = stops.at(-1);
         break;
       default:
         return;
     }
     event.preventDefault();
     if (next === undefined || Math.abs(next - current) < 0.5) return;
-    commitWidth(panel, next);
+    if (auto !== undefined && Math.abs(next - auto) < 0.5) clearWidth(panel);
+    else commitWidth(panel, next);
     schedule();
   }
 
@@ -132,11 +171,14 @@ export function installPanelResizing(container, signal, createReflow = createPan
     const options = widths.filter((n) => n <= available);
     const bounds = panel.getBoundingClientRect();
     const initial = bounds.width;
-    // The authored (possibly fluid) width is the gesture's neutral position.
-    const stops = [...options.filter((n) => Math.abs(n - initial) > 0.5), initial].sort((a, b) =>
-      a - b
-    );
+    const autoStop = choices.has(panel) ? autoStopFor(panel, options) : undefined;
+    // The authored (possibly fluid) width is the gesture's neutral or return stop.
+    const rawStops = [...options.filter((n) => Math.abs(n - initial) > 0.5), initial];
+    if (autoStop !== undefined && Math.abs(autoStop - initial) > 0.5) rawStops.push(autoStop);
+    const stops = rawStops.sort((a, b) => a - b);
     if (stops.length < 2) return;
+    /** @param {number} width */
+    const isAuto = (width) => autoStop !== undefined && Math.abs(width - autoStop) < 0.5;
     const horizontal = new Map(stops.map((width) => [width, width - initial]));
     const wider = stops.filter((width) => width > initial);
     const down = new Map([initial, ...wider].map((width, i) => [width, i * 40]));
@@ -167,8 +209,10 @@ export function installPanelResizing(container, signal, createReflow = createPan
       container.removeAttribute("data-compose-dragging");
       panel.removeAttribute("data-compose-resizing");
       if (preview !== initial) {
-        if (commit) commitWidth(panel, preview);
-        else place();
+        if (commit) {
+          if (isAuto(preview)) clearWidth(panel);
+          else commitWidth(panel, preview);
+        } else place();
       }
       schedule();
     }
@@ -180,7 +224,8 @@ export function installPanelResizing(container, signal, createReflow = createPan
       const fitting = fittingChoices();
       if (preview === initial) reflow.layout(fitting, undefined, placements);
       else {
-        fitting.set(panel, preview);
+        if (isAuto(preview)) fitting.delete(panel);
+        else fitting.set(panel, preview);
         reflow.layout(fitting, { panel, skeleton }, placements);
       }
     };
@@ -237,13 +282,21 @@ export function installPanelResizing(container, signal, createReflow = createPan
       if (projectDrag) projectDrag();
       else place();
     }
+    if (!choices.size && !placements.size && !cancelDrag) {
+      for (const panel of panels) {
+        const width = panel.getBoundingClientRect().width;
+        if (width > 0 && Number.isFinite(width)) naturalWidths.set(panel, width);
+      }
+    }
     for (const [panel, widths] of declared) {
       const options = widths.filter((n) => n <= available);
       const bounds = panel.getBoundingClientRect();
       const current = bounds.width;
       let handle = handles.get(panel);
+      const canReturnAuto = choices.has(panel) && autoStopFor(panel, options) !== undefined;
       if (
         !panel.hasAttribute("data-compose-resizing") &&
+        !canReturnAuto &&
         !options.some((n) => Math.abs(n - current) > 0.5)
       ) {
         handle?.remove();

@@ -3,6 +3,23 @@
 All notable changes to `@mcpview/compose` (published as `@casys/mcp-compose` up to 0.9.1) will be
 documented in this file.
 
+## [0.15.1] - 2026-12-01
+
+### Fixed
+
+- **Fluid neighbor reflow beside resized panels**: `createPanelReflow` no longer treats unchosen
+  fluid panels as rigid at their pre-reflow pixel width. Widening a sibling on a dense board (e.g.
+  `584px -> 640px` in a `1200px` row) now lets an unchosen neighbor flex into the remaining row
+  width down to its declared minimum width instead of prematurely wrapping to row 2, and shrinking a
+  panel lets the fluid neighbor expand into the freed space.
+- **Return to authored fluid (`auto`) width**: `installPanelResizing` preserves each panel's natural
+  authored width as an `"auto"` snap stop for both pointer dragging and keyboard resizing. Dragging
+  or stepping back to `"auto"` clears the panel's fixed width choice (`choices.delete(panel)`) and
+  restores balanced fluid sizing instead of staying stuck at a preset stop.
+- **Hole-free layout after moving a resized panel**: swapping or moving a widened panel with a
+  wrapped row-2 neighbor now compacts rows densely in visual reading order instead of leaving an
+  empty leading column on row 1.
+
 ## [0.15.0] - 2026-12-01
 
 ### Added

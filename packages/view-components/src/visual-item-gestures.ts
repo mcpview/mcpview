@@ -1,5 +1,5 @@
-/** Default wait for a possible second click before a mouse click activates. */
-export const VISUAL_ITEM_DOUBLE_CLICK_DELAY_MS = 500;
+/** Default wait for a possible second click before a mouse click activates (`0` ms = immediate). */
+export const VISUAL_ITEM_DOUBLE_CLICK_DELAY_MS = 0;
 /** Default pointer hold duration that toggles an item. */
 export const VISUAL_ITEM_HOLD_DELAY_MS = 550;
 
@@ -7,13 +7,23 @@ export interface VisualItemGestureOptions {
   onActivate?: (id: string) => void;
   onToggle?: (id: string) => void;
   onAdd?: (ids: readonly string[]) => void;
+  /**
+   * When `true`, primary clicks, taps, Enter and Space on any toggle-capable item immediately
+   * call `onToggle` at 0 ms instead of `onActivate`, and `data-visual-selection-mode="true"`
+   * is reflected on the container element. Default `false`.
+   */
+  selectionMode?: boolean;
+  /**
+   * Called when `Escape` is pressed inside the container while `selectionMode` is `true` and
+   * `!event.defaultPrevented` (calling `event.preventDefault()`).
+   */
+  onExitSelectionMode?: () => void;
   getItemBounds?: (item: Element) => DOMRectReadOnly;
   intersectsItem?: (item: Element, rect: DOMRectReadOnly) => boolean;
   /**
-   * Mouse and pen clicks on toggle-capable items wait this long for a second click before they
-   * activate. Default 500. `0` activates immediately and a double-click never toggles. Keep it
+   * Optional legacy wait for a second mouse/pen click on dual-action items before activating.
+   * Default `0` (0 ms immediate activation; double-click does not toggle). When `> 0`, keep it
    * equal to the `@mcpview/view` arbiter's `doubleClickDelayMs` when an App combines both.
-   * Keyboard, touch taps and items that cannot toggle always activate immediately.
    * Must be finite, >= 0 and <= 2_147_483_647 (the longest delay `setTimeout` honours).
    * Only `undefined` selects the default.
    */
@@ -181,6 +191,16 @@ function intersects(bounds: DOMRectReadOnly, rect: DOMRectReadOnly): boolean {
     bounds.top < rect.bottom && bounds.bottom > rect.top;
 }
 
+function hasEnabledFlag(element: Element, name: string): boolean {
+  return element.hasAttribute(name) && element.getAttribute(name) !== "false";
+}
+
+/** Reflect selection mode on the container element for CSS and DOM inspection. */
+export function syncSelectionModeAttribute(root: Element, active: boolean): void {
+  if (active) root.setAttribute("data-visual-selection-mode", "true");
+  else root.removeAttribute("data-visual-selection-mode");
+}
+
 /**
  * Delegate drill and context gestures to descendants marked with `data-visual-item`.
  * Mark rectangle surfaces with `data-visual-selection-surface` and use `touch-action: pan-y`
@@ -199,6 +219,7 @@ export function bindVisualItemGestures(
   const capture = { capture: true, signal: listeners.signal };
   const passiveCapture = { ...capture, passive: true };
   boundRoots.add(root);
+  syncSelectionModeAttribute(root, Boolean(options.selectionMode));
   let press: Press | undefined;
   let pending: PendingClick | undefined;
   let suppressClick = false;
@@ -225,23 +246,21 @@ export function bindVisualItemGestures(
     const control = element.closest(interactiveControl);
     if (
       !owns(item) || (control && control !== item && item.contains(control) &&
-        !control.hasAttribute("data-visual-activate"))
+        !hasEnabledFlag(control, "data-visual-activate"))
     ) return null;
     return item;
   }
 
   function canToggle(item: Element): boolean {
-    return options.onToggle !== undefined && !item.hasAttribute("data-visual-no-toggle");
+    return options.onToggle !== undefined && !hasEnabledFlag(item, "data-visual-no-toggle");
   }
 
   function canActivate(item: Element): boolean {
-    return options.onActivate !== undefined && !item.hasAttribute("data-visual-no-activate");
+    return options.onActivate !== undefined && !hasEnabledFlag(item, "data-visual-no-activate");
   }
 
-  /** A pin-only button: `visualItemProps` marks it `aria-pressed`. Rows and other roles never are. */
-  function isPinButton(item: Element): boolean {
-    return canToggle(item) && !canActivate(item) && item.hasAttribute("aria-pressed") &&
-      (item.localName === "button" || item.getAttribute("role") === "button");
+  function primaryIsToggle(item: Element): boolean {
+    return canToggle(item) && (Boolean(options.selectionMode) || !canActivate(item));
   }
 
   function id(item: Element): string {
@@ -251,7 +270,10 @@ export function bindVisualItemGestures(
   function settle(click: PendingClick, activate: boolean) {
     if (pending === click) pending = undefined;
     clearTimeout(click.timer);
-    if (activate && !stale(click.item, click.id) && canActivate(click.item)) {
+    if (
+      activate && !options.selectionMode && !stale(click.item, click.id) &&
+      canActivate(click.item)
+    ) {
       options.onActivate?.(click.id);
     }
   }
@@ -277,18 +299,19 @@ export function bindVisualItemGestures(
   }
 
   function onPointerDown(event: PointerEvent) {
-    if (!event.isPrimary || event.button !== 0 || isModified(event)) return;
+    if (!event.isPrimary || event.button !== 0) return;
+    suppressClick = false;
+    pointerType = event.pointerType;
+    if (isModified(event)) return;
     const element = target(event);
     if (!element) return;
     clearPress();
-    suppressClick = false;
-    pointerType = event.pointerType;
     const item = itemFor(element);
     const surface = element.closest(surfaceSelector);
     const rectangle = options.onAdd && owns(surface) &&
       !element.closest("[draggable=true]") &&
       (item
-        ? item.hasAttribute("data-visual-selection-start")
+        ? hasEnabledFlag(item, "data-visual-selection-start")
         : !element.closest(interactiveControl));
     if (!item && !rectangle) return;
     const active: Press = {
@@ -372,7 +395,7 @@ export function bindVisualItemGestures(
     for (const item of surface.querySelectorAll(itemSelector)) {
       if (
         !owns(item) || item.closest(surfaceSelector) !== surface ||
-        item.hasAttribute("data-visual-no-toggle") || item.closest(excluded)
+        hasEnabledFlag(item, "data-visual-no-toggle") || item.closest(excluded)
       ) continue;
       const visibility = doc.defaultView?.getComputedStyle?.(item).visibility;
       if (visibility === "hidden" || visibility === "collapse") continue;
@@ -391,6 +414,7 @@ export function bindVisualItemGestures(
   function onCancel(event: PointerEvent | DragEvent) {
     if (!press || ("pointerId" in event && event.pointerId !== press.pointerId)) return;
     suppressClick = true;
+    pointerType = "";
     clearPress();
   }
 
@@ -412,38 +436,58 @@ export function bindVisualItemGestures(
   }
 
   function onClick(event: MouseEvent) {
+    const currentPointerType = pointerType;
+    pointerType = "";
     const element = target(event);
     if (!element) return;
     const immediate = element.closest("[data-visual-immediate-activate]");
-    if (immediate) {
+    if (immediate && immediate.getAttribute("data-visual-immediate-activate") !== "false") {
       // The native control owns activation. Discard its row's pending click
       // before that control receives the event.
       if (pending && immediate.closest(itemSelector) === pending.item) clearPending();
       return;
     }
     const item = itemFor(element);
-    if (isModified(event)) {
+    if (event.shiftKey || event.altKey) {
       if (item) clearPending();
       return;
     }
     if (event.detail > 0 && suppressClick && (item || element.closest(surfaceSelector))) {
+      suppressClick = false;
       consume(event);
       return;
     }
     if (!item || (!canActivate(item) && !canToggle(item))) return;
-    consume(event);
     const targetId = id(item);
+    if (event.ctrlKey || event.metaKey) {
+      if (!canToggle(item)) {
+        clearPending();
+        return;
+      }
+      consume(event);
+      clearPending(pending?.item !== item);
+      if (stale(item, targetId) || !canToggle(item)) return;
+      options.onToggle?.(targetId);
+      return;
+    }
+    consume(event);
+    if (primaryIsToggle(item)) {
+      clearPending(pending?.item !== item);
+      if (stale(item, targetId)) return;
+      if (primaryIsToggle(item)) options.onToggle?.(targetId);
+      else if (canActivate(item)) options.onActivate?.(targetId);
+      return;
+    }
     const { doubleClickDelayMs } = resolveVisualItemGestureDelays(options);
     if (
-      event.detail === 0 || pointerType === "touch" || !canToggle(item) || doubleClickDelayMs === 0
+      event.detail === 0 || currentPointerType === "touch" || !canToggle(item) ||
+      doubleClickDelayMs === 0
     ) {
       clearPending(pending?.item !== item);
       // Flushing may have run a callback that detached or recycled this target.
       if (stale(item, targetId)) return;
-      if (canActivate(item)) options.onActivate?.(targetId);
-      // Assistive technology and Enter or Space on a native button: a toggle-only item is a
-      // true toggle button. Pointer clicks still need a double-click or a long press.
-      else if (event.detail === 0 && isPinButton(item)) options.onToggle?.(targetId);
+      if (primaryIsToggle(item)) options.onToggle?.(targetId);
+      else if (canActivate(item)) options.onActivate?.(targetId);
     } else if (pending?.pairable && pending.item === item && pending.id === targetId) {
       clearPending();
       options.onToggle?.(targetId);
@@ -466,8 +510,11 @@ export function bindVisualItemGestures(
   function ownsKey(key: string, element: Element, item: Element): boolean {
     const control = element.closest(nativeControl);
     if (!control) return false;
-    // An anchor has no native Space activation: a pin-only anchor item handles Space itself.
-    return !(key === " " && control === item && control.localName === "a" && !canActivate(item));
+    // An anchor has no native Space activation: toggleable anchors without primary
+    // navigation (pin-only or selection mode) handle Space themselves.
+    return !(
+      key === " " && control === item && control.localName === "a" && primaryIsToggle(item)
+    );
   }
 
   function onKeyDown(event: KeyboardEvent) {
@@ -482,19 +529,20 @@ export function bindVisualItemGestures(
     ) {
       consume(event);
       clearPending();
-      if (!event.repeat) options.onToggle?.(id(item));
+      const targetId = id(item);
+      if (!event.repeat && !stale(item, targetId)) options.onToggle?.(targetId);
     } else if (!isModified(event) && ownsKey(event.key, element, item)) {
-      // Holding Enter on a native pin button would click, and toggle, once per repeat.
-      if (event.repeat && isPinButton(item)) event.preventDefault();
+      // Holding Enter or Space on a native toggle button would click, and toggle, once per repeat.
+      if (event.repeat && primaryIsToggle(item)) event.preventDefault();
     } else if (!isModified(event)) {
-      if (!canActivate(item) && !isPinButton(item)) return;
+      if (!canActivate(item) && !primaryIsToggle(item)) return;
       consume(event);
       const targetId = id(item);
       clearPending(pending?.item !== item);
-      // Flushing may have run a callback that disabled or recycled this target.
+      // Flushing may have run a callback that disabled, recycled, or updated this target.
       if (event.repeat || stale(item, targetId)) return;
-      if (canActivate(item)) options.onActivate?.(targetId);
-      else if (isPinButton(item)) options.onToggle?.(targetId);
+      if (primaryIsToggle(item)) options.onToggle?.(targetId);
+      else if (canActivate(item)) options.onActivate?.(targetId);
     }
   }
 
@@ -511,6 +559,18 @@ export function bindVisualItemGestures(
   doc.addEventListener("dragstart", onDragStart, capture);
   root.addEventListener("click", onClick as EventListener, capture);
   root.addEventListener("keydown", onKeyDown as EventListener, capture);
+  root.addEventListener("keydown", (event: Event) => {
+    const keyEvent = event as KeyboardEvent;
+    if (
+      disposed || keyEvent.key !== "Escape" || keyEvent.defaultPrevented || keyEvent.repeat ||
+      press?.drawing || !options.selectionMode || !options.onExitSelectionMode
+    ) return;
+    const node = keyEvent.target;
+    if (!node || !("nodeType" in node) || node.nodeType !== 1 || !owns(node as Element)) return;
+    keyEvent.preventDefault();
+    clearPending();
+    options.onExitSelectionMode();
+  }, { signal: listeners.signal });
   doc.addEventListener("keydown", (event) => {
     if (event.key !== "Escape" || !press?.drawing) return;
     consume(event);
@@ -534,6 +594,7 @@ export function bindVisualItemGestures(
     disposed = true;
     listeners.abort();
     boundRoots.delete(root);
+    root.removeAttribute("data-visual-selection-mode");
     clearPress();
     clearPending();
   };

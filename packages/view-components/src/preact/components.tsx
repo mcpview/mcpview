@@ -249,13 +249,18 @@ export interface DataTableProps<TRow> {
   readonly onSelect?: (row: TRow) => void;
   /** Opt into context gestures. The consumer controls membership through selected. */
   readonly contextSelection?: {
-    /** Double-click, long press or Shift+Space toggles one row. */
+    /** Cmd/Ctrl+click, long press, Shift+Space, or click in selectionMode toggles one row. */
     readonly onToggle: (row: TRow) => void;
     /** Rectangle selection adds these rows to the existing context. */
     readonly onAdd?: (rows: readonly TRow[]) => void;
+    /** When `true`, primary row clicks, taps, Enter and Space toggle context instead of opening. */
+    readonly selectionMode?: boolean;
+    /** Called when Escape is pressed inside the table body while `selectionMode` is active. */
+    readonly onExitSelectionMode?: () => void;
     /**
-     * Wait for a second click before a mouse click opens a row. Default 500, `0` disables
-     * double-click toggling. Keep equal to the `@mcpview/view` arbiter's `doubleClickDelayMs`.
+     * Optional legacy wait for a second click before a mouse click opens a row. Default `0`
+     * (0 ms immediate activation; double-click does not toggle). When `> 0`, keep equal to
+     * the `@mcpview/view` arbiter's `doubleClickDelayMs`.
      */
     readonly doubleClickDelayMs?: number;
     /** Pointer hold duration that toggles a row. Default 550. */
@@ -335,6 +340,8 @@ export function DataTable<TRow>({
       contextSelection.onAdd?.(added);
     }),
     intersectsItem: tableRowIntersects,
+    selectionMode: contextSelection?.selectionMode,
+    onExitSelectionMode: contextSelection?.onExitSelectionMode,
     doubleClickDelayMs: contextSelection?.doubleClickDelayMs,
     holdDelayMs: contextSelection?.holdDelayMs,
   });

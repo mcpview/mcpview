@@ -44,7 +44,7 @@ Deno.test("visual item attributes keep detail, context and group selection indep
   assertEquals(visualItemProps({ id: "d" })["data-visual-item"], undefined);
 });
 
-Deno.test("items that open a detail never carry aria-pressed", () => {
+Deno.test("items that open a detail omit aria-pressed outside selectionMode", () => {
   const inputs = [
     { id: "a" },
     { id: "a", activation: { label: "Open" } },
@@ -53,10 +53,30 @@ Deno.test("items that open a detail never carry aria-pressed", () => {
     { id: "a", pinned: "mixed" as const, activation: {} },
     { id: "a", pressed: true, activation: { label: "Open" } },
     { id: "a", pressed: "mixed" as const, pinnedStatusId: "s", activation: { label: "Open" } },
+    { id: "a", pinned: true, activation: { label: "Open" }, selectionMode: false },
+    { id: "a", activation: { label: "Open" }, selectionMode: true },
   ];
   for (const input of inputs) {
     assertFalse("aria-pressed" in visualItemProps(input), JSON.stringify(input));
   }
+});
+
+Deno.test("selectionMode exposes aria-pressed on toggleable items even with activation", () => {
+  for (const state of [true, false, "mixed"] as const) {
+    const props = visualItemProps({
+      id: "a",
+      activation: { label: "Open", expanded: false },
+      pinned: state,
+      pinnedStatusId: "status-a",
+      selectionMode: true,
+    });
+    assertEquals(props["aria-pressed"], state);
+    assertEquals(props["data-visual-pinned"], String(state));
+    assertEquals(props["aria-describedby"], "status-a");
+  }
+  const pinOnly = visualItemProps({ id: "b", pinned: true, selectionMode: true });
+  assertEquals(pinOnly["aria-pressed"], true);
+  assertEquals(pinOnly["data-visual-pinned"], "true");
 });
 
 Deno.test("pin-only items are toggle buttons and expose aria-pressed", () => {

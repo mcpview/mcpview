@@ -8,6 +8,34 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-01
+
+### Added
+
+- `VisualItemGestureOptions` and `DataTable` `contextSelection` now accept `selectionMode` and
+  `onExitSelectionMode`. When `selectionMode` is `true`, primary clicks, taps, `Enter`, `Space`, and
+  `Shift+Space` toggle any toggle-capable visual item at 0 ms without activating it, the bound
+  container reflects `data-visual-selection-mode="true"` (synced via `useLayoutEffect` in
+  `useVisualItemGestures` without interrupting active marquee drags), and `Escape` exits selection
+  mode.
+- `visualItemProps` now accepts `selectionMode` and emits `aria-pressed` alongside
+  `data-visual-pinned` for any toggle-capable item while `selectionMode` is active, even when the
+  item also defines an `activation`.
+- `MCP_VIEW_CONTEXT_ROW_CSS` adds non-destructive selection-mode affordances (`cursor: pointer`,
+  `user-select: none` with `user-select: text` preserved on editable fields, and a subtle dashed
+  accent hover outline that does not clobber bar or card backgrounds).
+
+### Changed
+
+- **Zero-latency default click model**: `VISUAL_ITEM_DOUBLE_CLICK_DELAY_MS` now defaults to `0`
+  (down from `500`). Outside `selectionMode`, primary clicks and taps on dual-action items activate
+  immediately at 0 ms (double-click no longer toggles unless a caller explicitly opts into a
+  positive `doubleClickDelayMs`), `Cmd/Ctrl+click` toggles at 0 ms while calling `preventDefault()`
+  and `stopPropagation()`, and pin-only items (`data-visual-no-activate` or no `onActivate`) toggle
+  immediately on single click, tap, `Enter`, `Space`, and `Shift+Space`. Marquee rectangle selection
+  (`onAdd`), touch/pen long-press (`holdDelayMs`), and keyboard `Shift+Space` continue to work in
+  both modes.
+
 ## [0.15.3] - 2026-11-29
 
 ### Changed

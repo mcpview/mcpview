@@ -597,7 +597,7 @@ local checkout); the `/surface` entry is derived from the latter unless
 `MCP_VIEW_COMPONENTS_SURFACE_MODULE` names it. Run the generator from JSR:
 
 ```sh
-deno run -A jsr:@mcpview/components@0.15.3/scaffold result-viewer ./result-viewer
+deno run -A jsr:@mcpview/components@0.16.0/scaffold result-viewer ./result-viewer
 ```
 
 The npm package contains only the runtime and presentation entry points. It does not export or ship
@@ -608,11 +608,14 @@ to fail with `ERR_PACKAGE_PATH_NOT_EXPORTED` rather than loading a Deno-only mod
 
 The working version of `@mcpview/components/preact/controls` provides `useVisualItemGestures` for
 views that handle navigation and context directly on data. Attach the returned callback ref to the
-collection. Give each selectable mark a stable `data-visual-item` ID. A click or tap calls
-`onActivate(id)`. Double-click, long press, or Shift+Space calls `onToggle(id)`. Supply `onAdd(ids)`
-for collections that support dragging a rectangle. It receives the covered IDs on release. The
-viewer adds those identities to its current context and uses its acknowledged state to draw the
-outline and update the basket.
+collection. Give each selectable mark a stable `data-visual-item` ID. In default navigation mode, a
+click or tap immediately calls `onActivate(id)` at 0 ms (or `onToggle(id)` for pin-only items).
+Cmd/Ctrl+click, long press, or Shift+Space calls `onToggle(id)`. When `selectionMode` is `true`,
+clicks, taps, Enter, and Space on toggle-capable items call `onToggle(id)` immediately instead of
+activating, `data-visual-selection-mode="true"` is reflected on the container, and `Escape` invokes
+`onExitSelectionMode`. Supply `onAdd(ids)` for collections that support dragging a rectangle. It
+receives the covered IDs on release. The viewer adds those identities to its current context and
+uses its acknowledged state to draw the outline and update the basket.
 
 ```tsx
 import { useId } from "preact/hooks";
@@ -652,34 +655,34 @@ return (
 );
 ```
 
-`visualItemProps({ id, activation, pinned, pinnedStatusId })` returns these attributes for you. It
-accepts `pinned: true | false | "mixed"` (`pressed` is a deprecated alias).
+`visualItemProps({ id, activation, pinned, pinnedStatusId, selectionMode })` returns these
+attributes for you. It accepts `pinned: true | false | "mixed"` (`pressed` is a deprecated alias).
 
-Accessibility contract: an element that carries `data-visual-item` and opens a detail is never
-`aria-pressed`: a toggle button flips on its own click, Enter and Space, and this one does not. An
-item that can toggle but has no activation (`visualItemProps({ id, pinned })` without `activation`)
-is a true toggle button. Enter, Space and assistive-technology clicks toggle it, and
-`visualItemProps` exposes `aria-pressed` for it only. Pointer behaviour is unchanged: a single click
-does nothing, and double-click or a long press toggles. Expose the pin through `data-visual-pinned`
-for styling, and state it as text: render two `hidden` nodes ("Pinned to context" / "Not pinned",
-localized) with a `useId()` prefix (`DataTable` does this), and point `aria-describedby` (or
-`pinnedStatusId`) at it. When the element already has its own description, join the ids after the
-spread (`aria-describedby={`help ${statusId}-${isSelected(invoice.name) ? "pinned" :
-"unpinned"}`}`): `visualItemProps` omits the attribute when it has no pin status, so it never
-overwrites yours. Keep the label stable. Offer the explicit toggle with a `ContextPinButton` placed
-beside the item, never inside it, because the children of `role="button"` are presentational and the
-pin would become unreachable. Shift+Space is announced through `aria-keyshortcuts`.
+Accessibility contract: outside `selectionMode`, an element that carries `data-visual-item` and
+opens a detail omits `aria-pressed`: a toggle button flips on its own click, Enter and Space, and
+this one does not. An item that can toggle without an activation (`visualItemProps({ id, pinned })`
+without `activation`), or any toggleable item when `selectionMode` is `true`, toggles on primary
+action (click, tap, Enter, Space) and exposes `aria-pressed`. Expose the pin through
+`data-visual-pinned` for styling, and state it as text: render two `hidden` nodes ("Pinned to
+context" / "Not pinned", localized) with a `useId()` prefix (`DataTable` does this), and point
+`aria-describedby` (or `pinnedStatusId`) at it. When the element already has its own description,
+join the ids after the spread (`aria-describedby={`help ${statusId}-${isSelected(invoice.name) ?
+"pinned" : "unpinned"}`}`): `visualItemProps` omits the attribute when it has no pin status, so it
+never overwrites yours. Keep the label stable. Offer the explicit toggle with a `ContextPinButton`
+placed beside the item, never inside it, because the children of `role="button"` are presentational
+and the pin would become unreachable. Shift+Space is announced through `aria-keyshortcuts`.
 
 Timing is configurable on `useVisualItemGestures`, `bindVisualItemGestures` and
-`DataTable.contextSelection`. `doubleClickDelayMs` (default 500, exported as
-`VISUAL_ITEM_DOUBLE_CLICK_DELAY_MS`) is how long a mouse or pen click on a toggle-capable item waits
-for a second click before it activates. Use `0` to activate immediately and never toggle on
-double-click. Keyboard, touch taps and items that cannot toggle always activate immediately. Keep it
-equal to the `@mcpview/view` arbiter's `doubleClickDelayMs` when an App combines both. `holdDelayMs`
-(default 550, `VISUAL_ITEM_HOLD_DELAY_MS`) is the long-press duration. Invalid values throw a
-`RangeError`: `doubleClickDelayMs` must be finite, at least 0 and at most 2_147_483_647 ms,
-`holdDelayMs` finite, above 0 and at most 2_147_483_647 ms (the longest delay `setTimeout` honours).
-Only an omitted or `undefined` value selects the default; `null` throws.
+`DataTable.contextSelection`. `doubleClickDelayMs` (default `0`, exported as
+`VISUAL_ITEM_DOUBLE_CLICK_DELAY_MS`) activates dual-action items immediately at 0 ms and never
+toggles on double-click. Pass a positive value (such as `500`, equal to the `@mcpview/view`
+arbiter's `doubleClickDelayMs` when an App combines both) only to opt into legacy delayed-click
+arbitration. Keyboard, touch taps, pin-only items, `selectionMode` and items that cannot toggle
+always act immediately. `holdDelayMs` (default 550, `VISUAL_ITEM_HOLD_DELAY_MS`) is the long-press
+duration. Invalid values throw a `RangeError`: `doubleClickDelayMs` must be finite, at least 0 and
+at most 2_147_483_647 ms, `holdDelayMs` finite, above 0 and at most 2_147_483_647 ms (the longest
+delay `setTimeout` honours). Only an omitted or `undefined` value selects the default; `null`
+throws.
 
 Rectangles can start in the collection background or on a mark with `data-visual-selection-start`.
 For draggable cards, leave the mark unflagged so the background starts a rectangle and the card
@@ -734,10 +737,11 @@ stable `ContextSelectionItem` for that invoice.
 />;
 ```
 
-A click opens the invoice through its disclosure. A double-click, long press or Shift+Space toggles
-the targeted invoice. Dragging a rectangle with the mouse adds the covered rows in one context
-update. Touch users can scroll horizontally. The selection outline follows the existing data cells
-and surrounds each run of adjacent joined rows. A focused row announces its context status using
+A click opens the invoice immediately through its disclosure at 0 ms. Cmd/Ctrl+click, long press,
+Shift+Space, or a primary click in `selectionMode` toggles the targeted invoice. Dragging a
+rectangle with the mouse adds the covered rows in one context update. Touch users can scroll
+horizontally. The selection outline follows the existing data cells and surrounds each run of
+adjacent joined rows. A focused row announces its context status using
 `contextSelection.labels.selected` or `contextSelection.labels.unselected` if provided. Pass
 localized labels and use acknowledged selection state so that both the contour and the announcement
 follow the host's reply.
