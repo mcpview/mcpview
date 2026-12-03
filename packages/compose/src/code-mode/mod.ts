@@ -6,6 +6,14 @@ export {
   type SnippetPanelReceipt,
 } from "./chain.ts";
 export {
+  canonicalJson,
+  type SnippetCallReceipt,
+  type SnippetChainCompletion,
+  type SnippetChainExecutionReceipt,
+  type SnippetChainMode,
+  type SnippetExecutionPanel,
+} from "./receipt.ts";
+export {
   CODE_MODE_ERROR_CODES,
   CodeModeError,
   type CodeModeErrorCode,
