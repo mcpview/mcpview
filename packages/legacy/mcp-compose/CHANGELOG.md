@@ -7,6 +7,13 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-03
+
+### Changed
+
+- Updated `@mcpview/compose` dependency to `^0.17.0` (Code Mode execution receipts, `onComplete`
+  hook, and `timeoutMs`).
+
 ## [0.16.0] - 2026-12-03
 
 ### Changed

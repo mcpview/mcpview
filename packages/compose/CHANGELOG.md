@@ -5,6 +5,15 @@ documented in this file.
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-03
+
+### Added
+
+- Code Mode execution receipts (`SnippetChainExecutionReceipt`, `SnippetCallReceipt`,
+  `SnippetExecutionPanel`, `SnippetChainCompletion`, `SnippetChainMode`, `canonicalJson`),
+  `onComplete` hook, `RECEIPT_FAILED` error code, and `timeoutMs` option on `createSnippetChain`
+  (#76).
+
 ## [0.16.0] - 2026-12-03
 
 ### Added
