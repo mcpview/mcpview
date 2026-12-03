@@ -1,3 +1,5 @@
+import { MCP_VIEW_CONTEXT_ROW_CSS } from "./context-row-styles.ts";
+
 /** Standalone styles for exploration and context controls. No global theme is required. */
 export const MCP_VIEW_INTERACTION_CSS: string = String.raw`
 .mcp-view-disclosure-row { display: flex; align-items: center; gap: .5rem; }
@@ -38,6 +40,7 @@ export const MCP_VIEW_INTERACTION_CSS: string = String.raw`
 @media (prefers-reduced-motion: no-preference) {
   .mcp-view-context-pin-stroke, .mcp-view-disclosure-chevron { transition: transform .18s; }
 }
+${MCP_VIEW_CONTEXT_ROW_CSS}
 `;
 
 /** Install only the interaction styles once in a standalone viewer's document. */

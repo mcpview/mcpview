@@ -5,6 +5,7 @@ import {
   installMcpViewInteractionStyles,
   MCP_VIEW_INTERACTION_CSS,
 } from "../interaction-styles.ts";
+import { MCP_VIEW_CONTEXT_ROW_CSS } from "../../preact-controls.ts";
 import { PERMISSIONS, withDocument } from "../testing/surface-app-double.ts";
 import { DataTable } from "./components.tsx";
 import { ContextPinButton, DisclosureChevron } from "./interaction-controls.tsx";
@@ -96,6 +97,11 @@ Deno.test({
       assertFalse(MCP_VIEW_INTERACTION_CSS.includes(":root"));
       assert(MCP_VIEW_INTERACTION_CSS.includes("(pointer: coarse)"));
       assert(MCP_VIEW_INTERACTION_CSS.includes("44px"));
+      assert(MCP_VIEW_INTERACTION_CSS.includes(MCP_VIEW_CONTEXT_ROW_CSS));
+      assert(MCP_VIEW_CONTEXT_ROW_CSS.includes("[data-mcp-view-context-row-break]"));
+      assert(MCP_VIEW_CONTEXT_ROW_CSS.includes("tr[data-mcp-view-context-row="));
+      assertFalse(MCP_VIEW_CONTEXT_ROW_CSS.includes("[data-context-row"));
+      assertFalse(MCP_VIEW_CONTEXT_ROW_CSS.includes("--color-accent"));
     });
   },
 });
