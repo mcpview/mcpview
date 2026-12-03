@@ -35,6 +35,17 @@ export interface SnippetProviderConnections {
   close(): Promise<void>;
 }
 
+const defaultConnectTimeoutMs = 15_000;
+const defaultCallTimeoutMs = 25_000;
+
+function positiveSafeInteger(name: string, value: number | undefined, fallback: number): number {
+  if (value === undefined) return fallback;
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value <= 0) {
+    throw new TypeError(`${name} must be a positive safe integer.`);
+  }
+  return value;
+}
+
 /**
  * Connect the explicitly configured upstream MCPs. HTTP bindings share one host-owned
  * upstream identity for the lifetime of this pool. For different authorities in a
@@ -43,8 +54,22 @@ export interface SnippetProviderConnections {
  */
 export async function connectSnippetProviders(
   bindings: readonly SnippetProviderBinding[],
-  options: { readonly signal?: AbortSignal } = {},
+  options: {
+    readonly signal?: AbortSignal;
+    readonly callTimeoutMs?: number;
+    readonly connectTimeoutMs?: number;
+  } = {},
 ): Promise<SnippetProviderConnections> {
+  const connectTimeoutMs = positiveSafeInteger(
+    "connectTimeoutMs",
+    options.connectTimeoutMs,
+    defaultConnectTimeoutMs,
+  );
+  const callTimeoutMs = positiveSafeInteger(
+    "callTimeoutMs",
+    options.callTimeoutMs,
+    defaultCallTimeoutMs,
+  );
   options.signal?.throwIfAborted();
   if (!bindings.length) throw new Error("Configure at least one snippet provider.");
   const aliases = new Set<string>();
@@ -113,7 +138,7 @@ export async function connectSnippetProviders(
           await client.close();
         }
       });
-      await client.connect(transport, { timeout: 15_000, signal: options.signal });
+      await client.connect(transport, { timeout: connectTimeoutMs, signal: options.signal });
       source = client;
     }
     if (!source) throw new Error("Missing snippet provider client.");
@@ -138,7 +163,7 @@ export async function connectSnippetProviders(
           if (closing) throw new Error("Upstream MCP connections are closed.");
           return await client.callTool({ name: tool, arguments: args }, {
             signal,
-            timeout: 25_000,
+            timeout: callTimeoutMs,
           });
         } catch {
           signal.throwIfAborted();
