@@ -10,6 +10,15 @@ import {
   supportsSnippetSync,
 } from "./sync.ts";
 import { SNIPPET_PANELS_META_KEY } from "./board.ts";
+import {
+  canonicalJson,
+  deepFreeze,
+  sha256Hex,
+  type SnippetCallReceipt,
+  type SnippetChainCompletion,
+  type SnippetChainExecutionReceipt,
+  type SnippetChainMode,
+} from "./receipt.ts";
 import { isSnippetName, type SnippetChainContext, type SnippetProvider } from "./providers.ts";
 import { CodeModeError, POSSIBLE_EFFECTS_RECOVERY, withPossibleEffects } from "./errors.ts";
 import {
@@ -50,6 +59,23 @@ export interface SnippetChainOptions {
   readonly isolation?: SandboxIsolation;
   /** Override some limits of each program (see `CODE_MODE_LIMITS`). */
   readonly limits?: Partial<SandboxLimits>;
+  /**
+   * Wall-clock budget of each program in milliseconds: the name `limits.wallMs`
+   * goes by in the host's own configuration. A positive safe integer, within the
+   * range of `limits.wallMs`. Setting both is a `TypeError`: pass one.
+   */
+  readonly timeoutMs?: number;
+  /**
+   * Called once with the receipt of each completed execution (`code`, `saveAs`
+   * and `replay`; not `listSaved`), after the program returned and, for `saveAs`,
+   * after the store confirmed the write. It may return a {@link SnippetChainCompletion}
+   * to add `receiptRef` and `_meta` to the result. When it throws, or returns
+   * anything else, the execution fails with `RECEIPT_FAILED` and the result is
+   * not returned: a host that records receipts never hands out an unrecorded one.
+   */
+  readonly onComplete?: (
+    receipt: SnippetChainExecutionReceipt,
+  ) => void | SnippetChainCompletion | Promise<void | SnippetChainCompletion>;
 }
 
 const maxNativeSize = 4 * 1024 * 1024;
@@ -250,6 +276,7 @@ function output(
   panels: SnippetPanelReceipt[] = [],
   saved?: string,
   sync: UiSyncRule[] = [],
+  completion?: SnippetChainCompletion,
 ): CallToolResult {
   const visible = {
     value,
@@ -258,11 +285,13 @@ function output(
       ...(view ? { view: view.name } : {}),
     })),
     ...(saved === undefined ? {} : { saved }),
+    ...(completion?.receiptRef === undefined ? {} : { receiptRef: completion.receiptRef }),
   };
   return {
     content: [{ type: "text", text: JSON.stringify(visible) }],
     structuredContent: visible,
     _meta: {
+      ...completion?.meta,
       [SNIPPET_PANELS_META_KEY]: panels,
       ...(sync.length ? { [SNIPPET_SYNC_META_KEY]: sync } : {}),
     },
@@ -298,7 +327,22 @@ export function createSnippetChain(
 ): SnippetChainExecutor {
   const isolation = options.isolation ?? "worker";
   assertSandboxIsolation(isolation);
-  const limits = resolveSandboxLimits(options.limits);
+  const { timeoutMs, onComplete } = options;
+  if (timeoutMs !== undefined) {
+    if (typeof timeoutMs !== "number" || !Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) {
+      throw new TypeError("timeoutMs must be a positive safe integer.");
+    }
+    if (options.limits?.wallMs !== undefined) {
+      throw new TypeError("Set the wall-clock budget with timeoutMs or limits.wallMs, not both.");
+    }
+  }
+  if (onComplete !== undefined && typeof onComplete !== "function") {
+    throw new TypeError("onComplete must be a function.");
+  }
+  const limits = resolveSandboxLimits({
+    ...options.limits,
+    ...(timeoutMs === undefined ? {} : { wallMs: timeoutMs }),
+  });
   const aliases = [...providers.keys()];
   // Keep admission state only while saves overlap. Persistent catalogs are read again
   // on the next save so a completed tenant leaves no resident quota state here.
@@ -318,6 +362,8 @@ export function createSnippetChain(
     const selected = new Map<string, SnippetPanelReceipt>();
     const exposedPorts = new Map<string, ViewComponentEventPorts | undefined>();
     const sync = new Map<string, UiSyncRule>();
+    const calls: SnippetCallReceipt[] = [];
+    const startedAt = new Date().toISOString();
     let totalBytes = 0;
     const value = await runProgram(
       code,
@@ -425,7 +471,9 @@ export function createSnippetChain(
             { context: { provider: alias, allowed: [...provider.names] } },
           );
         }
+        const callStarted = performance.now();
         const result = await callProvider("run_snippet", { name: second, input });
+        const durationMs = Math.max(0, Math.round(performance.now() - callStarted));
         signal.throwIfAborted();
         if (result.isError) throw providerError(alias, second, result);
         if (
@@ -460,6 +508,25 @@ export function createSnippetChain(
         totalBytes += receiptSize;
         if (totalBytes > maxNativeBytes) throw tooLarge(maxNativeBytes);
         const id = crypto.randomUUID();
+        if (onComplete) {
+          const [inputSha256, outputValueSha256, nativeResultSha256] = await Promise.all([
+            sha256Hex(canonicalJson(input)),
+            sha256Hex(canonicalJson(value)),
+            sha256Hex(canonicalJson(result)),
+          ]);
+          signal.throwIfAborted();
+          calls.push({
+            seq: calls.length + 1,
+            receiptId: id,
+            provider: alias,
+            name: second,
+            inputSha256,
+            outputValueSha256,
+            nativeResultSha256,
+            nativeBytes: receiptSize,
+            durationMs,
+          });
+        }
         const events = snippetPorts(provider.events, second);
         receipts.set(id, {
           id,
@@ -479,7 +546,95 @@ export function createSnippetChain(
       context.signal,
       { isolation, limits },
     );
-    return { value, panels: [...selected.values()], sync: [...sync.values()] };
+    return {
+      value,
+      panels: [...selected.values()],
+      sync: [...sync.values()],
+      code,
+      params,
+      startedAt,
+      completedAt: new Date().toISOString(),
+      calls,
+    };
+  }
+
+  /**
+   * Build the receipt of a completed execution and give it to `onComplete`. The hook's
+   * failure is a coded error that never repeats its text, which may hold paths or secrets.
+   */
+  async function complete(
+    result: Awaited<ReturnType<typeof execute>>,
+    mode: SnippetChainMode,
+    names: { savedAs?: string; replayedName?: string },
+    signal?: AbortSignal,
+  ): Promise<SnippetChainCompletion | undefined> {
+    if (!onComplete) return undefined;
+    const failed = (reason: string, detail: string, recovery: string) =>
+      new CodeModeError("RECEIPT_FAILED", detail, recovery, { context: { reason, mode } });
+    let completion: void | SnippetChainCompletion;
+    try {
+      const paramsJson = canonicalJson(result.params);
+      const returnJson = canonicalJson(result.value ?? null);
+      const [codeSha256, paramsSha256, returnValueSha256] = await Promise.all([
+        sha256Hex(result.code),
+        sha256Hex(paramsJson),
+        sha256Hex(returnJson),
+      ]);
+      const receipt: SnippetChainExecutionReceipt = deepFreeze({
+        executionId: crypto.randomUUID(),
+        mode,
+        ...(names.savedAs === undefined ? {} : { savedAs: names.savedAs }),
+        ...(names.replayedName === undefined ? {} : { replayedName: names.replayedName }),
+        startedAt: result.startedAt,
+        completedAt: result.completedAt,
+        code: result.code,
+        codeSha256,
+        params: JSON.parse(paramsJson),
+        paramsSha256,
+        returnValue: JSON.parse(returnJson),
+        returnValueSha256,
+        calls: result.calls.map((call) => ({ ...call })),
+        panels: result.panels.map(({ result: _result, events: _events, ...panel }) =>
+          structuredClone(panel)
+        ),
+        sync: structuredClone(result.sync),
+      });
+      completion = await onComplete(receipt);
+    } catch {
+      if (signal?.aborted) throw signal.reason;
+      throw failed(
+        "hook_failed",
+        "The execution receipt could not be recorded",
+        "Check the receipt store, then rerun the chain",
+      );
+    }
+    signal?.throwIfAborted();
+    if (completion === undefined) return undefined;
+    const meta = isRecord(completion) ? completion.meta : undefined;
+    const receiptRef = isRecord(completion) ? completion.receiptRef : undefined;
+    if (
+      !isRecord(completion) ||
+      Object.keys(completion).some((key) => key !== "receiptRef" && key !== "meta") ||
+      (receiptRef !== undefined && (typeof receiptRef !== "string" || receiptRef === "")) ||
+      (meta !== undefined && !isRecord(meta))
+    ) {
+      throw failed(
+        "completion_invalid",
+        "onComplete must return nothing or { receiptRef?, meta? }",
+        "Fix the host's onComplete; retrying will fail again",
+      );
+    }
+    if (
+      meta &&
+      (Object.hasOwn(meta, SNIPPET_PANELS_META_KEY) || Object.hasOwn(meta, SNIPPET_SYNC_META_KEY))
+    ) {
+      throw failed(
+        "meta_reserved",
+        "onComplete meta may not set a key that Code Mode owns",
+        "Fix the host's onComplete; retrying will fail again",
+      );
+    }
+    return completion;
   }
 
   async function call(input: RecordValue, context: SnippetChainContext, status: ExecutionStatus) {
@@ -510,7 +665,8 @@ export function createSnippetChain(
         status,
       );
       signal?.throwIfAborted();
-      return output(result.value, result.panels, undefined, result.sync);
+      const completion = await complete(result, "code", {}, signal);
+      return output(result.value, result.panels, undefined, result.sync, completion);
     }
     if (!catalog || typeof scope !== "string" || !scope.trim()) {
       throw new CodeModeError(
@@ -538,7 +694,8 @@ export function createSnippetChain(
         signal,
       );
       signal?.throwIfAborted();
-      return output(result.value, result.panels, undefined, result.sync);
+      const completion = await complete(result, "replay", { replayedName: input.replay }, signal);
+      return output(result.value, result.panels, undefined, result.sync, completion);
     }
     if (
       typeof input.code !== "string" || !has("saveAs") || !keysAllowed("code", "saveAs", "params")
@@ -628,7 +785,8 @@ export function createSnippetChain(
         reserved = false;
         // A confirmed write after the caller aborted is not a success the caller waited for.
         if (signal?.aborted) throw signal.reason;
-        return output(result.value, result.panels, saved.name, result.sync);
+        const completion = await complete(result, "saveAs", { savedAs: saved.name }, signal);
+        return output(result.value, result.panels, saved.name, result.sync, completion);
       } finally {
         usage.saving.delete(name);
         if (reserved) savedNames.delete(name);
@@ -644,6 +802,15 @@ export function createSnippetChain(
       return await call(input, context, status);
     } catch (error) {
       const signal = context.signal;
+      if (error instanceof CodeModeError && error.code === "RECEIPT_FAILED") {
+        // The program ran (and a saveAs was confirmed) before the hook failed.
+        const reported = status.saved
+          ? new CodeModeError(error.code, error.detail, SAVED_RECOVERY, {
+            context: { ...error.context, saved: true },
+          })
+          : error;
+        throw status.dispatched ? withPossibleEffects(reported) : reported;
+      }
       if (status.saving) {
         // A catalog write was attempted: classify it before the exception type, since a
         // store may fail with a DOMException (a lost acknowledgement). Say to look before

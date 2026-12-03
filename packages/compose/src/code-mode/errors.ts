@@ -48,6 +48,8 @@ export const CODE_MODE_ERROR_CODES = [
   // After an upstream call was dispatched.
   "EXECUTION_FAILED",
   "INTERRUPTED",
+  // The host's receipt hook, after the program completed.
+  "RECEIPT_FAILED",
 ] as const;
 
 /** A Code Mode error code. */
