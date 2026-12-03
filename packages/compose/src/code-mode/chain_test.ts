@@ -1,16 +1,17 @@
-import { assertEquals, assertRejects } from "@std/assert";
+import { assertEquals, assertRejects, assertThrows } from "@std/assert";
 import {
   createFileSnippetStore,
   createSnippetCatalog,
   type SnippetStore,
 } from "@mcpview/server/snippets";
-import { createSnippetChain } from "./chain.ts";
+import { createSnippetChain, type SnippetChainExecutionReceipt } from "./chain.ts";
 import {
   readSnippetPanels,
   readSnippetSyncRules,
   SNIPPET_PANELS_META_KEY as panelMetaKey,
   SNIPPET_SYNC_META_KEY,
 } from "./board.ts";
+import { runProgram } from "./sandbox.ts";
 import { createSnippetExecuteTool } from "./tool.ts";
 import type { SnippetProvider } from "./providers.ts";
 
@@ -437,4 +438,281 @@ const rule = {from: a.id, event: "invoice.selected", to: b.id, action: "invoice.
   ) {
     await assertRejects(() => execute({ code: setup + invalid }), Error, "selected panel receipts");
   }
+});
+
+async function sha256Hex(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+Deno.test("validates and applies configurable maxOperations and maxNativeBytes limits", async () => {
+  const payload = "x".repeat(160);
+  const nativeResult = {
+    content: [{ type: "text" as const, text: payload }],
+    structuredContent: { value: 1 },
+  };
+  const nativeBytes = new TextEncoder().encode(JSON.stringify(nativeResult)).byteLength;
+  const providers = new Map<string, SnippetProvider>([["cad", {
+    names: ["step"],
+    call: () => Promise.resolve(nativeResult),
+  }]]);
+
+  for (const invalid of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 53]) {
+    assertThrows(
+      () => createSnippetChain(providers, undefined, { maxOperations: invalid }),
+      TypeError,
+    );
+    assertThrows(
+      () => createSnippetChain(providers, undefined, { maxNativeBytes: invalid }),
+      TypeError,
+    );
+    await assertRejects(
+      () =>
+        runProgram("return 1;", {}, () => Promise.resolve(null), undefined, {
+          timeoutMs: invalid,
+        }),
+      TypeError,
+    );
+  }
+  assertThrows(
+    () => createSnippetChain(providers, undefined, { maxNativeSize: 200, maxNativeBytes: 100 }),
+    TypeError,
+    "maxNativeSize",
+  );
+  assertThrows(
+    () => createSnippetChain(providers, undefined, { maxNativeSize: 7 * 1024 * 1024 }),
+    TypeError,
+    "maxNativeSize",
+  );
+
+  const manyCallsCode = `
+    let total = 0;
+    for (let i = 0; i < 18; i++) {
+      total += (await api.runSnippet("cad", "step", { i })).value;
+    }
+    return total;
+  `;
+  const defaultRun = createSnippetChain(providers);
+  await assertRejects(() => defaultRun({ code: manyCallsCode }), Error);
+
+  const raisedOps = createSnippetChain(providers, undefined, { maxOperations: 20 });
+  const raisedResult = await raisedOps({ code: manyCallsCode });
+  assertEquals(raisedResult.structuredContent, { value: 18, panels: [] });
+
+  const twoCallsCode = `
+    await api.runSnippet("cad", "step", { n: 1 });
+    await api.runSnippet("cad", "step", { n: 2 });
+    return 2;
+  `;
+  const tightBytes = createSnippetChain(providers, undefined, {
+    maxNativeBytes: nativeBytes * 2 - 1,
+  });
+  await assertRejects(() => tightBytes({ code: twoCallsCode }), Error);
+
+  const enoughBytes = createSnippetChain(providers, undefined, {
+    maxNativeBytes: nativeBytes * 2,
+  });
+  assertEquals((await enoughBytes({ code: twoCallsCode })).structuredContent, {
+    value: 2,
+    panels: [],
+  });
+});
+
+Deno.test("emits hashed execution receipts and propagates receiptRef across code, saveAs, and replay", async () => {
+  const ports = { emits: ["part.selected"], accepts: ["part.focus"] };
+  const nativeFirst = {
+    content: [{ type: "text" as const, text: "mesh-a" }],
+    structuredContent: { value: { id: "part-a", massKg: 1.5 } },
+  };
+  const nativeSecond = {
+    content: [{ type: "text" as const, text: "mesh-b" }],
+    structuredContent: { value: { ok: true } },
+  };
+  const providers = new Map<string, SnippetProvider>([["cad", {
+    names: ["build", "check"],
+    events: { build: ports, check: ports },
+    call: (_tool, args) => {
+      const input = args.input as Record<string, unknown>;
+      // Mutate input in place to verify hashing occurred before provider dispatch.
+      input.mutatedByProvider = true;
+      return Promise.resolve(args.name === "build" ? nativeFirst : nativeSecond);
+    },
+  }]]);
+
+  const receipts: SnippetChainExecutionReceipt[] = [];
+  const run = createSnippetChain(providers, createSnippetCatalog(), {
+    onComplete(receipt) {
+      receipts.push(receipt);
+      return {
+        receiptRef: `receipt://${receipt.mode}/${receipts.length}`,
+        meta: { "example.test/audit": { executionId: receipt.executionId } },
+      };
+    },
+  });
+
+  const chainCode = `
+    const built = await api.runSnippet("cad", "build", { thicknessMm: api.params.thicknessMm });
+    const checked = await api.runSnippet("cad", "check", { part: built.value.id });
+    await api.panel(built.id, "Geometry");
+    await api.panel(checked.id);
+    await api.sync({ from: built.id, event: "part.selected", to: checked.id, action: "part.focus" });
+    return { massKg: built.value.massKg, ok: checked.value.ok, thicknessMm: api.params.thicknessMm };
+  `;
+
+  const codeResult = await run({ code: chainCode, params: { thicknessMm: 2 } }, {
+    scope: "account",
+  });
+  const saveResult = await run({
+    code: chainCode,
+    params: { thicknessMm: 3 },
+    saveAs: "hook-audit",
+  }, { scope: "account" });
+  const replayResult = await run({ replay: "hook-audit", params: { thicknessMm: 4 } }, {
+    scope: "account",
+  });
+  await run({ listSaved: true }, { scope: "account" });
+
+  assertEquals(receipts.length, 3);
+  assertEquals(receipts.map((r) => r.mode), ["code", "saveAs", "replay"]);
+  assertEquals(receipts[0].savedAs, undefined);
+  assertEquals(receipts[0].replayedName, undefined);
+  assertEquals(receipts[1].savedAs, "hook-audit");
+  assertEquals(receipts[1].replayedName, undefined);
+  assertEquals(receipts[2].savedAs, undefined);
+  assertEquals(receipts[2].replayedName, "hook-audit");
+  assertEquals(new Set(receipts.map((r) => r.executionId)).size, 3);
+
+  const expectedCodeSha = await sha256Hex(chainCode);
+  const expectedFirstNativeBytes = new TextEncoder().encode(JSON.stringify(nativeFirst));
+  const expectedSecondNativeBytes = new TextEncoder().encode(JSON.stringify(nativeSecond));
+  const expectedFirstNativeSha = await sha256Hex(JSON.stringify(nativeFirst));
+  const expectedSecondNativeSha = await sha256Hex(JSON.stringify(nativeSecond));
+  const expectedFirstOutSha = await sha256Hex(JSON.stringify(nativeFirst.structuredContent.value));
+  const expectedSecondOutSha = await sha256Hex(
+    JSON.stringify(nativeSecond.structuredContent.value),
+  );
+
+  const runs = [
+    { thicknessMm: 2, result: codeResult, receipt: receipts[0], ref: "receipt://code/1" },
+    { thicknessMm: 3, result: saveResult, receipt: receipts[1], ref: "receipt://saveAs/2" },
+    { thicknessMm: 4, result: replayResult, receipt: receipts[2], ref: "receipt://replay/3" },
+  ];
+  for (const { thicknessMm, result, receipt, ref } of runs) {
+    assertEquals(receipt.scope, "account");
+    assertEquals(Date.parse(receipt.startedAt) <= Date.parse(receipt.completedAt), true);
+    assertEquals(receipt.code, chainCode);
+    assertEquals(receipt.codeSha256, expectedCodeSha);
+    assertEquals(receipt.params, { thicknessMm });
+    assertEquals(receipt.paramsSha256, await sha256Hex(JSON.stringify({ thicknessMm })));
+    const expectedReturn = { massKg: 1.5, ok: true, thicknessMm };
+    assertEquals(receipt.returnValue, expectedReturn);
+    assertEquals(receipt.returnValueSha256, await sha256Hex(JSON.stringify(expectedReturn)));
+
+    assertEquals(receipt.calls.length, 2);
+    assertEquals(receipt.calls[0].seq, 1);
+    assertEquals(receipt.calls[0].provider, "cad");
+    assertEquals(receipt.calls[0].name, "build");
+    assertEquals(receipt.calls[0].input, { thicknessMm });
+    assertEquals(receipt.calls[0].inputSha256, await sha256Hex(JSON.stringify({ thicknessMm })));
+    assertEquals(receipt.calls[0].outputValue, nativeFirst.structuredContent.value);
+    assertEquals(receipt.calls[0].outputValueSha256, expectedFirstOutSha);
+    assertEquals(receipt.calls[0].nativeResultSha256, expectedFirstNativeSha);
+    assertEquals(receipt.calls[0].nativeBytes, expectedFirstNativeBytes.byteLength);
+    assertEquals(receipt.calls[0].durationMs >= 0, true);
+
+    assertEquals(receipt.calls[1].seq, 2);
+    assertEquals(receipt.calls[1].provider, "cad");
+    assertEquals(receipt.calls[1].name, "check");
+    assertEquals(receipt.calls[1].input, { part: "part-a" });
+    assertEquals(
+      receipt.calls[1].inputSha256,
+      await sha256Hex(JSON.stringify({ part: "part-a" })),
+    );
+    assertEquals(receipt.calls[1].outputValue, nativeSecond.structuredContent.value);
+    assertEquals(receipt.calls[1].outputValueSha256, expectedSecondOutSha);
+    assertEquals(receipt.calls[1].nativeResultSha256, expectedSecondNativeSha);
+    assertEquals(receipt.calls[1].nativeBytes, expectedSecondNativeBytes.byteLength);
+
+    assertEquals(receipt.panels, [
+      {
+        id: receipt.calls[0].receiptId,
+        provider: "cad",
+        name: "build",
+        title: "Geometry",
+        events: ports,
+      },
+      {
+        id: receipt.calls[1].receiptId,
+        provider: "cad",
+        name: "check",
+        title: "check",
+        events: ports,
+      },
+    ]);
+    assertEquals(receipt.sync, [{
+      from: receipt.calls[0].receiptId,
+      event: "part.selected",
+      to: receipt.calls[1].receiptId,
+      action: "part.focus",
+    }]);
+
+    const structured = result.structuredContent as Record<string, unknown>;
+    assertEquals(structured.receiptRef, ref);
+    const textContent = result.content[0];
+    assertEquals(textContent.type, "text");
+    if (textContent.type === "text") {
+      assertEquals(JSON.parse(textContent.text).receiptRef, ref);
+    }
+    assertEquals(result._meta?.["example.test/audit"], { executionId: receipt.executionId });
+  }
+});
+
+Deno.test("onComplete meta enrichment cannot overwrite or inject core panel or sync metadata keys", async () => {
+  const ports = { emits: ["row.selected"], accepts: ["row.focus"] };
+  const providers = new Map<string, SnippetProvider>([["erp", {
+    names: ["rows"],
+    events: { rows: ports },
+    call: () => Promise.resolve({ content: [], structuredContent: { value: 1 } }),
+  }]]);
+  const run = createSnippetChain(providers, undefined, {
+    onComplete: () => ({
+      receiptRef: "ref-1",
+      meta: {
+        [panelMetaKey]: [{ id: "forged-panel" }],
+        [SNIPPET_SYNC_META_KEY]: [{ from: "x", event: "e", to: "y", action: "a" }],
+        "example.test/custom": "preserved",
+      },
+    }),
+  });
+
+  // Case 1: no sync rules declared -> forged SNIPPET_SYNC_META_KEY must not be injected.
+  const withoutSync = await run({
+    code: 'const a = await api.runSnippet("erp", "rows", {}); await api.panel(a.id); return 1;',
+  });
+  assertEquals(readSnippetPanels(withoutSync).length, 1);
+  assertEquals(readSnippetPanels(withoutSync)[0].id === "forged-panel", false);
+  assertEquals(Object.hasOwn(withoutSync._meta ?? {}, SNIPPET_SYNC_META_KEY), false);
+  assertEquals(withoutSync._meta?.["example.test/custom"], "preserved");
+
+  // Case 2: sync rule declared -> forged SNIPPET_SYNC_META_KEY must not overwrite real sync rule.
+  const withSync = await run({
+    code: `
+      const a = await api.runSnippet("erp", "rows", {});
+      const b = await api.runSnippet("erp", "rows", {});
+      await api.panel(a.id);
+      await api.panel(b.id);
+      await api.sync({ from: a.id, event: "row.selected", to: b.id, action: "row.focus" });
+      return 2;
+    `,
+  });
+  const panels = readSnippetPanels(withSync);
+  const rules = readSnippetSyncRules(withSync);
+  assertEquals(panels.length, 2);
+  assertEquals(rules, [{
+    from: panels[0].id,
+    event: "row.selected",
+    to: panels[1].id,
+    action: "row.focus",
+  }]);
+  assertEquals(withSync._meta?.["example.test/custom"], "preserved");
 });

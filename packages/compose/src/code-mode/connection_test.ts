@@ -183,3 +183,43 @@ Deno.test("owns HTTP sessions through partial failure and idempotent shutdown", 
     await server.shutdown();
   }
 });
+
+Deno.test("validates and forwards configurable connectTimeoutMs and callTimeoutMs options", async () => {
+  const observedTimeouts: Array<number | undefined> = [];
+  const client = {
+    callTool: (
+      _request: { name: string },
+      options?: { signal?: AbortSignal; timeout?: number },
+    ) => {
+      observedTimeouts.push(options?.timeout);
+      return Promise.resolve({ content: [], structuredContent: { value: "ok" } });
+    },
+  };
+  const binding = { alias: "cad", snippets: ["plate"], client };
+
+  for (const invalid of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 53]) {
+    await assertRejects(
+      () => connectSnippetProviders([binding], { callTimeoutMs: invalid }),
+      TypeError,
+    );
+    await assertRejects(
+      () => connectSnippetProviders([binding], { connectTimeoutMs: invalid }),
+      TypeError,
+    );
+  }
+
+  const defaults = await connectSnippetProviders([binding]);
+  const custom = await connectSnippetProviders([binding], {
+    connectTimeoutMs: 5_000,
+    callTimeoutMs: 45_000,
+  });
+  try {
+    const signal = new AbortController().signal;
+    await defaults.providers.get("cad")!.call("list_snippets", {}, signal, {});
+    await custom.providers.get("cad")!.call("list_snippets", {}, signal, {});
+    assertEquals(observedTimeouts, [25_000, 45_000]);
+  } finally {
+    await defaults.close();
+    await custom.close();
+  }
+});

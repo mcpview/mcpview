@@ -45,7 +45,8 @@
     "npm:hono@4.12.8": "4.12.8",
     "npm:jose@6": "6.2.2",
     "npm:linkedom@0.18.12": "0.18.12",
-    "npm:preact@^10.28.3": "10.29.7",
+    "npm:preact@10.28.3": "10.28.3",
+    "npm:preact@^10.28.3": "10.28.3",
     "npm:quickjs-emscripten@0.32.0": "0.32.0",
     "npm:react-dom@18.3.1": "18.3.1_react@18.3.1",
     "npm:react@18.3.1": "18.3.1",
@@ -572,8 +573,8 @@
     "pkce-challenge@5.0.1": {
       "integrity": "sha512-wQ0b/W4Fr01qtpHlqSqspcj3EhBvimsdh0KlHhH8HRZnMsEa0ea2fTULOXOS9ccQr3om+GcGRk4e+isrZWV8qQ=="
     },
-    "preact@10.29.7": {
-      "integrity": "sha512-DCHYrK/B10yUD3ZjLfhZ3WIE/9Vf9VFUODcRE2dRomTYDpJk6z6L9wecSfhfE6M9ZTHUdyQkoC46arIDhEV84Q=="
+    "preact@10.28.3": {
+      "integrity": "sha512-tCmoRkPQLpBeWzpmbhryairGnhW9tKV6c6gr/w+RhoRoKEJwsjzipwp//1oCpGPOchvSLaAPlpcJi9MwMmoPyA=="
     },
     "quickjs-emscripten-core@0.32.0": {
       "integrity": "sha512-QFnPfjFey8EqknSrSxe1hZrf1/8z7/6s1QzGOmKo6++02r7QRRX7ZoyNaZh7JuVjWsVW87KnQrbZqnHkOAzUyg==",
@@ -698,7 +699,7 @@
       },
       "packages/legacy/mcp-view-components": {
         "dependencies": [
-          "jsr:@mcpview/components@0.13",
+          "jsr:@mcpview/components@0.14",
           "jsr:@std/assert@1"
         ]
       },

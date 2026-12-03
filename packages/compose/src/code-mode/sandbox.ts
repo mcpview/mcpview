@@ -2,8 +2,27 @@ import { getQuickJS, type QuickJSHandle, Scope } from "quickjs-emscripten";
 
 /** Maximum source length accepted by the code-mode execute tool. */
 export const maxCodeLength = 16_384;
+const defaultTimeoutMs = 30_000;
+const defaultCpuTimeoutMs = 2_000;
 const maxValueLength = 128 * 1024;
 const maxOperations = 16;
+
+/** Configurable execution limits for {@linkcode runProgram}. */
+export interface RunProgramOptions {
+  readonly timeoutMs?: number;
+  readonly cpuTimeoutMs?: number;
+  readonly maxOperations?: number;
+  readonly maxValueLength?: number;
+  readonly maxCodeLength?: number;
+}
+
+function positiveSafeInteger(name: string, value: number | undefined, fallback: number): number {
+  if (value === undefined) return fallback;
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value <= 0) {
+    throw new TypeError(`${name} must be a positive safe integer.`);
+  }
+  return value;
+}
 
 /** Serialize data crossing the QuickJS boundary within the supplied limit. */
 export function encodeValue(value: unknown, limit = maxValueLength): string {
@@ -39,9 +58,23 @@ export async function runProgram(
   params: Record<string, unknown>,
   invoke: (operation: string, args: unknown[], signal: AbortSignal) => Promise<unknown>,
   callerSignal?: AbortSignal,
+  options: RunProgramOptions = {},
 ): Promise<unknown> {
-  if (typeof code !== "string" || !code.trim() || code.length > maxCodeLength) {
-    throw new Error("Supply a JavaScript function body of at most 16 KiB.");
+  const timeoutMs = positiveSafeInteger("timeoutMs", options.timeoutMs, defaultTimeoutMs);
+  const cpuTimeoutMs = positiveSafeInteger(
+    "cpuTimeoutMs",
+    options.cpuTimeoutMs,
+    defaultCpuTimeoutMs,
+  );
+  const operationLimit = positiveSafeInteger("maxOperations", options.maxOperations, maxOperations);
+  const valueLimit = positiveSafeInteger("maxValueLength", options.maxValueLength, maxValueLength);
+  const codeLimit = positiveSafeInteger("maxCodeLength", options.maxCodeLength, maxCodeLength);
+  if (typeof code !== "string" || !code.trim() || code.length > codeLimit) {
+    throw new Error(
+      codeLimit === maxCodeLength
+        ? "Supply a JavaScript function body of at most 16 KiB."
+        : `Supply a JavaScript function body of at most ${codeLimit} characters.`,
+    );
   }
   callerSignal?.throwIfAborted();
   const wasm = await getQuickJS();
@@ -52,12 +85,12 @@ export async function runProgram(
   callerSignal?.addEventListener("abort", abort, { once: true });
   const timer = setTimeout(
     () => controller.abort(new Error("JavaScript exceeded its time limit.")),
-    30_000,
+    timeoutMs,
   );
   try {
     return await Scope.withScopeAsync(async (scope) => {
       const vm = scope.manage(wasm.newContext());
-      let cpuDeadline = performance.now() + 2000;
+      let cpuDeadline = performance.now() + cpuTimeoutMs;
       vm.runtime.setMemoryLimit(12 * 1024 * 1024);
       vm.runtime.setMaxStackSize(192 * 1024);
       vm.runtime.setInterruptHandler(() => signal.aborted || performance.now() >= cpuDeadline);
@@ -71,14 +104,14 @@ export async function runProgram(
         try {
           if (vm.typeof(encoded) !== "string") throw new Error("Expected a JSON value.");
           const text = vm.getString(encoded);
-          if (text.length > maxValueLength) throw new Error("JSON value exceeds the size limit.");
+          if (text.length > valueLimit) throw new Error("JSON value exceeds the size limit.");
           return JSON.parse(text);
         } finally {
           encoded.dispose();
         }
       }
       function decode(value: unknown): QuickJSHandle {
-        const encoded = vm.newString(encodeValue(value));
+        const encoded = vm.newString(encodeValue(value, valueLimit));
         try {
           return scope.manage(vm.unwrapResult(vm.callFunction(parse, vm.undefined, encoded)));
         } finally {
@@ -87,7 +120,7 @@ export async function runProgram(
       }
 
       const dispatch = scope.manage(vm.newFunction("dispatch", (name, args) => {
-        if (++calls > maxOperations || vm.typeof(name) !== "string") {
+        if (++calls > operationLimit || vm.typeof(name) !== "string") {
           throw new Error("Snippet operation limit exceeded.");
         }
         const operation = vm.getString(name);
