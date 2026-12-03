@@ -88,10 +88,17 @@ Deno.test("passes sandbox values between named snippets and keeps native results
   assertEquals(result.structuredContent, {
     value: { minutes: 24, names: ["plate-stl"], keys: ["id", "value"] },
     panels: [
-      { provider: "cad", id: panels[0].id, name: "plate-stl", title: "CAD" },
+      {
+        provider: "cad",
+        id: panels[0].id,
+        receiptId: panels[0].id,
+        name: "plate-stl",
+        title: "CAD",
+      },
       {
         provider: "slicer",
         id: panels[1].id,
+        receiptId: panels[1].id,
         name: "pla-print-estimate",
         title: "pla-print-estimate",
       },

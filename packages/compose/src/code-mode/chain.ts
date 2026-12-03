@@ -20,15 +20,23 @@ import {
   type SandboxIsolation,
   type SandboxLimits,
 } from "./sandbox.ts";
+import { defaultSnippetView, readSnippetViews, type SnippetViewDeclaration } from "./views.ts";
 
 type RecordValue = Record<string, unknown>;
-/** Selected native result, available only to the MCP App in result metadata. */
+/**
+ * Selected native result, available only to the MCP App in result metadata.
+ * `id` names the panel; it equals `receiptId` for the result's default view and is
+ * `<receiptId>~<view name>` when the program selected another declared view.
+ */
 export interface SnippetPanelReceipt {
   id: string;
+  receiptId: string;
   provider: string;
   name: string;
   title: string;
   result: CallToolResult;
+  /** Declared widget view chosen with `api.panel(id, { view })`. */
+  view?: SnippetViewDeclaration;
   events?: ViewComponentEventPorts;
 }
 
@@ -188,6 +196,55 @@ function interrupted(reason: unknown, advice: readonly string[]): DOMException {
   );
 }
 
+/**
+ * Read `api.panel`'s second argument: a title string, or `{ title?, view? }` where
+ * `view` names one of the views the receipt's result declares. Choosing the
+ * result's default view keeps the receipt id as panel id.
+ */
+function parsePanelOptions(
+  value: unknown,
+  result: CallToolResult,
+): { title?: string; view?: SnippetViewDeclaration } {
+  if (value === undefined) return {};
+  const options = typeof value === "string" ? { title: value } : value;
+  if (
+    !isRecord(options) ||
+    !Object.keys(options).every((key) => key === "title" || key === "view")
+  ) {
+    throw new CodeModeError(
+      "PANEL_INVALID",
+      "Pass a panel title or { title, view }",
+      "Pass a title string or an object with title and/or view",
+    );
+  }
+  const { title, view } = options;
+  if (title !== undefined && (typeof title !== "string" || title.length > maxPanelTitle)) {
+    throw new CodeModeError(
+      "PANEL_INVALID",
+      `Panel titles may contain at most ${maxPanelTitle} characters`,
+      "Shorten the title",
+      { context: { maxTitleLength: maxPanelTitle } },
+    );
+  }
+  if (view === undefined) return title === undefined ? {} : { title };
+  const declared = readSnippetViews(result);
+  const chosen = typeof view === "string" ? declared.find((item) => item.name === view) : undefined;
+  if (!chosen) {
+    const names = declared.map((item) => item.name);
+    throw new CodeModeError(
+      "PANEL_INVALID",
+      `Unknown panel view. Declared views: ${JSON.stringify(names)}`,
+      "Choose one of the views declared by receipt.views",
+      { context: { declared: names } },
+    );
+  }
+  const isDefault = defaultSnippetView(result)?.name === chosen.name;
+  return {
+    ...(title === undefined ? {} : { title }),
+    ...(isDefault ? {} : { view: chosen }),
+  };
+}
+
 function output(
   value: unknown,
   panels: SnippetPanelReceipt[] = [],
@@ -196,7 +253,10 @@ function output(
 ): CallToolResult {
   const visible = {
     value,
-    panels: panels.map(({ result: _result, events: _events, ...panel }) => panel),
+    panels: panels.map(({ result: _result, events: _events, view, ...panel }) => ({
+      ...panel,
+      ...(view ? { view: view.name } : {}),
+    })),
     ...(saved === undefined ? {} : { saved }),
   };
   return {
@@ -266,27 +326,24 @@ export function createSnippetChain(
         signal.throwIfAborted();
         const [first, second, input] = args;
         if (operation === "panel") {
-          const panel = typeof first === "string" ? receipts.get(first) : undefined;
-          if (!panel || args.length > 2) {
+          const receipt = typeof first === "string" ? receipts.get(first) : undefined;
+          if (!receipt || args.length > 2) {
             throw new CodeModeError(
               "PANEL_INVALID",
               "Select a receipt returned by api.runSnippet in this execution",
               "Pass receipt.id from this run",
             );
           }
-          if (
-            second !== undefined && (typeof second !== "string" || second.length > maxPanelTitle)
-          ) {
-            throw new CodeModeError(
-              "PANEL_INVALID",
-              `Panel titles may contain at most ${maxPanelTitle} characters`,
-              "Shorten the title",
-              { context: { maxTitleLength: maxPanelTitle } },
-            );
-          }
-          selected.set(panel.id, { ...panel, title: second ?? panel.title });
-          exposedPorts.set(panel.id, panel.events);
-          return null;
+          const { title, view } = parsePanelOptions(second, receipt.result);
+          const id = view ? `${receipt.id}~${view.name}` : receipt.id;
+          selected.set(id, {
+            ...receipt,
+            id,
+            title: title ?? view?.title ?? receipt.title,
+            ...(view ? { view } : {}),
+          });
+          exposedPorts.set(id, receipt.events);
+          return id;
         }
         if (operation === "sync") {
           const rule = args.length === 1 ? parseSnippetSyncRule(first) : undefined;
@@ -406,13 +463,18 @@ export function createSnippetChain(
         const events = snippetPorts(provider.events, second);
         receipts.set(id, {
           id,
+          receiptId: id,
           provider: alias,
           name: second,
           title: second,
           result,
           ...(events ? { events } : {}),
         });
-        return { id, value };
+        const views = readSnippetViews(result).map(({ name, title }) => ({
+          name,
+          ...(title === undefined ? {} : { title }),
+        }));
+        return views.length ? { id, value, views } : { id, value };
       },
       context.signal,
       { isolation, limits },

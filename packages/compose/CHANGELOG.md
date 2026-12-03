@@ -3,6 +3,20 @@
 All notable changes to `@mcpview/compose` (published as `@casys/mcp-compose` up to 0.9.1) will be
 documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- Code Mode panel views: a snippet provider declares the widget views that render a result (`views`
+  on `registerSnippetProvider` definitions, result metadata `io.mcpview/views`). A program shows one
+  receipt in several widgets with `api.panel(receipt.id, { view, title })`, which now returns the
+  panel ID (the receipt ID for the default view, `<receiptId>~<view>` otherwise). Execute results
+  report `receiptId` and `view` for each panel. The board mounts the chosen view ahead of
+  `resolveView` adapters, uses its declared `supportedWidths`, and drops views the result does not
+  declare.
+- Configurable `connectTimeoutMs` and `callTimeoutMs` options on `connectSnippetProviders` (defaults
+  15,000 ms and 25,000 ms, validated as positive safe integers).
+
 ## [0.15.1] - 2026-12-01
 
 ### Fixed
