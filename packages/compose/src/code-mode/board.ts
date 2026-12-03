@@ -184,7 +184,7 @@ export function composeSnippetBoard(
         componentId: panel.id,
         surface: view?.surface,
         supportedWidths: chosen?.supportedWidths ?? view?.supportedWidths ??
-          (view ? undefined : defaultSnippetView(panel.result)?.supportedWidths),
+          (chosen || view ? undefined : defaultSnippetView(panel.result)?.supportedWidths),
       },
     );
   }

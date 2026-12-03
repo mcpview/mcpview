@@ -238,3 +238,35 @@ Deno.test("views: a provider keeps a result's own view list", async () => {
     "Duplicate",
   );
 });
+
+Deno.test("views: a chosen view without widths does not inherit the default view's widths", () => {
+  const table = { name: "table", resourceUri: "ui://a/table", supportedWidths: [400, 800] };
+  const chart = { name: "chart", resourceUri: "ui://a/chart" };
+  const result = {
+    _meta: { ui: { resourceUri: table.resourceUri }, [SNIPPET_VIEWS_META_KEY]: [table, chart] },
+  };
+  const board = composeSnippetBoard({
+    structuredContent: { value: null },
+    _meta: {
+      [SNIPPET_PANELS_META_KEY]: [
+        { id: "r", receiptId: "r", provider: "a", name: "s", title: "t", result },
+        {
+          id: "r~chart",
+          receiptId: "r",
+          provider: "a",
+          name: "s",
+          title: "c",
+          view: chart,
+          result,
+        },
+      ],
+    },
+  });
+  assertEquals(
+    board.children.map(({ resourceUri, supportedWidths }) => [resourceUri, supportedWidths]),
+    [
+      ["ui://a/table", [400, 800]],
+      ["ui://a/chart", undefined],
+    ],
+  );
+});
