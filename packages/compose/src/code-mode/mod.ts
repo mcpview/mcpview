@@ -24,6 +24,15 @@ export {
 } from "./provider-tools.ts";
 
 export {
+  defaultSnippetView,
+  isSnippetViewDeclaration,
+  readSnippetViews,
+  SNIPPET_VIEWS_META_KEY,
+  type SnippetViewDeclaration,
+  validateSnippetViews,
+} from "./views.ts";
+
+export {
   parseSnippetSyncRule,
   SNIPPET_SYNC_META_KEY,
   snippetSyncKey,

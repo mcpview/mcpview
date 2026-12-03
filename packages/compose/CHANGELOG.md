@@ -7,6 +7,14 @@ documented in this file.
 
 ### Added
 
+- Code Mode panel views: a snippet provider declares the widget views that render a result (`views`
+  on `registerSnippetProvider` definitions, result metadata `io.mcpview/views`). A program shows one
+  receipt in several widgets with `api.panel(receipt.id, { view, title })`, which now returns the
+  panel ID (the receipt ID for the default view, `<receiptId>~<view>` otherwise). Execute results
+  report `receiptId` and `view` for each panel. The board mounts the chosen view ahead of
+  `resolveView` adapters, uses its declared `supportedWidths`, and drops views the result does not
+  declare. Panel option errors are reported verbatim to the program.
+
 - Drag a viewer by its top-left grip to swap or position it beside or below another viewer. Embedded
   dashboards report their height to the host as rows appear or disappear. The bottom-right corner
   snaps to widths declared by the viewer's Compose manifest or local adapter. A skeleton reserves

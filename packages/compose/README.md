@@ -127,6 +127,50 @@ path uses results already returned by the script. The runnable engineering examp
 server, both providers, and a single-frame board with a 3D viewer and interactive print report.
 [Engineering example and setup](https://github.com/mcpview/mcpview/tree/main/packages/compose/examples/multi-mcp-snippets)
 
+### One result in several widgets
+
+A provider can declare the widget views that render a snippet's result, for example a stability
+verdict stat and a derivatives table for one AVL run. Each view has a name, a `ui://` resource and
+optional `supportedWidths`, which give the panel Compose's resize handle:
+
+```ts
+registerSnippetProvider(app, {
+  runResourceUri: "ui://avl/stability-verdict",
+  snippets: [{
+    name: "run_stability",
+    description: "Run AVL",
+    inputSchema: { type: "object" },
+    views: [
+      {
+        name: "verdict",
+        resourceUri: "ui://avl/stability-verdict",
+        supportedWidths: [280, 420, 640],
+      },
+      {
+        name: "derivatives",
+        resourceUri: "ui://avl/derivatives-table",
+        supportedWidths: [360, 520, 720],
+      },
+    ],
+    run: (input) => runStability(input),
+  }],
+});
+```
+
+The receipt returned by `api.runSnippet` then lists `views`. The program shows the same result in
+several widgets, and each call returns the panel's ID:
+
+```js
+const avl = await api.runSnippet("avl", "run_stability", input);
+const verdict = await api.panel(avl.id); // default view: panel ID is the receipt ID
+const table = await api.panel(avl.id, { view: "derivatives", title: "Derivatives" }); // `${avl.id}~derivatives`
+```
+
+The `execute` result reports every panel with its `id`, `receiptId`, `title` and chosen `view`, so
+the agent can tell which panel a user refers to. An undeclared view fails with the list of declared
+names. The board keeps a chosen view only when the result declares it, mounts it before any
+`resolveView` adapter, and passes its `supportedWidths` to the resize handle.
+
 The server can declare event ports for each snippet under the provider binding's `events` field. For
 example, use
 `{ "invoice-list": { emits: ["invoice.selected"] }, "invoice-detail": {

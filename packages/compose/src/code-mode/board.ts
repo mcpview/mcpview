@@ -17,6 +17,7 @@ import {
   snippetSyncKey,
   supportsSnippetSync,
 } from "./sync.ts";
+import { defaultSnippetView, readSnippetViews, type SnippetViewDeclaration } from "./views.ts";
 
 export { SNIPPET_SYNC_META_KEY };
 export { getPanelControlsCss } from "../host/renderer/css/panel-controls.ts";
@@ -25,13 +26,21 @@ export { installPanelMovement, installPanelResizing } from "../host/renderer/pan
 /** MCP App result metadata containing the receipts selected by the program. */
 export const SNIPPET_PANELS_META_KEY = "io.mcpview/snippet-panels";
 
-/** A selected provider result. The receipt ID distinguishes calls to the same snippet. */
+/**
+ * A selected provider result. `id` names the panel: the receipt ID for the result's
+ * default view, `<receiptId>~<view>` for another view the result declares, so one
+ * result can appear in several widgets and each panel stays addressable.
+ */
 export interface SnippetPanel {
   readonly id: string;
+  /** Receipt shown by this panel; absent in results produced before panel views. */
+  readonly receiptId?: string;
   readonly provider: string;
   readonly name: string;
   readonly title: string;
   readonly result: Record<string, unknown>;
+  /** Widget view declared by the result and chosen by the program. */
+  readonly view?: SnippetViewDeclaration;
   readonly events?: ViewComponentEventPorts;
 }
 
@@ -68,8 +77,9 @@ function isPanel(value: unknown): value is SnippetPanel {
 
 /**
  * Return selected receipts in display order from the App-only MCP result metadata.
- * Invalid entries and repeated receipt IDs are ignored. Distinct receipts can
- * point to the same snippet and viewer.
+ * Invalid entries, undeclared views and repeated panel IDs are ignored. Distinct
+ * receipts can point to the same snippet and viewer, and one receipt can appear
+ * in several declared views.
  *
  * @example
  * ```ts
@@ -85,10 +95,15 @@ export function readSnippetPanels(result: unknown): SnippetPanel[] {
   const seen = new Set<string>();
   const panels: SnippetPanel[] = [];
   for (const item of items) {
-    if (isPanel(item) && !seen.has(item.id)) {
-      panels.push(item);
-      seen.add(item.id);
-    }
+    if (!isPanel(item) || seen.has(item.id)) continue;
+    // Keep a chosen view only when the result itself declares it.
+    const view = item.view === undefined ? undefined : readSnippetViews(item.result).find(
+      (declared) =>
+        declared.name === item.view?.name && declared.resourceUri === item.view?.resourceUri,
+    );
+    if (item.view !== undefined && !view) continue;
+    panels.push(view ? { ...item, view } : item);
+    seen.add(item.id);
   }
   return panels;
 }
@@ -141,8 +156,11 @@ export function composeSnippetBoard(
   const collector = createCollector();
   const mountedPorts = new Map<string, ViewComponentEventPorts | undefined>();
   for (const panel of readSnippetPanels(result)) {
-    const view = options.resolveView?.(panel);
-    const resourceUri = view?.resourceUri ?? extractUiMeta(panel.result)?.resourceUri;
+    // A view the program chose explicitly wins over the host adapter.
+    const chosen = panel.view;
+    const view = chosen ? undefined : options.resolveView?.(panel);
+    const resourceUri = chosen?.resourceUri ?? view?.resourceUri ??
+      extractUiMeta(panel.result)?.resourceUri;
     if (!resourceUri || !/^ui:\/\/[^\s]+$/.test(resourceUri)) continue;
     const declared = readSnippetEventPorts(panel.events);
     const viewEvents = readSnippetEventPorts(view?.events);
@@ -162,7 +180,12 @@ export function composeSnippetBoard(
         ...(view?.context === undefined ? {} : { view: view.context }),
         ...(Object.hasOwn(summary, "value") ? { value: summary.value } : {}),
       },
-      { componentId: panel.id, surface: view?.surface, supportedWidths: view?.supportedWidths },
+      {
+        componentId: panel.id,
+        surface: view?.surface,
+        supportedWidths: chosen?.supportedWidths ?? view?.supportedWidths ??
+          (view ? undefined : defaultSnippetView(panel.result)?.supportedWidths),
+      },
     );
   }
   const resources = collector.getResources();

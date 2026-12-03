@@ -87,10 +87,17 @@ Deno.test("passes sandbox values between named snippets and keeps native results
   assertEquals(result.structuredContent, {
     value: { minutes: 24, names: ["plate-stl"], keys: ["id", "value"] },
     panels: [
-      { provider: "cad", id: panels[0].id, name: "plate-stl", title: "CAD" },
+      {
+        provider: "cad",
+        id: panels[0].id,
+        receiptId: panels[0].id,
+        name: "plate-stl",
+        title: "CAD",
+      },
       {
         provider: "slicer",
         id: panels[1].id,
+        receiptId: panels[1].id,
         name: "pla-print-estimate",
         title: "pla-print-estimate",
       },
@@ -636,6 +643,7 @@ Deno.test("emits hashed execution receipts and propagates receiptRef across code
     assertEquals(receipt.panels, [
       {
         id: receipt.calls[0].receiptId,
+        receiptId: receipt.calls[0].receiptId,
         provider: "cad",
         name: "build",
         title: "Geometry",
@@ -643,6 +651,7 @@ Deno.test("emits hashed execution receipts and propagates receiptRef across code
       },
       {
         id: receipt.calls[1].receiptId,
+        receiptId: receipt.calls[1].receiptId,
         provider: "cad",
         name: "check",
         title: "check",

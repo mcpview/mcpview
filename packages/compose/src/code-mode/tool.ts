@@ -33,8 +33,9 @@ export function createSnippetExecuteTool(options: SnippetExecuteToolOptions): MC
       "Run a JavaScript function body with api.params (the supplied JSON object).",
       "Use await api.listSnippets(provider) to discover approved snippets.",
       "Configured provider aliases: " + JSON.stringify(available) + ".",
-      "await api.runSnippet(provider, name, input) returns a receipt {id, value}.",
-      "Pass values between calls. Use await api.panel(receipt.id, optionalTitle) for each result to display, in display order. Return a JSON summary.",
+      "await api.runSnippet(provider, name, input) returns a receipt {id, value, views?}.",
+      "Pass values between calls. Use await api.panel(receipt.id, optionalTitle) for each result to display, in display order; it returns the panel id. Return a JSON summary.",
+      "When a receipt lists views, show the same result in several widgets with await api.panel(receipt.id, {view: name, title}); each call returns a distinct panel id (receipt id, or receipt id~view), reported in the result's panels so you can refer to a specific panel later.",
       ...(eventPorts.length
         ? [
           "After selecting both panels, use await api.sync({from: source.id, event, to: target.id, action}) to route a UI event between them.",
