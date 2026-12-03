@@ -5,6 +5,8 @@ documented in this file.
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-03
+
 ### Added
 
 - Code Mode panel views: a snippet provider declares the widget views that render a result (`views`
