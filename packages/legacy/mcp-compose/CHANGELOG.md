@@ -5,6 +5,17 @@ All notable changes to `@casys/mcp-compose` will be documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project adheres
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+## [0.16.0] - 2026-12-03
+
+### Changed
+
+- Follows `@mcpview/compose` 0.16.0: both the JSR and npm publications now depend on
+  `@mcpview/compose@^0.16.0`. Still a deprecated alias that re-exports the new package unchanged;
+  see `packages/compose/CHANGELOG.md` for what 0.16.0 brings (Code Mode panel views and
+  configurable snippet provider timeouts).
+
 ## [0.15.0] - 2026-12-01
 
 ### Added
