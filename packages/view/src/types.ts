@@ -458,6 +458,10 @@ export interface AppConfig<S = Record<string, never>, TSession = never>
    * `ResizeObserver` watching `document.body` and `document.documentElement`.
    *
    * Forwarded to the ext-apps `App` constructor as `AppOptions.autoResize`.
+   * Unless `false`, the SDK also reports size changes driven by DOM
+   * mutations, font loading, and window resizes, because ext-apps measures
+   * only in `requestAnimationFrame`, which Chromium suspends in off-screen
+   * cross-origin frames.
    * Default (per ext-apps): `true`. Set to `false` if the App manages its
    * own size negotiation explicitly (e.g. for fixed-aspect-ratio embeds).
    */

@@ -8,6 +8,15 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- Views now report their rendered size to the host even when Chromium suspends
+  `requestAnimationFrame` in the frame. ext-apps' `autoResize` measures only inside an animation
+  frame, which never runs in an off-screen cross-origin MCP App iframe (for example a tile below the
+  fold of a Compose board), so hosts kept a default height. `createMcpApp` also sends
+  `ui/notifications/size-changed` when the view's DOM changes, fonts load, or the window resizes,
+  measured like ext-apps and sent only when the size changes. `autoResize: false` turns it off.
+
 ## [0.11.4] - 2026-11-29
 
 ### Fixed
