@@ -8,6 +8,13 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.16.1] - 2026-12-04
+
+### Changed
+
+- Generated viewer projects pin `@mcpview/view` 0.11.5, which reports the view size even when
+  Chromium suspends animation frames in off-screen MCP App iframes.
+
 ## [0.16.0] - 2026-12-01
 
 ### Added

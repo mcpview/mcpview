@@ -27,6 +27,7 @@ import { TeardownDispatcher, wireLifecycleCallbacks, wireTeardownLifecycle } fro
 import { sampleGated } from "./sample.ts";
 import { ToolRegistry, viewsDeclareTools } from "./tools.ts";
 import { onViewerSession } from "./viewer-session.ts";
+import { browserSizeReporterEnvironment, installSizeReporter } from "./size-reporter.ts";
 
 /**
  * Identity function: lets TS infer `S`, `A`, `D` at the call site from the
@@ -203,6 +204,17 @@ async function bootstrap<S, TSession>(
   };
   app.addEventListener("hostcontextchanged", onHostContextChanged);
 
+  // ext-apps' autoResize only measures in requestAnimationFrame, which
+  // Chromium suspends in off-screen cross-origin frames; report size changes
+  // from DOM mutations as well (see size-reporter.ts). A mounted session app
+  // shares its shell's host and leaves sizing to the shell.
+  const sizeEnv = !mounted && transport && config.autoResize !== false
+    ? browserSizeReporterEnvironment()
+    : undefined;
+  const stopSizeReporter = sizeEnv
+    ? installSizeReporter(config.root, (size) => app.sendSizeChanged(size), sizeEnv)
+    : () => {};
+
   const router = new Router<S>(config.views, config.root, mounted?.signal);
   const toolRegistry = new ToolRegistry<S>(app);
   let handle: AppHandle<S> | undefined;
@@ -260,6 +272,7 @@ async function bootstrap<S, TSession>(
       return transportClosePromise;
     };
     const cleanup = async (): Promise<void> => {
+      stopSizeReporter();
       viewerSession?.dispose();
       try {
         await router.dispose();
@@ -297,6 +310,7 @@ async function bootstrap<S, TSession>(
     mounted?.signal.throwIfAborted();
     if (viewerSession) mounted?.ready(viewerSession.apply);
   } catch (err) {
+    stopSizeReporter();
     detachHost();
     viewerSession?.dispose();
     events?.destroy();
