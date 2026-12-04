@@ -8,6 +8,8 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.11.5] - 2026-12-04
+
 ### Fixed
 
 - Views now report their rendered size to the host even when Chromium suspends
