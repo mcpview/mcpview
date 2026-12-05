@@ -38,23 +38,40 @@ function fail(message: string): never {
   throw new Error(`[verify-alias-npm] ${message}`);
 }
 
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
 async function run(
   command: string,
   args: string[],
-  options: { cwd?: string; capture?: boolean } = {},
+  options: { cwd?: string; capture?: boolean; retries?: number } = {},
 ): Promise<string> {
-  const result = await new Deno.Command(command, {
-    args,
-    cwd: options.cwd,
-    stdout: options.capture ? "piped" : "inherit",
-    stderr: "inherit",
-  }).output();
-  if (!result.success) {
+  const attempts = 1 + (options.retries ?? 0);
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    const result = await new Deno.Command(command, {
+      args,
+      cwd: options.cwd,
+      stdout: options.capture ? "piped" : "inherit",
+      stderr: "inherit",
+    }).output();
+    if (result.success) {
+      return options.capture ? new TextDecoder().decode(result.stdout) : "";
+    }
+    if (attempt < attempts) {
+      // A package published by an earlier job of the same run can be listed by
+      // the registry before its tarball (or a transitive one) is served.
+      console.log(
+        `[verify-alias-npm] \`${command} ${
+          args[0]
+        }\` failed (${attempt}/${attempts}), retrying in 20 s`,
+      );
+      await sleep(20_000);
+      continue;
+    }
     fail(
       `\`${command} ${args.join(" ")}\` failed with exit code ${result.code}`,
     );
   }
-  return options.capture ? new TextDecoder().decode(result.stdout) : "";
+  throw new Error("unreachable");
 }
 
 // Resolved up front: npm runs inside a temporary consumer directory, where a
@@ -65,7 +82,11 @@ const localTarballs = await Promise.all(
     .map((arg) => Deno.realPath(arg.slice("--target-tarball=".length))),
 );
 
-/** Wait for a version that the previous CI job just published to be resolvable. */
+/**
+ * Wait for a version that the previous CI job just published to be installable.
+ * The registry lists a new version before it serves its tarball, so the
+ * metadata alone is not enough: the tarball must answer too.
+ */
 async function waitForRegistry(
   spec: string,
   attempts = 6,
@@ -73,16 +94,21 @@ async function waitForRegistry(
 ): Promise<void> {
   for (let attempt = 1; attempt <= attempts; attempt++) {
     const result = await new Deno.Command("npm", {
-      args: ["view", spec, "version"],
-      stdout: "null",
+      args: ["view", spec, "dist.tarball"],
+      stdout: "piped",
       stderr: "null",
     }).output();
-    if (result.success) return;
+    const tarball = new TextDecoder().decode(result.stdout).trim();
+    if (result.success && tarball.startsWith("https://")) {
+      const response = await fetch(tarball, { method: "HEAD" });
+      await response.body?.cancel();
+      if (response.ok) return;
+    }
     if (attempt < attempts) {
       console.log(
-        `[verify-alias-npm] ${spec} not on the registry yet (${attempt}/${attempts})`,
+        `[verify-alias-npm] ${spec} not installable from the registry yet (${attempt}/${attempts})`,
       );
-      await new Promise((resolve) => setTimeout(resolve, delayMs));
+      await sleep(delayMs);
     }
   }
   fail(`${spec} is not available on the npm registry`);
@@ -159,7 +185,7 @@ try {
     "react-dom@18.3.1",
     "typescript@5.9.3",
     "@types/node@22",
-  ], { cwd: consumer });
+  ], { cwd: consumer, retries: localTarballs.length === 0 ? 3 : 0 });
 
   const aliasSpecifier = (subpath: string) =>
     subpath === "." ? manifest.name : `${manifest.name}/${subpath.slice(2)}`;
@@ -253,6 +279,7 @@ console.log("parity ok: " + pairs.length + " entry point(s)" + (dual ? ", ESM an
       `${target}@${floor}`,
     ], {
       cwd: consumer,
+      retries: 3,
     });
     const installed = JSON.parse(
       await Deno.readTextFile(
