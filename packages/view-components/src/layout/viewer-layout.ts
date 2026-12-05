@@ -97,6 +97,9 @@ export function touchInput(
  * The treatment for these inputs. A tablet under a finger but with room keeps
  * the wide layout: room is what mobile lacks; the finger only chooses between
  * the two narrow treatments.
+ *
+ * For full-screen viewers. A widget placed on a board at one of three sizes
+ * uses `resolveWidgetSize` (or the `useWidgetSize` hook) instead.
  */
 export function resolveViewerLayout(inputs: ViewerLayoutInputs): ViewerLayout {
   if (inputs.forced) return inputs.forced;

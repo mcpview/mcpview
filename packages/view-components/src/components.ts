@@ -1,6 +1,7 @@
 /** Renderer-neutral component catalog and surface runtime for MCP Apps. */
 
 import type { AppContext } from "@mcpview/view";
+import { describeObserved, ViewComponentError } from "./errors.ts";
 import {
   type AdvertisedComponentCatalog,
   CASYS_COMPONENT_CATALOG_CAPABILITY_KEY,
@@ -31,7 +32,32 @@ export type {
   ViewComponentEventPorts,
 } from "@mcpview/contracts";
 
+export {
+  isViewComponentError,
+  VIEW_COMPONENT_ERROR_CODES,
+  VIEW_COMPONENT_ERROR_RECOVERY,
+  ViewComponentError,
+} from "./errors.ts";
+export type {
+  ViewComponentErrorCode,
+  ViewComponentErrorContext,
+  ViewComponentErrorContextValue,
+  ViewComponentErrorFields,
+} from "./errors.ts";
+
 export type McpViewHostContext = AppContext<unknown>["hostContext"];
+
+/**
+ * How a mounted surface draws its frame. `frame` draws the hairline border, the radius and the
+ * brand rule along the top edge. `none` draws neither, for a surface placed in a host tile that
+ * already draws one, such as a Compose board tile.
+ */
+export type SurfaceChrome = "frame" | "none";
+
+/** Every {@linkcode SurfaceChrome}. */
+export const SURFACE_CHROMES: readonly ["frame", "none"] = Object.freeze(
+  ["frame", "none"] as const,
+);
 
 export type ComponentCleanup = () => void | Promise<void>;
 
@@ -72,6 +98,8 @@ export interface MountComponentSurfaceOptions<TData, TAppContext> {
   readonly hostContext: McpViewHostContext;
   /** Explicit surface wins; otherwise the negotiated or default surface is used. */
   readonly surface?: ComponentSurface;
+  /** Frame of the mounted surface. Default `frame`. */
+  readonly chrome?: SurfaceChrome;
 }
 
 export function defineViewComponent<TData = unknown, TAppContext = unknown>(
@@ -188,6 +216,7 @@ export function activeComponentSurface<TData, TAppContext>(
 export async function mountComponentSurface<TData, TAppContext>(
   options: MountComponentSurfaceOptions<TData, TAppContext>,
 ): Promise<MountedComponentSurface> {
+  const chrome = readSurfaceChrome(options.chrome);
   const selected = options.surface ??
     activeComponentSurface(options.registry, options.hostContext);
   if (!selected) {
@@ -201,6 +230,7 @@ export async function mountComponentSurface<TData, TAppContext>(
   const container = document.createElement("div");
   container.className = `mcp-view-surface mcp-view-surface-${surface.layout.type}`;
   container.dataset.surfaceLayout = surface.layout.type;
+  container.dataset.surfaceChrome = chrome;
   applySurfaceLayout(container, surface.layout);
 
   const cleanups: ComponentCleanup[] = [];
@@ -392,4 +422,18 @@ function assignDataset(
 ): void {
   if (value === undefined) delete dataset[key];
   else dataset[key] = value;
+}
+
+/**
+ * @internal The chrome option, checked: `undefined` gives `frame`; any value outside
+ * {@linkcode SURFACE_CHROMES} throws `SURFACE_CHROME_INVALID`.
+ */
+export function readSurfaceChrome(chrome: unknown): SurfaceChrome {
+  if (chrome === undefined) return "frame";
+  if ((SURFACE_CHROMES as readonly unknown[]).includes(chrome)) return chrome as SurfaceChrome;
+  throw new ViewComponentError(
+    "SURFACE_CHROME_INVALID",
+    "The surface chrome is not one of the known values.",
+    { field: "/options/chrome", ...describeObserved(chrome), allowed: SURFACE_CHROMES },
+  );
 }

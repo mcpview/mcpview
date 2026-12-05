@@ -8,6 +8,7 @@
  */
 
 export { startSurfaceApp, SurfaceAppError } from "./src/surface-app.ts";
+export type { SurfaceChrome } from "./src/components.ts";
 export type {
   SurfaceAppContext,
   SurfaceAppErrorCode,

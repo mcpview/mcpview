@@ -57,6 +57,9 @@ Deno.test("shared theme exposes the MCP View v2 component vocabulary", () => {
       ".mcp-view-skeleton",
       ".mcp-view-path-bar-collapsed",
       ".mcp-view-notice-group",
+      ".mcp-view-widget",
+      ".mcp-view-widget-body",
+      '.mcp-view-surface[data-surface-chrome="none"]',
     ]
   ) {
     assertStringIncludes(MCP_VIEW_THEME_CSS, className);
@@ -267,6 +270,35 @@ Deno.test("the surface frames the viewer once and stacks its components with hai
     MCP_VIEW_THEME_CSS.indexOf("}", narrowStart),
   );
   assertStringIncludes(narrow, "flex-basis: 100%;");
+});
+
+Deno.test("chrome none drops the surface frame and a widget fills its preset", () => {
+  const block = (selector: string) => {
+    const start = MCP_VIEW_THEME_CSS.indexOf(`${selector} {`);
+    assert(start >= 0, `${selector} is missing`);
+    return MCP_VIEW_THEME_CSS.slice(start, MCP_VIEW_THEME_CSS.indexOf("}", start));
+  };
+  const none = block('.mcp-view-surface[data-surface-chrome="none"]');
+  assertStringIncludes(none, "border: 0;");
+  assertStringIncludes(none, "border-radius: 0;");
+  assertStringIncludes(none, "background: transparent;");
+  assertStringIncludes(
+    block('.mcp-view-surface[data-surface-chrome="none"]::before'),
+    "display: none;",
+  );
+  // The override comes after the frame it removes.
+  assert(
+    MCP_VIEW_THEME_CSS.indexOf('.mcp-view-surface[data-surface-chrome="none"] {') >
+      MCP_VIEW_THEME_CSS.indexOf(".mcp-view-surface::before {"),
+  );
+  const widget = block(".mcp-view-widget");
+  assertStringIncludes(widget, "display: flex;");
+  assertStringIncludes(widget, "flex-direction: column;");
+  assertStringIncludes(widget, "overflow: hidden;");
+  assertFalse(/\n\s*border[a-z-]*:/.test(widget), "the board tile draws the widget border");
+  const body = block(".mcp-view-widget-body");
+  assertStringIncludes(body, "flex: 1 1 auto;");
+  assertStringIncludes(body, "min-height: 0;");
 });
 
 Deno.test("collection card keeps one outer border by flattening the nested list", () => {

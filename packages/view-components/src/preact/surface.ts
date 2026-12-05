@@ -33,6 +33,7 @@ export type {
   SurfaceToolResult,
   SurfaceViewerSession,
 } from "../surface-app.ts";
+export type { SurfaceChrome } from "../components.ts";
 export { SurfaceAppError } from "../surface-app.ts";
 
 export type PreactSurfaceAppState<TData> = SurfaceAppState<TData>;

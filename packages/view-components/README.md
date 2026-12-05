@@ -32,8 +32,9 @@ npm i @mcpview/components
 
 The package root is renderer-neutral and carries no MCP Apps runtime: `@mcpview/view` and
 `@modelcontextprotocol/ext-apps` are reached through the `/surface` entry (also re-exported by
-`/preact`), which owns the App lifecycle. The responsive layout decision and its hooks live in the
-`/layout` entry, which takes the host context as a value and loads no App runtime. The embedded
+`/preact`), which owns the App lifecycle. The responsive layout decision, the widget size and their
+hooks live in the `/layout` entry, which takes the host context as a value and loads no App runtime.
+The axis scales and the coded error are on the package root and import nothing else. The embedded
 webfonts are reached only through the `/fonts` entry. Preact is an optional peer and is loaded only
 through the Preact subpaths and `/layout`, whose hooks are Preact:
 
@@ -241,6 +242,76 @@ itself — `resolveViewerLayout`, `layoutWidth`, `touchInput`, `layoutFromSearch
 — is exported pure, and the two measuring hooks, `useContainerWidth()` and `useCoarsePointer()`, are
 exported on their own.
 
+`useViewerLayout` is for full-screen viewers. A widget placed on a board at one of three sizes uses
+`useWidgetSize` (next section).
+
+## Widget size
+
+A widget view declares its kind and the sizes it supports with `defineWidgetLayout` from
+`@mcpview/contracts`. Each kind and size pair has one preset: a width and a maximum height in CSS
+pixels. The height is a ceiling: elastic content such as a plot fills it, content with a natural
+height stops where it ends.
+
+| Kind                        | small     | medium    | large     |
+| --------------------------- | --------- | --------- | --------- |
+| `stat`                      | 380 × 160 | 640 × 160 | 640 × 330 |
+| `table`, `chart`, `diagram` | 380 × 330 | 640 × 330 | 960 × 500 |
+
+`resolveWidgetSize({ layout, hostContext, containerWidth })` (`/layout` entry) returns the size the
+widget renders at, its preset and the source of the decision, in this order:
+
+1. The host size key `io.mcpview.widget-size/v1` wins whenever it is present (`source: "host"`).
+   Stat medium and stat large share the 640 px width; only the key tells them apart.
+2. Otherwise the preset whose width is nearest `containerWidth`, the wider one on a tie: 510 px
+   gives 640 (`source: "width"`).
+3. When several presets of the layout share that width (stat at 640 px without the key), the
+   smallest of them (`source: "width-ambiguous"`).
+4. With neither the key nor a width, the largest size of the layout (`source: "default"`). A width
+   of 0 or below counts as no width.
+
+A host key that names a size the layout does not declare throws `WIDGET_SIZE_UNSUPPORTED` with
+`context.allowed` (the layout sizes). A host key of another kind throws `WIDGET_KIND_MISMATCH` with
+`context.observed` (the host kind) and `context.expected` (the layout kind). An invalid layout or
+host key throws the `WidgetLayoutError` of `@mcpview/contracts`.
+
+`bySize(size, { small, medium, large })` reads one entry of a table that must hold all three sizes.
+`widgetBoundsStyle(preset, fill)` returns the inline style of the widget root: `elastic` gives
+`{ height: "330px" }`, `intrinsic` gives `{ maxHeight: "330px" }`.
+
+`useWidgetSize(layout, hostContext)` (`/layout` and `/preact`) measures the element you attach `ref`
+to and calls `resolveWidgetSize` with the host's declared `containerDimensions.width` (then
+`maxWidth`), else the measured width. `WidgetFrame` (`/preact` and `/preact/components`) does the
+same on its own root, bounds itself with `widgetBoundsStyle`, and sets `data-widget-kind`,
+`data-widget-size`, `data-widget-source` and `data-widget-fill`. It draws no border: the board tile
+draws the frame. Its children may be a function of the resolved size:
+
+```tsx
+import { defineWidgetLayout } from "@mcpview/contracts";
+import { bySize } from "@mcpview/components/layout";
+import { WidgetFrame } from "@mcpview/components/preact";
+
+const LAYOUT = defineWidgetLayout({ kind: "chart", sizes: ["small", "medium", "large"] });
+
+const TemperatureWidget = ({ data, context }: PreactSurfaceComponentProps<RunModel>) => (
+  <WidgetFrame
+    layout={LAYOUT}
+    hostContext={context.hostContext}
+    fill="elastic"
+    header={<ViewHeader run={data} />}
+  >
+    {(widget) =>
+      bySize(widget.size, {
+        small: <PeakReading run={data} />,
+        medium: <TemperatureChart run={data} />,
+        large: <TemperatureChart run={data} detailed />,
+      })}
+  </WidgetFrame>
+);
+```
+
+In a Compose tile the tile draws the frame. Start the App with `chrome: "none"` (see Surface App) so
+that the surface does not draw a second one.
+
 ## Focused viewers and technical details
 
 `FocusedView` keeps one primary visualization or reading prominent and puts optional technical
@@ -418,6 +489,12 @@ surface is remounted only while the surface route holds a result (a surface-rout
 and the context object actually moved — never while a status is shown or a transition is in flight.
 `theme: false` skips the theme install at boot only — primitives still install it when they mount.
 
+`chrome` sets the frame of the mounted surface. The default `frame` draws the hairline border, the
+radius and the brand rule. `chrome: "none"` draws none of them, for an App shown in a host tile that
+already draws a frame, such as a Compose board tile. The mounted `.mcp-view-surface` carries
+`data-surface-chrome`. Any other value is refused with `SURFACE_CHROME_INVALID` before the App
+starts; `mountComponentSurface` takes the same option.
+
 For a renderer that already follows the CSS theme tokens, `themeUpdates: "in-place"` keeps that
 renderer mounted when only the host theme changes. This preserves local camera or interaction state.
 Hosts that resend a complete JSON snapshot with new object identities but the same non-theme values
@@ -453,6 +530,74 @@ subscribes before it connects and the runtime buffers what arrives during the ha
 one-shot session cannot be lost and no individual component claims `viewer.session.apply`. The 0.6
 `validateSession`/`mapSessionToData`/`onInvalidSession` options of `startPreactSurfaceApp()` are
 gone in 0.7.0; `viewerSession: { validate, toState, onInvalid }` is the one form.
+
+## Scales and ticks
+
+The package root exports pure functions for axes drawn by hand. They read no locale, clock or random
+source, and every returned array is frozen.
+
+- `niceScale([min, max], { maxTicks, bounds })` returns `{ min, max, step, ticks }`. Both options
+  are required. The step is 1, 2, 2.5 or 5 times a power of ten, and 2.5 times a power of ten only
+  when the step is an integer (25, 250, never 0.25 or 2.5). It starts as the allowed value nearest
+  `(max - min) / (maxTicks - 1)` and moves up while the domain would carry more than `maxTicks`
+  ticks (3 to 100). `bounds: "data"` keeps the domain and puts every tick inside it;
+  `bounds: "nice"` widens `min` and `max` to the first and last tick. Ticks are exact decimal
+  multiples of the step. A domain with `min === max` is widened by one unit of its leading digit: 42
+  gives `[32, 52]`, 0.3 gives `[0.2, 0.4]`, 0 gives `[-1, 1]`.
+- `tickFormatter(scale, { unit?, si? })` returns a label writer. Every label has the decimals of the
+  step (`0.0`, `0.2`, `0.4`), thousands are grouped with a comma, negatives use the minus sign
+  U+2212. `si: true` chooses one SI prefix for the axis from its largest bound (`2.5k`, `2.5 kN`).
+  The unit follows a narrow no-break space.
+- `thinLabels(scale, pixelLength, minGapPx)` returns the ticks that keep a label on an axis
+  `pixelLength` pixels long: one tick in `k`, with labels on multiples of `k` steps, so zero is
+  always labelled.
+- `placeLabels(labels, { top, bottom })` returns vertical centres for labels (`{ y, height }`) such
+  that none overlap and all stay inside the band, moving each label only as far as needed.
+- `logTicks([min, max])` returns the powers of ten inside the domain; `min` must be above 0.
+- `symlog(value, constant)` and `symlogInverse(value, constant)` are the symmetric log transform
+  `sign(v) × log10(1 + |v| / constant)` and its inverse, continuous through 0.
+
+```ts
+import { niceScale, thinLabels, tickFormatter } from "@mcpview/components";
+
+const scale = niceScale([0, 13871], { maxTicks: 6, bounds: "data" });
+// { min: 0, max: 13871, step: 2500, ticks: [0, 2500, 5000, 7500, 10000, 12500] }
+const label = tickFormatter(scale, { si: true, unit: "N" });
+thinLabels(scale, 298, 80).map(label); // ["0.0 kN", "5.0 kN", "10.0 kN"]
+```
+
+The test fixture `src/fixtures/scale-oracle.json` holds the values these functions reproduce, taken
+once from the reference mock-up code.
+
+## Errors
+
+Functions of the kit refuse invalid input with a `ViewComponentError`, a `TypeError` with:
+
+- `code`: a stable code from the closed list `VIEW_COMPONENT_ERROR_CODES`;
+- `context`: frozen facts, with the keys of the tool error contract (`field`, `observed`,
+  `expected`, `limit`, `unit`, `allowed`, `reason`). `field` is a JSON Pointer into the arguments of
+  the function, named by parameter (`/options/maxTicks`);
+- `recovery`: one sentence built from the template of the code in `VIEW_COMPONENT_ERROR_RECOVERY`;
+- `toJSON()`, so `JSON.stringify(error)` keeps all of the above.
+
+`isViewComponentError(error)` tells it apart from other errors, including an error built by another
+installed copy of the package. Match on `code`, not on the message.
+
+| Code                           | Thrown by                                                                            | Context                                                                         |
+| ------------------------------ | ------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------- |
+| `SCALE_INVALID_DOMAIN`         | `niceScale`, `logTicks`                                                              | `field`, `reason` (`shape`, `non_finite`, `inverted`), `observed`, `min`, `max` |
+| `SCALE_DOMAIN_PRECISION`       | `niceScale`                                                                          | `field`, `min`, `max`                                                           |
+| `SCALE_LOG_NON_POSITIVE`       | `logTicks`                                                                           | `field`, `observed`, `expected`                                                 |
+| `SCALE_INVALID_ARGUMENT`       | `niceScale`, `tickFormatter`, `thinLabels`, `placeLabels`, `symlog`, `symlogInverse` | `field`, `expected`, `observed`, `allowed`                                      |
+| `SCALE_LABELS_OVERFLOW`        | `placeLabels`                                                                        | `observed`, `limit`, `unit`                                                     |
+| `WIDGET_SIZE_UNSUPPORTED`      | `resolveWidgetSize`, `useWidgetSize`, `WidgetFrame`                                  | `kind`, `observed`, `allowed`                                                   |
+| `WIDGET_KIND_MISMATCH`         | `resolveWidgetSize`, `useWidgetSize`, `WidgetFrame`                                  | `observed`, `expected`                                                          |
+| `WIDGET_SIZE_INVALID_ARGUMENT` | `resolveWidgetSize`, `bySize`, `widgetBoundsStyle`, `WidgetFrame`                    | `field`, `expected`, `observed`, `allowed`                                      |
+| `SURFACE_CHROME_INVALID`       | `mountComponentSurface`, `startSurfaceApp`                                           | `field`, `observed`, `allowed`                                                  |
+
+`observed` is replaced by `observedType` when the refused value is not a string, a boolean or a
+number. Later versions add codes to the list; existing codes keep their meaning. The prose
+`TypeError` and `RangeError` messages of older functions are unchanged in this version.
 
 ## Common compositions
 
@@ -604,7 +749,7 @@ local checkout); the `/surface` entry is derived from the latter unless
 `MCP_VIEW_COMPONENTS_SURFACE_MODULE` names it. Run the generator from JSR:
 
 ```sh
-deno run -A jsr:@mcpview/components@0.17.0/scaffold result-viewer ./result-viewer
+deno run -A jsr:@mcpview/components@0.18.0/scaffold result-viewer ./result-viewer
 ```
 
 The npm package contains only the runtime and presentation entry points. It does not export or ship

@@ -3,8 +3,14 @@
 import { assertEquals, assertStrictEquals } from "@std/assert";
 import { render } from "preact";
 import { act } from "preact/test-utils";
+import {
+  defineWidgetLayout,
+  defineWidgetSizeContext,
+  WIDGET_SIZE_CONTEXT_KEY,
+  type WidgetLayout,
+} from "@mcpview/contracts";
 import type { LayoutHostHints, ViewerLayout } from "./viewer-layout.ts";
-import { useViewerLayout } from "./hooks.ts";
+import { useViewerLayout, useWidgetSize } from "./hooks.ts";
 
 type ResizeCallback = (entries: { contentRect: { width: number } }[]) => void;
 
@@ -280,6 +286,63 @@ Deno.test({
           value: previousGetComputedStyle,
         });
       }
+    });
+  },
+});
+
+function Widget({ layout, hostContext }: { layout: WidgetLayout; hostContext: unknown }) {
+  const widget = useWidgetSize<HTMLDivElement>(layout, hostContext);
+  return (
+    <div
+      ref={widget.ref}
+      data-size={widget.size}
+      data-source={widget.source}
+      data-width={widget.width === null ? "" : String(widget.width)}
+    />
+  );
+}
+
+Deno.test({
+  name: "useWidgetSize follows the measured width until the host names the size",
+  permissions: { read: true, env: true, run: true },
+  async fn() {
+    await withDom((root) => {
+      const layout = defineWidgetLayout({ kind: "stat", sizes: ["small", "medium", "large"] });
+      act(() => render(<Widget layout={layout} hostContext={{}} />, root));
+      const element = root.firstElementChild as HTMLElement;
+      // Unmeasured: the largest size of the layout, by default.
+      assertEquals([element.dataset.size, element.dataset.source], ["large", "default"]);
+      const [observer] = FakeResizeObserver.instances;
+      assertStrictEquals(observer.observed[0], element);
+
+      act(() => observer.resize(400));
+      assertEquals([element.dataset.size, element.dataset.source], ["small", "width"]);
+      act(() => observer.resize(640));
+      assertEquals([element.dataset.size, element.dataset.source], ["medium", "width-ambiguous"]);
+
+      // The declared container width outranks the measure, as in useViewerLayout.
+      act(() =>
+        render(
+          <Widget layout={layout} hostContext={{ containerDimensions: { width: 380 } }} />,
+          root,
+        )
+      );
+      assertEquals([element.dataset.size, element.dataset.width], ["small", "380"]);
+
+      // The host size key outranks both.
+      act(() =>
+        render(
+          <Widget
+            layout={layout}
+            hostContext={{
+              containerDimensions: { width: 380 },
+              [WIDGET_SIZE_CONTEXT_KEY]: defineWidgetSizeContext("stat", "large"),
+            }}
+          />,
+          root,
+        )
+      );
+      assertEquals([element.dataset.size, element.dataset.source], ["large", "host"]);
     });
   },
 });

@@ -28,6 +28,8 @@ import {
   defineComponentSurface,
   mountComponentSurface,
   type MountedComponentSurface,
+  readSurfaceChrome,
+  type SurfaceChrome,
   type ViewComponentRegistry,
 } from "./components.ts";
 import type { ComponentTone } from "./component-primitives.ts";
@@ -190,6 +192,12 @@ export interface SurfaceAppOptions<TData, TSession = never> {
   /** Class of the element wrapping the mounted surface. Default `mcp-view-surface-shell`. */
   readonly surfaceClassName?: string;
   /**
+   * Frame of the mounted surface. Default `frame`: hairline border, radius and brand rule. Pass
+   * `none` when the host tile already draws a frame (a Compose board tile), so that the frame is
+   * not drawn twice. Any other value throws `SURFACE_CHROME_INVALID` before the App starts.
+   */
+  readonly chrome?: SurfaceChrome;
+  /**
    * Install the shared mcp-view stylesheet at boot. Default `true`. Only the
    * boot install is skipped: kit primitives still install it when they mount,
    * and the host theme (`createMcpApp`'s `autoTheme`) is unaffected.
@@ -270,6 +278,7 @@ export async function startSurfaceApp<TData, TSession = never>(
       { recovery: "Keep fromToolResult and validate inside it, or drop it and keep validate." },
     );
   }
+  const chrome = readSurfaceChrome(options.chrome);
   if (options.theme !== false) installMcpViewTheme();
 
   type State = SurfaceAppState<TData>;
@@ -461,6 +470,7 @@ export async function startSurfaceApp<TData, TSession = never>(
         appContext: context,
         hostContext: context.hostContext,
         surface: selected,
+        chrome,
       }).then(async (next) => {
         if (generation !== mountGeneration) {
           await next.dispose();
