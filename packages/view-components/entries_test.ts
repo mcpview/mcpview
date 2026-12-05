@@ -115,14 +115,20 @@ Deno.test({
   permissions: { read: true, run: true, env: true },
   async fn() {
     const layout = await runtimeModules(new URL("./layout.ts", import.meta.url));
-    for (
-      const expected of ["/src/layout/widget-size.ts", "/src/errors.ts", "/view-contracts/mod.ts"]
-    ) {
+    for (const expected of ["/src/layout/widget-size.ts", "/src/errors.ts"]) {
       assert(
         layout.some((specifier) => specifier.endsWith(expected)),
         `the /layout entry must reach ${expected}, got ${layout.join("\n")}`,
       );
     }
+    // Contracts resolves to the workspace member when its version matches the import range,
+    // otherwise to the published version on JSR (for example while contracts is a minor ahead).
+    assert(
+      layout.some((specifier) =>
+        /(\/view-contracts|jsr\.io\/@mcpview\/contracts\/[^/]+)\/mod\.ts$/.test(specifier)
+      ),
+      `the /layout entry must reach @mcpview/contracts, got ${layout.join("\n")}`,
+    );
     for (const forbidden of ["/src/scale.ts", "/src/theme.ts", "/src/fonts-data.ts"]) {
       assertFalse(
         layout.some((specifier) => specifier.endsWith(forbidden)),
