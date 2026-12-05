@@ -5,6 +5,8 @@ All notable changes to `@mcpview/server` (published as `@casys/mcp-server` up to
 
 ## [Unreleased]
 
+## [0.31.0] - 2026-12-05
+
 ### Security — BREAKING on the HTTP transport
 
 - **The HTTP transport now checks `Host` and `Origin` before every route.**
