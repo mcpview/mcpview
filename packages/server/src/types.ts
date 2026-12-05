@@ -846,6 +846,8 @@ export interface HttpRateLimitOptions {
 // fetch handler type from the same module as HttpServerOptions.
 export type { FetchHandler } from "./runtime/types.ts";
 import type { FetchHandler } from "./runtime/types.ts";
+// deno-lint-ignore no-unused-vars
+import type { HttpGuardConfigError } from "./http/host-origin-guard.ts";
 
 export interface HttpServerOptions {
   /**
@@ -856,12 +858,43 @@ export interface HttpServerOptions {
   /** Hostname to bind to (default: "0.0.0.0") */
   hostname?: string;
 
-  /** Enable CORS (default: true) */
+  /**
+   * Host names clients may use in the `Host` header, with or without a port
+   * (`"mcp.example.com"`, `"mcp.example.com:8443"`, `"[::1]"`). An entry
+   * without a port matches any port.
+   *
+   * Default: `localhost`, `127.0.0.1`, `[::1]`, plus {@link hostname} when it
+   * is not `0.0.0.0` / `::`. The check protects unauthenticated servers from
+   * DNS rebinding, so it applies by default **only when no auth provider is
+   * configured**; setting this option enforces it with auth too. Wildcards
+   * are refused at startup ({@link HttpGuardConfigError}).
+   */
+  allowedHosts?: string[];
+
+  /**
+   * Browser origins allowed to call the server (`"https://app.example.com"`,
+   * `"http://localhost:5173"`, `"http://localhost:*"` for any port, or the
+   * literal `"null"` for sandboxed frames — risky).
+   *
+   * Requests without an `Origin` header (Claude Desktop, CLIs, servers) are
+   * always accepted. Requests with one are refused with 403
+   * `ORIGIN_NOT_ALLOWED` unless the origin is listed here or in
+   * {@link corsOrigins}. When {@link hostname} is a loopback address (or in
+   * embedded mode), loopback origins on any port are accepted by default.
+   */
+  allowedOrigins?: string[];
+
+  /** Send CORS headers for accepted origins (default: true) */
   cors?: boolean;
 
   /**
-   * Allowed CORS origins (default: "*")
-   * Use an allowlist in production.
+   * Origins that receive CORS headers. Default: the accepted origins
+   * ({@link allowedOrigins} plus the loopback defaults). Origins listed here
+   * are also accepted by the Origin check.
+   *
+   * `"*"` must be explicit and is refused at startup when no auth provider is
+   * configured ({@link HttpGuardConfigError} `WILDCARD_CORS_WITHOUT_AUTH`).
+   * Before 0.31.0 the default was `"*"`.
    */
   corsOrigins?: "*" | string[];
 

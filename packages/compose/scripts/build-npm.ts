@@ -94,8 +94,12 @@ await build({
   test: false,
   importMap: npmImportMap,
   mappings: {
-    [serverEntry]: { name: "@mcpview/server", version: "^0.30.2" },
-    [snippetsEntry]: { name: "@mcpview/server", version: "^0.30.2", subPath: "snippets" },
+    [serverEntry]: { name: "@mcpview/server", version: "^0.30.2 || ^0.31.0" },
+    [snippetsEntry]: {
+      name: "@mcpview/server",
+      version: "^0.30.2 || ^0.31.0",
+      subPath: "snippets",
+    },
   },
 }).finally(() => Deno.remove(npmImportMap));
 

@@ -200,7 +200,8 @@ and OIDC/JWT.
 await server.startHttp({
   port: 3000,
   requireAuth: true, // fail fast if auth isn't configured
-  corsOrigins: ["https://app.example.com"],
+  allowedOrigins: ["https://app.example.com"], // browser clients only
+  allowedHosts: ["mcp.example.com"], // names clients use in the Host header
   maxBodyBytes: 1_000_000, // 1 MB
   ipRateLimit: { maxRequests: 120, windowMs: 60_000 },
 });
@@ -209,7 +210,23 @@ await server.startHttp({
 **Notes:**
 
 - `requireAuth: true` throws if no auth provider is configured
-- `corsOrigins` defaults to `"*"` — use an allowlist in production
+- **Origin check (always on):** requests without an `Origin` header (Claude
+  Desktop, CLIs, servers) are accepted with no configuration. A request that
+  carries one (a browser) gets `403 ORIGIN_NOT_ALLOWED` unless the origin is in
+  `allowedOrigins`. When `hostname` is a loopback address (`127.0.0.1`,
+  `localhost`, `::1`) or in embedded mode (`getFetchHandler()`), loopback
+  origins on any port (`http://localhost:*`, …) are accepted by default.
+- **Host check (DNS rebinding):** on by default **when no auth is configured**.
+  Accepted hosts default to `localhost`, `127.0.0.1`, `[::1]` (any port) and the
+  bound `hostname` when it is not `0.0.0.0`/`::`; anything else gets
+  `403 HOST_NOT_ALLOWED`. Add the public names to `allowedHosts`, or configure
+  auth: with auth the check is off unless `allowedHosts` is set, so
+  server-to-server callers can use any name (Docker service, internal DNS).
+- Both 403s are JSON: `{ error: { code, message, context, recovery } }`. The
+  startup log lists the accepted hosts and origins.
+- `corsOrigins` defaults to the accepted origins. `corsOrigins: "*"` must be
+  explicit and is refused at startup without auth (`HttpGuardConfigError`
+  `WILDCARD_CORS_WITHOUT_AUTH`)
 - `maxBodyBytes` defaults to **1 MB** (set `null` to disable)
 - `ipRateLimit` keys on client IP by default
 

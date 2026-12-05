@@ -5,6 +5,46 @@ All notable changes to `@mcpview/server` (published as `@casys/mcp-server` up to
 
 ## [Unreleased]
 
+## [0.31.0] - 2026-12-05
+
+### Security — BREAKING on the HTTP transport
+
+- **The HTTP transport now checks `Host` and `Origin` before every route.**
+  Previously, a server started with `startHttp()` or `getFetchHandler()` and no
+  auth answered any web page the user visited: CORS defaulted to `"*"`, and even
+  without CORS a "simple" `text/plain` POST reached `/mcp` without a preflight.
+  DNS rebinding was possible because `Host` was never checked. The guard runs
+  first, so it also covers `OPTIONS` preflights, `/health`, `/metrics` and
+  `customRoutes`.
+  - Requests **without** `Origin` (Claude Desktop, CLIs, servers) are accepted
+    with no configuration.
+  - Requests **with** `Origin` (including `"null"`) must use an allowed origin,
+    otherwise `403` with
+    `{ error: { code: "ORIGIN_NOT_ALLOWED", message,
+    context: { origin }, recovery } }`.
+    New option `allowedOrigins` (`"https://app.example.com"`,
+    `"http://localhost:*"`, `"null"`). On a loopback bind or in embedded mode,
+    loopback origins on any port are accepted by default. Origins listed in
+    `corsOrigins` are also accepted.
+  - **Without auth**, `Host` must be in `allowedHosts` (new option), otherwise
+    `403 HOST_NOT_ALLOWED`. Default: `localhost`, `127.0.0.1`, `[::1]` on any
+    port, plus the bound `hostname` unless it is `0.0.0.0`/`::`. With an auth
+    provider the check is off unless `allowedHosts` is set.
+  - `corsOrigins` no longer defaults to `"*"`: it defaults to the accepted
+    origins, and CORS headers echo only those. `corsOrigins: "*"` must be
+    explicit and requires auth.
+  - Invalid configuration fails at startup with the new exported
+    `HttpGuardConfigError` (`code`, `context`, `recovery`):
+    `INVALID_ALLOWED_HOST` (for example `"*"`), `INVALID_ALLOWED_ORIGIN`,
+    `WILDCARD_CORS_WITHOUT_AUTH`.
+  - The startup log lists the accepted hosts and origins.
+
+  **Migration.** An unauthenticated server reached under a public or LAN name
+  must list that name in `allowedHosts` (or configure auth). A browser client
+  served from another origin must be listed in `allowedOrigins`. A deployment
+  that relied on the implicit `corsOrigins: "*"` must list its origins, or set
+  `"*"` explicitly with auth.
+
 ## [0.30.3] - 2026-11-27
 
 ### Added

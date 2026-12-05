@@ -16,8 +16,15 @@ import {
   assertStringIncludes,
 } from "@std/assert";
 import { McpApp } from "./mcp-app.ts";
+import { StaticTokenAuthProvider } from "./auth/static-token-provider.ts";
 
 // ─── Helpers ─────────────────────────────────────────────
+
+function staticAuth(): StaticTokenAuthProvider {
+  return new StaticTokenAuthProvider(["test-token"], {
+    resource: "https://mcp.example.com",
+  });
+}
 
 /** Allocate a free port and release the listener immediately */
 function getFreePort(): number {
@@ -233,13 +240,15 @@ Deno.test("security - corsOrigins wildcard emits warning log", async () => {
     name: "cors-warn",
     version: "1.0.0",
     logger: (msg: string) => logs.push(msg),
+    auth: { provider: staticAuth() },
   });
 
   const port = getFreePort();
   const http = await server.startHttp({
     port,
     onListen: () => {},
-    // default corsOrigins is "*"
+    // "*" is never implicit and requires auth.
+    corsOrigins: "*",
   });
 
   try {

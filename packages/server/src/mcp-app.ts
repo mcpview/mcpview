@@ -31,6 +31,10 @@ import {
 } from "@modelcontextprotocol/server/stdio";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
+import {
+  checkHostOrigin,
+  resolveHostOriginPolicy,
+} from "./http/host-origin-guard.ts";
 import { RequestQueue } from "./concurrency/request-queue.ts";
 import { RateLimiter } from "./concurrency/rate-limiter.ts";
 import {
@@ -2016,10 +2020,22 @@ export class McpApp {
       );
     }
 
+    const hostname = options.hostname ?? "0.0.0.0";
+
+    // Host/Origin guard policy. Resolved before any state is touched so an
+    // unusable allowlist (or `corsOrigins: "*"` without auth) fails fast.
+    const guardPolicy = resolveHostOriginPolicy({
+      bindHostname: options.embedded ? undefined : hostname,
+      embedded: options.embedded === true,
+      hasAuth: this.authProvider !== null,
+      allowedHosts: options.allowedHosts,
+      allowedOrigins: options.allowedOrigins,
+      corsOrigins: options.corsOrigins,
+    });
+
     // Build middleware pipeline (includes auth if configured)
     this.buildPipeline();
 
-    const hostname = options.hostname ?? "0.0.0.0";
     this.prepareForStart();
 
     if (this.subscriptions === null) {
@@ -2033,7 +2049,6 @@ export class McpApp {
     }
 
     const enableCors = options.cors ?? true;
-    const corsOrigins = options.corsOrigins ?? "*";
     const maxBodyBytes = options.maxBodyBytes === null
       ? null
       : (options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES);
@@ -2048,21 +2063,47 @@ export class McpApp {
     // Create Hono app
     const app = new Hono();
 
-    const isWildcardCors = corsOrigins === "*" ||
-      (Array.isArray(corsOrigins) && corsOrigins.includes("*"));
-    if (enableCors && isWildcardCors) {
+    this.log(
+      `HTTP Host check: ${
+        guardPolicy.hostCheck
+          ? `on, accepted hosts: ${guardPolicy.allowedHosts.join(", ")}`
+          : "off (auth configured; set allowedHosts to enforce it)"
+      }`,
+    );
+    this.log(
+      `HTTP Origin check: requests without Origin accepted; accepted origins: ${
+        guardPolicy.anyOrigin
+          ? 'any (corsOrigins: "*")'
+          : guardPolicy.allowedOrigins.length > 0
+          ? guardPolicy.allowedOrigins.join(", ")
+          : "none (set allowedOrigins for browser clients)"
+      }`,
+    );
+    if (guardPolicy.anyOrigin) {
       this.log(
-        "[WARN] CORS wildcard origin ('*') is active. " +
-          "Use corsOrigins: ['https://your-app.example.com'] in production.",
+        "[WARN] CORS wildcard origin ('*') is active: any website can call this " +
+          "server with a user's credentials. Prefer allowedOrigins in production.",
       );
     }
 
-    // CORS middleware
+    // Host/Origin guard: first middleware, so it covers every route —
+    // OPTIONS preflights, /health, /metrics, customRoutes and POST /mcp. A
+    // "simple" text/plain POST needs no preflight, so CORS alone never stopped
+    // a hostile page from reaching the handler.
+    app.use("*", async (c, next) => {
+      const denied = checkHostOrigin(c.req.raw.headers, guardPolicy);
+      if (denied) return denied;
+      await next();
+    });
+
+    // CORS middleware: echoes only origins the guard accepted.
     if (enableCors) {
       app.use(
         "*",
         cors({
-          origin: corsOrigins,
+          origin: guardPolicy.anyOrigin
+            ? "*"
+            : (origin) => guardPolicy.isOriginAllowed(origin) ? origin : null,
           allowMethods: ["GET", "POST", "DELETE", "OPTIONS"],
           allowHeaders: [
             "Content-Type",
@@ -3596,8 +3637,10 @@ export class McpApp {
    * {@link startHttp}: `POST /mcp`, `GET /health`, `GET /metrics`, and
    * `GET /.well-known/oauth-protected-resource`. `GET /mcp` returns 405.
    *
-   * Auth, multi-tenant middleware, scope checks, and rate limiting are all
-   * applied identically. OTel hooks are started, so the server is fully
+   * Auth, multi-tenant middleware, scope checks, rate limiting, and the
+   * `Host`/`Origin` guard are all applied identically. In embedded mode the
+   * framework's `Host` header is checked against `allowedHosts` when no auth
+   * is configured: list the public name(s) the app is served under. OTel hooks are started, so the server is fully
    * live after this returns — just without its own listening socket.
    *
    * Multi-tenant SaaS pattern: cache one `McpApp` per tenant

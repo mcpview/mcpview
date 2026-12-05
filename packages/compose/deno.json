@@ -60,8 +60,8 @@
     "strict": true
   },
   "imports": {
-    "@mcpview/server": "jsr:@mcpview/server@^0.30.2",
-    "@mcpview/server/snippets": "jsr:@mcpview/server@^0.30.2/snippets",
+    "@mcpview/server": "jsr:@mcpview/server@^0.31.0",
+    "@mcpview/server/snippets": "jsr:@mcpview/server@^0.31.0/snippets",
     "quickjs-emscripten": "npm:quickjs-emscripten@0.32.0",
     "@deno/dnt": "jsr:@deno/dnt@^0.41",
     "@std/assert": "jsr:@std/assert@^1.0.0",

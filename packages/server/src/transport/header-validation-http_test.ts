@@ -49,11 +49,15 @@ function buildServer() {
   return server;
 }
 
-async function start(server: McpApp) {
+async function start(server: McpApp, allowedOrigins?: string[]) {
   const listener = Deno.listen({ port: 0 });
   const port = (listener.addr as Deno.NetAddr).port;
   listener.close();
-  const http = await server.startHttp({ port, onListen: () => {} });
+  const http = await server.startHttp({
+    port,
+    onListen: () => {},
+    allowedOrigins,
+  });
   return { http, url: `http://localhost:${port}/mcp` };
 }
 
@@ -515,7 +519,7 @@ Deno.test("regression - CORS advertises the headers the server now requires", ()
       },
       () => "ok",
     );
-    const { http, url } = await start(server);
+    const { http, url } = await start(server, ["https://example.com"]);
     try {
       const res = await fetch(url, {
         method: "OPTIONS",

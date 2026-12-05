@@ -102,6 +102,13 @@ export type {
  */
 export type { McpAppOptions as ConcurrentServerOptions } from "./src/types.ts";
 
+// HTTP Host/Origin guard configuration error (thrown by startHttp/getFetchHandler)
+export {
+  HttpGuardConfigError,
+  type HttpGuardConfigErrorCode,
+  type HttpGuardRejectionCode,
+} from "./src/http/host-origin-guard.ts";
+
 // MCP Apps constants & viewer utilities
 export {
   MCP_APP_MIME_TYPE,

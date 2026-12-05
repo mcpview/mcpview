@@ -7,6 +7,14 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.31.0] - 2026-12-05
+
+### Changed
+
+- Updated `@mcpview/server` dependency to `^0.31.0` (breaking HTTP `Host` and `Origin` guard before
+  every route, `allowedHosts`, `allowedOrigins`, and `HttpGuardConfigError`; see
+  `packages/server/CHANGELOG.md`).
+
 ## [0.30.2] - 2026-11-26
 
 ### Added

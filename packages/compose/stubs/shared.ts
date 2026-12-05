@@ -137,6 +137,7 @@ export async function startStubServer(
   if (cliArgs.includes("--http")) {
     await server.startHttp({
       port,
+      hostname: "127.0.0.1",
       cors: true,
       customRoutes: [{
         method: "get" as const,

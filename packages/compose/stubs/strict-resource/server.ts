@@ -18,6 +18,7 @@ const server = createStrictResourceServer();
 if (Deno.args.includes("--http")) {
   await server.startHttp({
     port: Number.isFinite(port) ? port : 3025,
+    hostname: "127.0.0.1",
     cors: true,
     onListen: (info: { hostname: string; port: number }) => {
       console.error(
