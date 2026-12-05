@@ -26,6 +26,7 @@ const PACKAGE_DIRS = {
   "view-components": "packages/view-components",
   compose: "packages/compose",
   bridge: "packages/bridge",
+  create: "packages/create",
   "mcp-server": "packages/legacy/mcp-server",
   "mcp-platform": "packages/legacy/mcp-platform",
   "mcp-view": "packages/legacy/mcp-view",

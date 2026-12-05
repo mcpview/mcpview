@@ -38,6 +38,7 @@ jobs:
           - packages/view-components
           - packages/compose
           - packages/bridge
+          - packages/create
           - packages/legacy/mcp-server
           - packages/legacy/mcp-platform
           - packages/legacy/mcp-view
@@ -69,4 +70,8 @@ jobs:
       # bundle Node avec son worker et son fichier wasm, bundle navigateur.
       - name: Vérifier le paquet npm de compose
         if: matrix.package == 'packages/compose'
+        run: deno task build:npm
+      # Le build de create inclut un smoke test CLI sous Node.
+      - name: Vérifier le paquet npm de create
+        if: matrix.package == 'packages/create'
         run: deno task build:npm

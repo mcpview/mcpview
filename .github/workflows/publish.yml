@@ -1,7 +1,8 @@
 name: Publish
 
-# Triggered on push to main. Publishes the six `@mcpview/*` packages and the
-# seven deprecated `@casys/*` aliases (packages/legacy/) to npm and JSR. Each
+# Triggered on push to main. Publishes the seven `@mcpview/*` packages and the
+# seven deprecated `@casys/*` aliases (packages/legacy/) to npm and JSR via
+# GitHub Actions OIDC Trusted Publishing (no static NPM_TOKEN or JSR token). Each
 # npm job is idempotent: it checks `npm view <pkg>@<ver>` before publishing so
 # already-published versions exit cleanly without masking auth/build/network
 # failures.
@@ -37,40 +38,25 @@ jobs:
   publish-npm-server:
     needs: [tests, publish-npm-view-family]
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v7
         with:
           node-version: "22"
-          registry-url: "https://registry.npmjs.org"
       - uses: denoland/setup-deno@v2
         with:
           deno-version: v2.x
-      - name: Verify npm credentials
-        # Runs BEFORE the version check below, deliberately. That check exits 0
-        # when the version is already published — so on a run where nothing needs
-        # publishing, a dead NPM_TOKEN is never exercised and the job goes green.
-        # That is not hypothetical: the token was invalid for two weeks while
-        # every run passed, because no version happened to move.
-        # `npm whoami` fails on a bad token regardless of what is published.
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      - name: Ensure npm >= 11.5.1 for Trusted Publishing OIDC
         run: |
-          # One call, reused. Note this proves the token authenticates, not that
-          # it carries publish rights on this scope — npm has no cheap check for
-          # that. It still separates "nothing to publish" from "cannot publish",
-          # which the version check below cannot do.
-          if ! WHO=$(npm whoami --registry https://registry.npmjs.org 2>&1); then
-            echo "::error::NPM_TOKEN did not authenticate: ${WHO}"
-            echo "If this is a credential failure, note npm answers 404 (not 401)"
-            echo "on a scoped package, so a later publish would look like a"
-            echo "missing package rather than an auth problem."
-            exit 1
+          current_ver="$(npm --version)"
+          if ! node -e 'const [maj,min,pat]=process.argv[1].split(".").map(Number); process.exit(maj>11||(maj===11&&(min>5||(min===5&&pat>=1)))?0:1)' "$current_ver"; then
+            npm install -g npm@latest
           fi
-          echo "npm authenticated as ${WHO}"
-      - name: Build and publish @mcpview/server to npm
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          npm --version
+      - name: Build and publish @mcpview/server to npm (OIDC)
         run: |
           cd packages/server
           deno task build:npm
@@ -111,45 +97,30 @@ jobs:
             exit 0
           fi
           npm publish ./dist-node --dry-run --access public
-          npm publish ./dist-node --access public
+          npm publish ./dist-node --provenance --access public
 
   publish-npm-compose:
     needs: tests
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v7
         with:
           node-version: "22"
-          registry-url: "https://registry.npmjs.org"
       - uses: denoland/setup-deno@v2
         with:
           deno-version: v2.x
-      - name: Verify npm credentials
-        # Runs BEFORE the version check below, deliberately. That check exits 0
-        # when the version is already published — so on a run where nothing needs
-        # publishing, a dead NPM_TOKEN is never exercised and the job goes green.
-        # That is not hypothetical: the token was invalid for two weeks while
-        # every run passed, because no version happened to move.
-        # `npm whoami` fails on a bad token regardless of what is published.
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      - name: Ensure npm >= 11.5.1 for Trusted Publishing OIDC
         run: |
-          # One call, reused. Note this proves the token authenticates, not that
-          # it carries publish rights on this scope — npm has no cheap check for
-          # that. It still separates "nothing to publish" from "cannot publish",
-          # which the version check below cannot do.
-          if ! WHO=$(npm whoami --registry https://registry.npmjs.org 2>&1); then
-            echo "::error::NPM_TOKEN did not authenticate: ${WHO}"
-            echo "If this is a credential failure, note npm answers 404 (not 401)"
-            echo "on a scoped package, so a later publish would look like a"
-            echo "missing package rather than an auth problem."
-            exit 1
+          current_ver="$(npm --version)"
+          if ! node -e 'const [maj,min,pat]=process.argv[1].split(".").map(Number); process.exit(maj>11||(maj===11&&(min>5||(min===5&&pat>=1)))?0:1)' "$current_ver"; then
+            npm install -g npm@latest
           fi
-          echo "npm authenticated as ${WHO}"
-      - name: Build and publish @mcpview/compose to npm
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          npm --version
+      - name: Build and publish @mcpview/compose to npm (OIDC)
         run: |
           cd packages/compose
           deno run -A scripts/build-npm.ts
@@ -168,45 +139,30 @@ jobs:
             echo "Already published: ${PKG_NAME}@${PKG_VERSION} — skipping"
             exit 0
           fi
-          npm publish --access public
+          npm publish --provenance --access public
 
   publish-npm-bridge:
     needs: tests
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v7
         with:
           node-version: "22"
-          registry-url: "https://registry.npmjs.org"
       - uses: denoland/setup-deno@v2
         with:
           deno-version: v2.x
-      - name: Verify npm credentials
-        # Runs BEFORE the version check below, deliberately. That check exits 0
-        # when the version is already published — so on a run where nothing needs
-        # publishing, a dead NPM_TOKEN is never exercised and the job goes green.
-        # That is not hypothetical: the token was invalid for two weeks while
-        # every run passed, because no version happened to move.
-        # `npm whoami` fails on a bad token regardless of what is published.
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      - name: Ensure npm >= 11.5.1 for Trusted Publishing OIDC
         run: |
-          # One call, reused. Note this proves the token authenticates, not that
-          # it carries publish rights on this scope — npm has no cheap check for
-          # that. It still separates "nothing to publish" from "cannot publish",
-          # which the version check below cannot do.
-          if ! WHO=$(npm whoami --registry https://registry.npmjs.org 2>&1); then
-            echo "::error::NPM_TOKEN did not authenticate: ${WHO}"
-            echo "If this is a credential failure, note npm answers 404 (not 401)"
-            echo "on a scoped package, so a later publish would look like a"
-            echo "missing package rather than an auth problem."
-            exit 1
+          current_ver="$(npm --version)"
+          if ! node -e 'const [maj,min,pat]=process.argv[1].split(".").map(Number); process.exit(maj>11||(maj===11&&(min>5||(min===5&&pat>=1)))?0:1)' "$current_ver"; then
+            npm install -g npm@latest
           fi
-          echo "npm authenticated as ${WHO}"
-      - name: Build and publish @mcpview/bridge to npm
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          npm --version
+      - name: Build and publish @mcpview/bridge to npm (OIDC)
         run: |
           cd packages/bridge
           deno run -A scripts/build-npm.ts
@@ -217,18 +173,65 @@ jobs:
             echo "Already published: ${PKG_NAME}@${PKG_VERSION} — skipping"
             exit 0
           fi
-          npm publish --access public
+          npm publish --provenance --access public
+
+  publish-npm-create:
+    needs: tests
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - name: Ensure npm >= 11.5.1 for Trusted Publishing OIDC
+        run: |
+          current_ver="$(npm --version)"
+          if ! node -e 'const [maj,min,pat]=process.argv[1].split(".").map(Number); process.exit(maj>11||(maj===11&&(min>5||(min===5&&pat>=1)))?0:1)' "$current_ver"; then
+            npm install -g npm@latest
+          fi
+          npm --version
+      - name: Build and publish @mcpview/create to npm (OIDC)
+        run: |
+          cd packages/create
+          deno task build:npm
+
+          PACK_DIR=$(mktemp -d)
+          TARBALL_NAME=$(npm pack ./dist-node --pack-destination "$PACK_DIR" --json | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8"))[0].filename')
+          TARBALL="$PACK_DIR/$TARBALL_NAME"
+          for REQUIRED in package/LICENSE package/README.md package/CHANGELOG.md; do
+            tar -tzf "$TARBALL" | grep -Fx "$REQUIRED" >/dev/null
+          done
+
+          cd dist-node
+          PKG_NAME=$(node -p "require('./package.json').name")
+          PKG_VERSION=$(node -p "require('./package.json').version")
+          if npm view "${PKG_NAME}@${PKG_VERSION}" version >/dev/null 2>&1; then
+            echo "Already published: ${PKG_NAME}@${PKG_VERSION} — skipping"
+            exit 0
+          fi
+          npm publish --dry-run --access public
+          npm publish --provenance --access public
 
   publish-npm-aliases:
     # Each alias installs its target from the npm registry during its smoke
-    # test, so the four jobs that publish the six @mcpview/* packages go first.
+    # test, so the jobs that publish the `@mcpview/*` packages go first.
     needs:
       - tests
       - publish-npm-view-family
       - publish-npm-server
       - publish-npm-compose
       - publish-npm-bridge
+      - publish-npm-create
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
     strategy:
       # Aliases are independent of one another: keep going so one failure does
       # not hide the state of the others. max-parallel 1 publishes them in the
@@ -249,35 +252,17 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: "22"
-          registry-url: "https://registry.npmjs.org"
       - uses: denoland/setup-deno@v2
         with:
           deno-version: v2.x
-      - name: Verify npm credentials
-        # Runs BEFORE the version check below, deliberately. That check exits 0
-        # when the version is already published — so on a run where nothing needs
-        # publishing, a dead NPM_TOKEN is never exercised and the job goes green.
-        # That is not hypothetical: the token was invalid for two weeks while
-        # every run passed, because no version happened to move.
-        # `npm whoami` fails on a bad token regardless of what is published.
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      - name: Ensure npm >= 11.5.1 for Trusted Publishing OIDC
         run: |
-          # One call, reused. Note this proves the token authenticates, not that
-          # it carries publish rights on this scope — npm has no cheap check for
-          # that. It still separates "nothing to publish" from "cannot publish",
-          # which the version check below cannot do.
-          if ! WHO=$(npm whoami --registry https://registry.npmjs.org 2>&1); then
-            echo "::error::NPM_TOKEN did not authenticate: ${WHO}"
-            echo "If this is a credential failure, note npm answers 404 (not 401)"
-            echo "on a scoped package, so a later publish would look like a"
-            echo "missing package rather than an auth problem."
-            exit 1
+          current_ver="$(npm --version)"
+          if ! node -e 'const [maj,min,pat]=process.argv[1].split(".").map(Number); process.exit(maj>11||(maj===11&&(min>5||(min===5&&pat>=1)))?0:1)' "$current_ver"; then
+            npm install -g npm@latest
           fi
-          echo "npm authenticated as ${WHO}"
-      - name: Build, verify, and publish the @casys/${{ matrix.alias }} alias to npm
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          npm --version
+      - name: Build, verify, and publish the @casys/${{ matrix.alias }} alias to npm (OIDC)
         run: |
           cd "packages/legacy/${{ matrix.alias }}"
           deno task build:npm
@@ -295,45 +280,30 @@ jobs:
             exit 0
           fi
           npm publish ./dist-node --dry-run --access public
-          npm publish ./dist-node --access public
+          npm publish ./dist-node --provenance --access public
 
   publish-npm-view-family:
     needs: tests
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v7
         with:
           node-version: "22"
-          registry-url: "https://registry.npmjs.org"
       - uses: denoland/setup-deno@v2
         with:
           deno-version: v2.x
-      - name: Verify npm credentials
-        # Runs BEFORE the version check below, deliberately. That check exits 0
-        # when the version is already published — so on a run where nothing needs
-        # publishing, a dead NPM_TOKEN is never exercised and the job goes green.
-        # That is not hypothetical: the token was invalid for two weeks while
-        # every run passed, because no version happened to move.
-        # `npm whoami` fails on a bad token regardless of what is published.
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      - name: Ensure npm >= 11.5.1 for Trusted Publishing OIDC
         run: |
-          # One call, reused. Note this proves the token authenticates, not that
-          # it carries publish rights on this scope — npm has no cheap check for
-          # that. It still separates "nothing to publish" from "cannot publish",
-          # which the version check below cannot do.
-          if ! WHO=$(npm whoami --registry https://registry.npmjs.org 2>&1); then
-            echo "::error::NPM_TOKEN did not authenticate: ${WHO}"
-            echo "If this is a credential failure, note npm answers 404 (not 401)"
-            echo "on a scoped package, so a later publish would look like a"
-            echo "missing package rather than an auth problem."
-            exit 1
+          current_ver="$(npm --version)"
+          if ! node -e 'const [maj,min,pat]=process.argv[1].split(".").map(Number); process.exit(maj>11||(maj===11&&(min>5||(min===5&&pat>=1)))?0:1)' "$current_ver"; then
+            npm install -g npm@latest
           fi
-          echo "npm authenticated as ${WHO}"
-      - name: Build, verify, and publish the view package family
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          npm --version
+      - name: Build, verify, and publish the view package family (OIDC)
         run: |
           (cd packages/view-contracts && deno task build:npm)
           (cd packages/view && deno task build:npm)
@@ -527,7 +497,7 @@ jobs:
               echo "Already published: ${PKG_NAME}@${PKG_VERSION} — skipping"
             else
               npm publish "$PACKAGE_DIR" --dry-run --access public
-              npm publish "$PACKAGE_DIR" --access public
+              npm publish "$PACKAGE_DIR" --provenance --access public
             fi
           }
 
@@ -545,6 +515,7 @@ jobs:
       - publish-npm-server
       - publish-npm-compose
       - publish-npm-bridge
+      - publish-npm-create
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -573,6 +544,8 @@ jobs:
         run: cd packages/compose && deno publish
       - name: Publish @mcpview/bridge to JSR
         run: cd packages/bridge && deno publish
+      - name: Publish @mcpview/create to JSR
+        run: cd packages/create && deno publish
 
   publish-jsr-aliases:
     # The aliases depend on the six packages above (published to JSR in the
