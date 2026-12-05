@@ -6,7 +6,7 @@ import {
 } from "../../../src/code-mode/board.ts";
 import { getLayoutCss } from "../../../src/host/renderer/css/layouts.ts";
 import { mountCad } from "./cad.ts";
-import { composeResult, type Panel, record, stackedLayout } from "./panels.ts";
+import { composeResult, type Panel, panelWidths, record, stackedLayout } from "./panels.ts";
 
 const root = document.querySelector<HTMLElement>("#board")!;
 const layoutStyle = document.createElement("style");
@@ -273,9 +273,8 @@ function render(result: unknown) {
   for (const child of descriptor.children) {
     const panel = { ...record(child.context?.panel), ...record(child.context?.view) } as Panel;
     const section = renderPanel(panel, child.slot, mounted.signal);
-    if (child.supportedWidths?.length) {
-      section.dataset.composeWidths = child.supportedWidths.join(" ");
-    }
+    const widths = panelWidths(child);
+    if (widths) section.dataset.composeWidths = widths;
     board.append(section);
   }
   root.replaceChildren(board);

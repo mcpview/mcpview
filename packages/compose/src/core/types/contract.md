@@ -21,4 +21,5 @@ Define the shared vocabulary for the entire composition pipeline.
 ## Dependency constraints
 
 - Zero imports from other core slices (types is the dependency root).
-- May import only from Deno stdlib or other types files within this folder.
+- May import from other types files within this folder, from `@mcpview/contracts` (widget layouts),
+  and type-only from `@modelcontextprotocol/ext-apps`.

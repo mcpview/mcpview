@@ -45,10 +45,13 @@ export {
 
 export {
   defaultSnippetView,
+  inspectSnippetViews,
   isSnippetViewDeclaration,
   readSnippetViews,
   SNIPPET_VIEWS_META_KEY,
   type SnippetViewDeclaration,
+  type SnippetViewIssue,
+  type SnippetViewsInspection,
   validateSnippetViews,
 } from "./views.ts";
 

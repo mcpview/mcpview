@@ -13,6 +13,7 @@ import type { CompositeUiDescriptor } from "../core/types/descriptor.ts";
 import type { ReadResourceResult } from "@modelcontextprotocol/client";
 import type { ComposedDashboardPanel } from "./host-dashboard-types.ts";
 import type { ComponentSurface } from "../core/types/components.ts";
+import type { WidgetLayout } from "@mcpview/contracts";
 
 // =============================================================================
 // Transport types
@@ -107,6 +108,11 @@ export interface McpToolDeclaration {
   resourceUri?: string;
   /** Widths offered by this tool's viewer in CSS pixels. An empty list disables resizing. */
   supportedWidths?: readonly number[];
+  /**
+   * Widget kind and sizes of this tool's viewer, as `{ "version": 1, "kind": ..., "sizes": [...] }`.
+   * When `supportedWidths` is also set, it must equal the widths of the layout.
+   */
+  layout?: WidgetLayout;
   /**
    * Whether an embedded MCP App may invoke this tool through Compose's host
    * bridge. Omitted means deny: interactive capabilities are opt-in per tool.

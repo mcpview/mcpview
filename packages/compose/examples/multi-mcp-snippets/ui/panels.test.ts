@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { composeResult, PANELS_META } from "./panels.ts";
+import { defineWidgetLayout } from "../../../../view-contracts/mod.ts";
+import { composeResult, PANELS_META, panelWidths } from "./panels.ts";
 
 test("mounted panels preserve the native results and selected receipt order", () => {
   const cad = {
@@ -109,4 +110,13 @@ test("an export without the CAD snapshot and descriptor falls back to its summar
   expect(result.children.map((child) => child.context?.panel)).toMatchObject(
     nativeResults.map((result) => ({ result })),
   );
+});
+
+test("panel widths come from the widget layout or from supportedWidths", () => {
+  const child = { source: "a", resourceUri: "ui://a", slot: 0 };
+  const layout = defineWidgetLayout({ kind: "chart", sizes: ["small", "medium", "large"] });
+  expect(panelWidths({ ...child, layout })).toBe("380 640 960");
+  expect(panelWidths({ ...child, supportedWidths: [320, 380, 640] })).toBe("320 380 640");
+  expect(panelWidths({ ...child, supportedWidths: [] })).toBeUndefined();
+  expect(panelWidths(child)).toBeUndefined();
 });

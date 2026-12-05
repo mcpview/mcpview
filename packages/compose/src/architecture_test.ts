@@ -9,6 +9,7 @@ import * as pkg from "../mod.ts";
 import * as core from "./core/mod.ts";
 import * as sdk from "./sdk/mod.ts";
 import * as host from "./host/mod.ts";
+import * as contracts from "@mcpview/contracts";
 
 async function fileExists(relativePath: string): Promise<boolean> {
   try {
@@ -101,4 +102,24 @@ Deno.test("src architecture - public module structure exports canonical entrypoi
   // Host exports renderer + types
   assert(host !== undefined, "host module failed to load");
   assert(typeof host.renderComposite === "function", "host missing renderComposite");
+});
+
+Deno.test("src architecture - widget layout contracts are re-exported, not redefined", () => {
+  assert(pkg.defineWidgetLayout === contracts.defineWidgetLayout);
+  assert(pkg.WIDGET_SIZE_CONTEXT_KEY === contracts.WIDGET_SIZE_CONTEXT_KEY);
+  assert(pkg.WidgetLayoutError === contracts.WidgetLayoutError);
+  assert(core.defineWidgetLayout === contracts.defineWidgetLayout);
+  assert(core.WIDGET_SIZE_CONTEXT_KEY === "io.mcpview.widget-size/v1");
+  assert(typeof pkg.resolveSupportedWidths === "function");
+  assert(typeof pkg.ComposeError === "function");
+});
+
+Deno.test("src architecture - component extension keys come from contracts", () => {
+  assert(
+    host.CASYS_COMPONENT_CATALOG_CAPABILITY_KEY ===
+      contracts.CASYS_COMPONENT_CATALOG_CAPABILITY_KEY,
+  );
+  assert(host.CASYS_SURFACE_CONTEXT_KEY === contracts.CASYS_SURFACE_CONTEXT_KEY);
+  assert(host.CASYS_COMPONENT_CATALOG_CAPABILITY_KEY === "io.casys.mcp.view-components/v1");
+  assert(host.CASYS_SURFACE_CONTEXT_KEY === "io.casys.mcp.surface/v1");
 });

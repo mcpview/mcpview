@@ -183,9 +183,13 @@ server, both providers, and a single-frame board with a 3D viewer and interactiv
 
 A provider can declare the widget views that render a snippet's result, for example a stability
 verdict stat and a derivatives table for one AVL run. Each view has a name, a `ui://` resource and
-optional `supportedWidths`, which give the panel Compose's resize handle:
+optional sizes: a widget `layout` or `supportedWidths` (see
+[Declared widget layouts](#declared-widget-layouts)). Sizes give the panel Compose's resize handle:
 
 ```ts
+import { defineWidgetLayout } from "@mcpview/compose";
+import { registerSnippetProvider } from "@mcpview/compose/code-mode";
+
 registerSnippetProvider(app, {
   runResourceUri: "ui://avl/stability-verdict",
   snippets: [{
@@ -196,7 +200,7 @@ registerSnippetProvider(app, {
       {
         name: "verdict",
         resourceUri: "ui://avl/stability-verdict",
-        supportedWidths: [280, 420, 640],
+        layout: defineWidgetLayout({ kind: "stat", sizes: ["small", "medium"] }),
       },
       {
         name: "derivatives",
@@ -221,7 +225,14 @@ const table = await api.panel(avl.id, { view: "derivatives", title: "Derivatives
 The `execute` result reports every panel with its `id`, `receiptId`, `title` and chosen `view`, so
 the agent can tell which panel a user refers to. An undeclared view fails with `PANEL_INVALID` and
 the list of declared names. The board keeps a chosen view only when the result declares it, mounts
-it before any `resolveView` adapter, and passes its `supportedWidths` to the resize handle.
+it before any `resolveView` adapter, and passes its `layout` and `supportedWidths` to the panel.
+
+`registerSnippetProvider` validates the views with `@mcpview/contracts` and throws its
+`WidgetLayoutError` (code `WIDGET_VIEW_INVALID`, `WIDGET_VIEW_DUPLICATE_NAME`,
+`WIDGET_VIEWS_TOO_MANY` or `WIDGET_VIEW_WIDTHS_MISMATCH`). On the reading side, `readSnippetViews`
+leaves out the entries of a result that are not valid, and `inspectSnippetViews(result)` also
+returns the issues with the same codes, in declaration order: one per invalid or repeated entry
+among the first 16, then one `WIDGET_VIEWS_TOO_MANY` issue for the entries after the 16th.
 
 The server can declare event ports for each snippet under the provider binding's `events` field. For
 example, use
@@ -439,9 +450,10 @@ content height to the host as the rows change, including during the preview and 
 can also swap by clicking or tapping two handles in sequence. In a tabbed dashboard the handles
 reorder the tabs.
 
-Declare a viewer's supported widths in CSS pixels on its Compose manifest tool, for example
+Declare a viewer's sizes on its Compose manifest tool, either as a widget `layout` (see
+[Declared widget layouts](#declared-widget-layouts)) or as widths in CSS pixels, for example
 `"supportedWidths": [380, 640]`. Programmatic descriptors and local Code Mode view adapters accept
-the same field. Omit it for a viewer that should keep its template size.
+the same fields. Omit both for a viewer that should keep its template size.
 
 Drag the bottom-right corner to preview an allowed width. At the right edge of the screen, pull down
 to reach a wider format. The skeleton reserves the space and neighbors shift sideways or wrap to a
@@ -509,9 +521,61 @@ For a Code Mode board with local renderers, `@mcpview/compose/code-mode/board` e
 `getPanelControlsCss()`, `installPanelMovement(board, signal?)` and
 `installPanelResizing(board, signal?)`. Mark the grid with `data-compose-board` and its direct panel
 elements with `data-compose-panel` and `data-panel-label`. Set `data-compose-widths` to the
-space-separated widths of each resizable local viewer. Place a `button[data-compose-grip]` inside
-each panel. Named layouts identify each panel's grid area with `data-area`. The
+space-separated widths of each resizable local viewer, for example
+`resolveSupportedWidths(child)?.join(" ")`. Place a `button[data-compose-grip]` inside each panel.
+Named layouts identify each panel's grid area with `data-area`. The
 [CAD and print estimate board](./examples/multi-mcp-snippets/ui/main.ts) shows the full setup.
+
+## Declared widget layouts
+
+A viewer declares its widget kind and the sizes it supports with a layout from `@mcpview/contracts`.
+Each kind and size maps to one preset, a width and a maximum height in CSS pixels:
+
+| Kind                        | `small`   | `medium`  | `large`   |
+| --------------------------- | --------- | --------- | --------- |
+| `stat`                      | 380 × 160 | 640 × 160 | 640 × 330 |
+| `table`, `chart`, `diagram` | 380 × 330 | 640 × 330 | 960 × 500 |
+
+```typescript
+import { defineWidgetLayout, resolveSupportedWidths } from "@mcpview/compose";
+
+const layout = defineWidgetLayout({ kind: "chart", sizes: ["small", "large"] });
+// { version: 1, kind: "chart", sizes: ["small", "large"] }
+resolveSupportedWidths({ layout }); // [380, 960]
+```
+
+Compose reads a layout from these declarations. It does not read `_meta.ui.layout` from a tool
+result:
+
+| Where                                             | Field                                         |
+| ------------------------------------------------- | --------------------------------------------- |
+| Collector options (`collect`, `collectFromSdk`)   | `layout`                                      |
+| Runtime manifest tool                             | `"layout": { "version": 1, "kind", "sizes" }` |
+| Code Mode views declared under `io.mcpview/views` | `layout` on each view                         |
+| Local Code Mode view adapter (`resolveView`)      | `layout` on the returned `SnippetPanelView`   |
+
+The layout reaches `CollectedUiResource.layout` in canonical form, and the renderer sets
+`data-compose-widths` to the distinct widths of its presets. In this release a layout changes only
+those widths. Resize stops and height ceilings per preset are not applied yet.
+
+`supportedWidths` alone stays accepted and behaves as before, including widths outside the preset
+grid such as `[380, 580, 820]`. Compose does not deprecate it. A viewer can declare both fields only
+when `supportedWidths` equals the layout widths in ascending order. Otherwise the collector,
+`composeSnippetBoard`, `renderComposite` and `resolveSupportedWidths` throw a `ComposeError` with
+code `WIDGET_LAYOUT_WIDTHS_MISMATCH` and the context `{ field, expected, observed }`, and
+`validateTemplate` reports the called manifest tool, so `composeDashboard` stops before starting any
+server. `field` is a JSON Pointer into the argument, for example `/children/1/supportedWidths` for
+`renderComposite`. An invalid layout throws the `WidgetLayoutError` of `@mcpview/contracts`, with
+its own code.
+
+A view declared under `io.mcpview/views` follows the `@mcpview/contracts` rules instead: when its
+`supportedWidths` differs from its layout widths, `readSnippetViews` leaves the view out
+(`WIDGET_VIEW_WIDTHS_MISMATCH`). The default panel then has no resize widths, and a program that
+picks that view with `api.panel` gets `PANEL_INVALID`. A view whose widths are outside the preset
+grid keeps `supportedWidths` alone.
+
+For MCP Apps hosts other than Compose, `uiMeta({ resourceUri, layout })` writes the layout to the
+tool's `_meta.ui.layout`.
 
 ## Sync Rules
 
@@ -616,13 +680,18 @@ const result = validateComposition(tools, [], [{
 ## Collector API
 
 ```typescript
-import { createCollector } from "@mcpview/compose";
+import { createCollector, defineWidgetLayout } from "@mcpview/compose";
 
 const collector = createCollector();
 
 // Collect from MCP tool results (auto-extracts _meta.ui.resourceUri)
 const resource = collector.collect("tool:name", mcpToolResult, optionalContext);
 // Returns CollectedUiResource | null
+
+// Sizes are declared by the caller, as a widget layout or as widths
+collector.collect("tool:chart", chartResult, undefined, {
+  layout: defineWidgetLayout({ kind: "chart", sizes: ["small", "medium", "large"] }),
+});
 
 collector.getResources(); // All collected resources in slot order
 collector.clear(); // Reset
@@ -814,14 +883,22 @@ acknowledgement; notifications without an `id` receive no response. This follows
 
 **Core errors (`ErrorCode`):**
 
-| Code                    | Description                            |
-| ----------------------- | -------------------------------------- |
-| `ORPHAN_SYNC_REFERENCE` | Sync rule references unknown tool name |
-| `CIRCULAR_SYNC_RULE`    | Sync rule routes to itself             |
-| `INVALID_LAYOUT`        | Invalid layout value                   |
-| `MISSING_RESOURCE_URI`  | Missing resourceUri in UI metadata     |
-| `NO_UI_METADATA`        | Tool result has no UI metadata         |
-| `EMPTY_RESOURCES`       | No resources provided to composer      |
+| Code                            | Description                                                    |
+| ------------------------------- | -------------------------------------------------------------- |
+| `ORPHAN_SYNC_REFERENCE`         | Sync rule references unknown tool name                         |
+| `CIRCULAR_SYNC_RULE`            | Sync rule routes to itself                                     |
+| `INVALID_LAYOUT`                | Invalid board layout value                                     |
+| `MISSING_RESOURCE_URI`          | Missing resourceUri in UI metadata                             |
+| `NO_UI_METADATA`                | Tool result has no UI metadata                                 |
+| `EMPTY_RESOURCES`               | No resources provided to composer                              |
+| `WIDGET_LAYOUT_WIDTHS_MISMATCH` | `supportedWidths` differs from the widths of the widget layout |
+| `INVALID_SUPPORTED_WIDTHS`      | `supportedWidths` is not an array of positive safe integers    |
+
+The collector, `resolveSupportedWidths`, `renderComposite` and `composeSnippetBoard` throw size
+errors as `ComposeError` instances (a `TypeError`) with `code`, `detail`, `context` and `recovery`.
+The context uses the keys `field` (a JSON Pointer), `expected`, `observed` and `reason`
+(`not_an_array` or `not_a_positive_integer` for `INVALID_SUPPORTED_WIDTHS`). Widget layout and
+declared view errors come from `@mcpview/contracts` as `WidgetLayoutError`.
 
 **Code Mode errors (`CodeModeErrorCode`):** see `CODE_MODE_ERROR_CODES` in
 `@mcpview/compose/code-mode`. Messages read `[execute] CODE: detail. Recovery: hint.`

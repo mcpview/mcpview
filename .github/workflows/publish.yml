@@ -12,9 +12,13 @@ name: Publish
 #   contracts -> server -> view -> components -> compose -> bridge -> aliases
 #
 #   npm   view family (contracts -> view -> components, one job so the family
-#         is verified and guarded as a unit), then server installs contracts
-#         from npm for its smoke test. Compose and bridge can run independently.
-#         The alias job needs all four because its smoke tests install from npm.
+#         is verified and guarded as a unit), then server and compose, which
+#         depend on contracts and install it from npm during their builds.
+#         Bridge can run independently. The alias job needs every package job
+#         because its smoke tests install from npm.
+#         The `tests` job also builds compose for npm, before any publication.
+#         A contracts version that compose requires must therefore be published
+#         by an earlier merge: raising both in one merge fails that build.
 #   JSR   one sequential job, in the order above. It waits for every npm job of
 #         the six packages, so a failed content guard stops both registries; the
 #         aliases publish last, in their own job.
@@ -100,7 +104,8 @@ jobs:
           npm publish ./dist-node --provenance --access public
 
   publish-npm-compose:
-    needs: tests
+    # Compose depends on @mcpview/contracts: dnt installs it from npm during the build.
+    needs: [tests, publish-npm-view-family]
     runs-on: ubuntu-latest
     permissions:
       contents: read

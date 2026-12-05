@@ -4,7 +4,8 @@
  * @module collector/collector
  */
 
-import { type CollectedUiResource, isSupportedWidths } from "../types/resources.ts";
+import { parseWidgetLayout, type WidgetLayout } from "@mcpview/contracts";
+import { type CollectedUiResource, readViewerSizes } from "../types/resources.ts";
 import type { ComponentSurface } from "../types/components.ts";
 import { extractUiMeta } from "./extractor.ts";
 
@@ -20,7 +21,16 @@ import { extractUiMeta } from "./extractor.ts";
  * ```
  */
 export interface UiCollector {
-  /** Inspect a tool result and collect any UI resource. Returns the resource or `null`. */
+  /**
+   * Inspect a tool result and collect any UI resource. Returns the resource or `null`.
+   *
+   * Sizes come only from `options`, never from the result. `layout` is parsed with
+   * `parseWidgetLayout` and stored in canonical form. Throws the `WidgetLayoutError` of
+   * `@mcpview/contracts` for an invalid `layout`, and a `ComposeError` (a `TypeError`) with code
+   * `INVALID_SUPPORTED_WIDTHS` for invalid `supportedWidths` or `WIDGET_LAYOUT_WIDTHS_MISMATCH`
+   * when both are set and differ. Error pointers are relative to `options`. A refused resource
+   * takes no slot.
+   */
   collect(
     toolName: string,
     result: unknown,
@@ -29,6 +39,7 @@ export interface UiCollector {
       readonly componentId?: string;
       readonly surface?: ComponentSurface;
       readonly supportedWidths?: readonly number[];
+      readonly layout?: WidgetLayout;
     },
   ): CollectedUiResource | null;
 
@@ -77,9 +88,8 @@ export function createCollector(): UiCollector {
       }
 
       const widths = options?.supportedWidths;
-      if (widths !== undefined && !isSupportedWidths(widths)) {
-        throw new TypeError("supportedWidths must be an array of positive safe integers");
-      }
+      const layout = options?.layout === undefined ? undefined : parseWidgetLayout(options.layout);
+      readViewerSizes({ layout, supportedWidths: widths }, "");
       const resource: CollectedUiResource = {
         ...(options?.componentId === undefined ? {} : { componentId: options.componentId }),
         source: toolName,
@@ -87,6 +97,7 @@ export function createCollector(): UiCollector {
         context,
         ...(options?.surface === undefined ? {} : { surface: options.surface }),
         ...(widths === undefined ? {} : { supportedWidths: [...widths] }),
+        ...(layout === undefined ? {} : { layout }),
         slot: resources.length,
       };
 

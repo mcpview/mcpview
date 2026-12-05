@@ -54,14 +54,15 @@ export interface McpSdkCollector {
    * @param toolName - Name of the tool that produced this result
    * @param result - MCP SDK CallToolResult (or any structurally compatible object)
    * @param context - Optional context data for the UI
-   * @param options - Compose layout options for the resulting viewer
+   * @param options - Sizes of the resulting viewer: `supportedWidths`, a widget `layout`, or both
+   *   when they agree (see `UiCollector.collect`)
    * @returns Collected resource, or `null` if no UI metadata or if result is an error
    */
   collectFromSdk(
     toolName: string,
     result: McpSdkCallToolResult,
     context?: Record<string, unknown>,
-    options?: Pick<CollectedUiResource, "supportedWidths">,
+    options?: Pick<CollectedUiResource, "supportedWidths" | "layout">,
   ): CollectedUiResource | null;
 
   /** Get all collected resources in slot order. */

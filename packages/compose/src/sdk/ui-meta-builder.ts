@@ -9,6 +9,7 @@
  * @module sdk/ui-meta-builder
  */
 
+import { parseWidgetLayout, type WidgetLayout } from "@mcpview/contracts";
 import type { McpUiResourceCsp, McpUiResourcePermissions } from "../core/types/mcp-apps.ts";
 
 /**
@@ -39,6 +40,9 @@ export interface UiMetaUi {
 
   /** Event types this UI accepts (PML extension). */
   accepts?: string[];
+
+  /** Widget kind and sizes this UI supports, for MCP Apps hosts (mcpview extension). */
+  layout?: WidgetLayout;
 }
 
 /**
@@ -78,6 +82,12 @@ export interface UiMetaOptions {
 
   /** Event types this UI accepts (PML extension). */
   accepts?: string[];
+
+  /**
+   * Widget kind and sizes this UI supports (mcpview extension). Build it with
+   * `defineWidgetLayout`. It is validated with `parseWidgetLayout` and written in canonical form.
+   */
+  layout?: WidgetLayout;
 }
 
 /**
@@ -91,11 +101,12 @@ export interface UiMetaResult {
  * Build a typed `_meta` object for an MCP tool definition.
  *
  * Combines standard SEP-1865 UI metadata with PML composition extensions
- * (emits/accepts). Only defined fields are included in the output —
- * undefined optional fields are omitted entirely.
+ * (emits/accepts) and the mcpview widget `layout`. Only defined fields are
+ * included in the output; undefined optional fields are omitted.
  *
  * @param options - UI metadata options
  * @returns Object with `_meta.ui` ready to spread into a tool definition
+ * @throws The `WidgetLayoutError` of `@mcpview/contracts` when `layout` is invalid.
  *
  * @example
  * ```typescript
@@ -122,6 +133,7 @@ export function uiMeta(options: UiMetaOptions): UiMetaResult {
   if (options.prefersBorder !== undefined) ui.prefersBorder = options.prefersBorder;
   if (options.emits !== undefined) ui.emits = options.emits;
   if (options.accepts !== undefined) ui.accepts = options.accepts;
+  if (options.layout !== undefined) ui.layout = parseWidgetLayout(options.layout);
 
   return { _meta: { ui } };
 }

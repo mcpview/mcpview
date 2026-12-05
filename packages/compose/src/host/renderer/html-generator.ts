@@ -5,7 +5,7 @@
  */
 
 import type { CompositeUiDescriptor } from "../../core/types/descriptor.ts";
-import { type CollectedUiResource, isSupportedWidths } from "../../core/types/resources.ts";
+import { type CollectedUiResource, resolveSupportedWidthsAt } from "../../core/types/resources.ts";
 import { isLayoutAreas } from "../../core/types/layout.ts";
 import { getBaseCss } from "./css/base.ts";
 import { getLayoutCss } from "./css/layouts.ts";
@@ -42,6 +42,11 @@ const DEFAULT_IFRAME_SANDBOX = "allow-scripts allow-same-origin";
  *   child `resourceUri` values remain the iframe source and no server proxy
  *   capabilities are advertised.
  * @returns Complete HTML document string
+ * @throws The `WidgetLayoutError` of `@mcpview/contracts` when a child carries an invalid widget
+ *   `layout`, and a `ComposeError` when a child with a `layout` also declares `supportedWidths`
+ *   that are invalid (`INVALID_SUPPORTED_WIDTHS`) or differ from the layout widths
+ *   (`WIDGET_LAYOUT_WIDTHS_MISMATCH`). The error `field` points into the descriptor, such as
+ *   `/children/1/supportedWidths`.
  *
  * @example
  * ```typescript
@@ -57,7 +62,11 @@ export function renderComposite(
   const baseCss = getBaseCss();
   const layoutCss = getLayoutCss(descriptor.layout);
   const slots = resolveRendererSlots(descriptor, options);
-  const bodyContent = generateBodyContent(descriptor, slots);
+  // Resolved for every layout, so an inconsistent child fails the same way in tabs.
+  const widths = descriptor.children.map((child, index) =>
+    resolveSupportedWidthsAt(child, `/children/${index}`)
+  );
+  const bodyContent = generateBodyContent(descriptor, slots, widths);
   const eventBusScript = generateEventBusScript(descriptor, slots);
   const panelScript = descriptor.children.length === 0 ? "" : `
     const board = document.querySelector('[data-compose-board]');
@@ -97,23 +106,24 @@ export function renderComposite(
 function generateBodyContent(
   descriptor: CompositeUiDescriptor,
   slots: ReadonlyMap<number, ResolvedRendererSlotOptions>,
+  widths: readonly (readonly number[] | undefined)[],
 ): string {
   if (descriptor.layout === "tabs") {
     return generateTabsLayout(descriptor, slots);
   }
 
   const layout = isLayoutAreas(descriptor.layout) ? "areas" : descriptor.layout;
-  const panels = descriptor.children.map((child) => {
+  const panels = descriptor.children.map((child, index) => {
     const id = child.componentId ?? child.source;
     const area = layout === "areas"
       ? ` data-area="${escapeAttr(descriptor.areaMap?.[id] ?? id)}"`
       : "";
-    const widths = isSupportedWidths(child.supportedWidths) && child.supportedWidths.length
-      ? ` data-compose-widths="${child.supportedWidths.join(" ")}"`
-      : "";
+    // A widget layout gives its preset widths; otherwise the declared supportedWidths.
+    const declared = widths[index];
+    const widthsAttr = declared?.length ? ` data-compose-widths="${declared.join(" ")}"` : "";
     return `<section class="compose-viewer" data-compose-panel data-compose-panel-id="${
       escapeAttr(id)
-    }" data-panel-label="${escapeAttr(id)}"${area}${widths}>
+    }" data-panel-label="${escapeAttr(id)}"${area}${widthsAttr}>
       ${descriptor.children.length > 1 ? grip(child) : ""}
       ${generateIframe(child, slots.get(child.slot))}
     </section>`;

@@ -8,6 +8,10 @@ npm run build
 npm test
 ```
 
+The board imports the Compose sources of this repository, which import `@mcpview/contracts` by name.
+`workspace-modules.ts` (for the build) and `test-preload.ts` (for the tests) resolve that name to
+`packages/view-contracts`.
+
 The pilot server serves `dist/index.html` at `ui://multi-mcp-snippets/board`. The output embeds its
 script and CSS. It renders the selected receipts from `_meta["io.mcpview/snippet-panels"]` of the
 initial MCP Apps tool result.

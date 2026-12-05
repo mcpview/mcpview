@@ -5,6 +5,7 @@
  */
 
 import { assertEquals } from "@std/assert";
+import { defineWidgetLayout } from "@mcpview/contracts";
 import { createMcpSdkCollector } from "./mcp-sdk.ts";
 import type { McpSdkCallToolResult } from "./mcp-sdk.ts";
 
@@ -59,6 +60,20 @@ Deno.test("createMcpSdkCollector - preserves context", () => {
 
   assertEquals(resource?.context, { key: "value" });
   assertEquals(resource?.supportedWidths, [400, 600]);
+});
+
+Deno.test("createMcpSdkCollector - passes a widget layout to the collector", () => {
+  const collector = createMcpSdkCollector();
+  const layout = defineWidgetLayout({ kind: "diagram", sizes: ["medium", "large"] });
+  const resource = collector.collectFromSdk(
+    "tool",
+    {
+      _meta: { ui: { resourceUri: "ui://test/1" } },
+    },
+    undefined,
+    { layout },
+  );
+  assertEquals(resource?.layout, layout);
 });
 
 Deno.test("createMcpSdkCollector - clear resets state", () => {

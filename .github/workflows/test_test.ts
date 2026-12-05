@@ -87,3 +87,36 @@ Deno.test("chaque publication attend les tests réutilisés depuis le même comm
     );
   }
 });
+
+Deno.test("un paquet qui dépend de contracts publie après lui sur npm et JSR", () => {
+  const publish = workflow("publish");
+  const root = new URL("../../", import.meta.url);
+  const jsrSteps = (publish.jobs["publish-jsr"].steps ?? []).map((step) =>
+    step.run ?? ""
+  );
+  const jsrIndex = (dir: string) =>
+    jsrSteps.findIndex((run) => run === `cd packages/${dir} && deno publish`);
+  const dependents: string[] = [];
+  for (const dir of ["server", "compose", "bridge", "create"]) {
+    const config = JSON.parse(
+      Deno.readTextFileSync(new URL(`packages/${dir}/deno.json`, root)),
+    );
+    if (!("@mcpview/contracts" in (config.imports ?? {}))) continue;
+    dependents.push(dir);
+    const job = publish.jobs[`publish-npm-${dir}`];
+    const needs = typeof job.needs === "string" ? [job.needs] : job.needs ?? [];
+    assert(
+      needs.includes("publish-npm-view-family"),
+      `publish-npm-${dir} peut publier avant @mcpview/contracts`,
+    );
+    assert(
+      jsrIndex(dir) > jsrIndex("view-contracts"),
+      `${dir} publie avant contracts sur JSR`,
+    );
+    assert(jsrIndex("view-contracts") >= 0);
+  }
+  assert(
+    dependents.includes("compose"),
+    "compose dépend de @mcpview/contracts",
+  );
+});

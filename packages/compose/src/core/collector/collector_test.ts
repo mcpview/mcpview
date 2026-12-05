@@ -4,7 +4,9 @@
  * @module collector/collector_test
  */
 
-import { assertEquals, assertThrows } from "@std/assert";
+import { assert, assertEquals, assertThrows } from "@std/assert";
+import { defineWidgetLayout, WidgetLayoutError } from "@mcpview/contracts";
+import { ComposeError, ErrorCode } from "../types/errors.ts";
 import { extractUiMeta } from "./extractor.ts";
 import { createCollector } from "./collector.ts";
 
@@ -121,6 +123,114 @@ Deno.test("createCollector - keeps the viewer's width choices local to its resou
     TypeError,
     "supportedWidths",
   );
+});
+
+Deno.test("createCollector - invalid supportedWidths throw INVALID_SUPPORTED_WIDTHS", () => {
+  const collector = createCollector();
+  const result = { _meta: { ui: { resourceUri: "ui://stock" } } };
+  const error = assertThrows(
+    () => collector.collect("invalid", result, undefined, { supportedWidths: [380, 0] }),
+    ComposeError,
+  );
+  // Still a TypeError, and the former message is kept after the code.
+  assert(error instanceof TypeError);
+  assertEquals(error.code, ErrorCode.INVALID_SUPPORTED_WIDTHS);
+  assertEquals(error.context, {
+    field: "/supportedWidths/1",
+    reason: "not_a_positive_integer",
+    observed: 0,
+  });
+  assertEquals(
+    error.message,
+    "INVALID_SUPPORTED_WIDTHS: supportedWidths must be an array of positive safe integers. " +
+      "Recovery: List positive whole CSS pixel widths, such as [380, 640].",
+  );
+  const notArray = assertThrows(
+    () =>
+      collector.collect("invalid", result, undefined, {
+        supportedWidths: "380" as unknown as number[],
+      }),
+    ComposeError,
+  );
+  assertEquals(notArray.context, {
+    field: "/supportedWidths",
+    reason: "not_an_array",
+    observed: "380",
+  });
+  // Next to a layout, the recovery points at the layout widths.
+  const withLayout = assertThrows(
+    () =>
+      collector.collect("invalid", result, undefined, {
+        layout: defineWidgetLayout({ kind: "chart", sizes: ["small", "large"] }),
+        supportedWidths: [0],
+      }),
+    ComposeError,
+  );
+  assertEquals(withLayout.code, ErrorCode.INVALID_SUPPORTED_WIDTHS);
+  assertEquals(
+    withLayout.recovery,
+    "Remove supportedWidths; the widget layout already gives [380, 960]",
+  );
+  assertEquals(collector.getResources(), [], "a refused resource takes no slot");
+});
+
+Deno.test("createCollector - carries a widget layout in canonical form", () => {
+  const collector = createCollector();
+  const result = { _meta: { ui: { resourceUri: "ui://chart" } } };
+  const panel = collector.collect("chart", result, undefined, {
+    layout: { version: 1, kind: "chart", sizes: ["large", "small"] } as never,
+  });
+  assertEquals(panel?.layout, { version: 1, kind: "chart", sizes: ["small", "large"] });
+  assert(Object.isFrozen(panel?.layout));
+  assertEquals("supportedWidths" in (panel ?? {}), false);
+  const both = collector.collect("both", result, undefined, {
+    layout: defineWidgetLayout({ kind: "stat", sizes: ["small", "medium", "large"] }),
+    supportedWidths: [380, 640],
+  });
+  assertEquals(both?.supportedWidths, [380, 640]);
+  assertEquals(both?.layout?.kind, "stat");
+});
+
+Deno.test("createCollector - never reads sizes from the tool result", () => {
+  const collector = createCollector();
+  const layout = defineWidgetLayout({ kind: "chart", sizes: ["small"] });
+  const panel = collector.collect("chart", {
+    _meta: { ui: { resourceUri: "ui://chart", layout } },
+  });
+  assertEquals(panel?.layout, undefined);
+});
+
+Deno.test("createCollector - layout and supportedWidths that differ throw WIDGET_LAYOUT_WIDTHS_MISMATCH", () => {
+  const collector = createCollector();
+  const result = { _meta: { ui: { resourceUri: "ui://chart" } } };
+  const error = assertThrows(
+    () =>
+      collector.collect("chart", result, undefined, {
+        layout: defineWidgetLayout({ kind: "chart", sizes: ["small", "medium", "large"] }),
+        supportedWidths: [380, 580, 820],
+      }),
+    ComposeError,
+  );
+  assertEquals(error.code, ErrorCode.WIDGET_LAYOUT_WIDTHS_MISMATCH);
+  assertEquals(error.context, {
+    field: "/supportedWidths",
+    expected: [380, 640, 960],
+    observed: [380, 580, 820],
+  });
+  assertEquals(collector.getResources(), [], "a refused resource takes no slot");
+});
+
+Deno.test("createCollector - an invalid layout relays the contracts code", () => {
+  const collector = createCollector();
+  const result = { _meta: { ui: { resourceUri: "ui://chart" } } };
+  const error = assertThrows(
+    () =>
+      collector.collect("chart", result, undefined, {
+        layout: { version: 1, kind: "chart", sizes: [] } as never,
+      }),
+    WidgetLayoutError,
+  );
+  assertEquals(error.code, "WIDGET_LAYOUT_EMPTY_SIZES");
 });
 
 Deno.test("createCollector - returns null for result without UI metadata", () => {
