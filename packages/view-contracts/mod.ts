@@ -4,6 +4,9 @@
  * This entry point is safe in servers, hosts, agents, and App bundles. It has
  * no DOM, MCP Apps runtime, SDK, React, or Preact dependency.
  *
+ * It also holds the tool error contract `mcpview.tool-error/1` and quantity
+ * formatting functions that do not depend on the locale.
+ *
  * @module
  */
 
@@ -93,3 +96,75 @@ export {
   withDeclaredWidgetViews,
 } from "./src/declared-widget-views.ts";
 export type { DeclaredWidgetView } from "./src/declared-widget-views.ts";
+
+export {
+  ANALYSIS_STATUS_JSON_SCHEMA,
+  boundedTail,
+  CANONICAL_TOOL_ERROR_STRUCTURED_CONTENT,
+  clipValue,
+  defineToolErrorCatalog,
+  defineToolWarningCatalog,
+  invalidInputError,
+  isToolError,
+  readAnalysisStatus,
+  readToolError,
+  readToolWarnings,
+  redactPrivatePaths,
+  RESERVED_TOOL_ERRORS,
+  TOOL_CODE_PATTERN,
+  TOOL_CONTEXT_KEY_PATTERN,
+  TOOL_ERROR_CONTRACT_ERROR_CODES,
+  TOOL_ERROR_ENVELOPE_JSON_SCHEMA,
+  TOOL_ERROR_LIMITS,
+  TOOL_ERROR_SCHEMA,
+  TOOL_INPUT_AJV_OPTIONS,
+  TOOL_WARNING_JSON_SCHEMA,
+  ToolError,
+  ToolErrorContractError,
+  toolErrorPayload,
+  toolErrorResult,
+  toolErrorText,
+  withToolErrorEnvelope,
+} from "./src/tool-error.ts";
+export type {
+  AnalysisStatus,
+  ReservedToolErrorCode,
+  SchemaIssue,
+  ToolErrorCatalog,
+  ToolErrorContext,
+  ToolErrorContractErrorCode,
+  ToolErrorContractErrorFields,
+  ToolErrorEffects,
+  ToolErrorFields,
+  ToolErrorJSON,
+  ToolErrorPayload,
+  ToolErrorResult,
+  ToolErrorSpec,
+  ToolWarning,
+  ToolWarningCatalog,
+} from "./src/tool-error.ts";
+
+export {
+  FORMAT_CURRENCIES,
+  FORMAT_DEFAULT_SIG,
+  FORMAT_ERROR_CODES,
+  FORMAT_MAX_DECIMALS,
+  formatCurrency,
+  formatDuration,
+  FormatError,
+  formatExtent,
+  formatFixed,
+  formatQuantity,
+  formatScientific,
+  humanizeLabel,
+} from "./src/format.ts";
+export type {
+  FormatCurrencyCode,
+  FormatDurationOptions,
+  FormatErrorCode,
+  FormatErrorFields,
+  FormatExtentOptions,
+  FormatFixedOptions,
+  FormatQuantityOptions,
+  FormatSig,
+} from "./src/format.ts";

@@ -7,6 +7,15 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-05
+
+### Changed
+
+- Follows `@mcpview/contracts` 0.4.0: both the JSR and npm publications now depend on
+  `@mcpview/contracts@^0.4.0`. Still a deprecated alias that re-exports the new package unchanged;
+  see `packages/view-contracts/CHANGELOG.md` for what 0.4.0 adds (the tool error contract
+  `mcpview.tool-error/1` and quantity formatting).
+
 ## [0.3.0] - 2026-12-05
 
 ### Changed

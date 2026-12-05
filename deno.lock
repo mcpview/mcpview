@@ -712,7 +712,7 @@
       },
       "packages/legacy/mcp-view-contracts": {
         "dependencies": [
-          "jsr:@mcpview/contracts@0.3",
+          "jsr:@mcpview/contracts@0.4",
           "jsr:@std/assert@1"
         ]
       },

@@ -8,6 +8,49 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-05
+
+### Added
+
+- Tool error contract `mcpview.tool-error/1` (`src/tool-error.ts`). `ToolError` and
+  `defineToolErrorCatalog` build planned tool failures with a closed UPPER_SNAKE `code`, a flat
+  `context`, one `recovery`, `retryable` and `effects`. The constructor normalizes sizes (context
+  strings to their last 1024 characters, arrays to 32 items, `message` to 300 and `recovery` to 500
+  characters, shortened keys listed in `truncated`) and throws `ToolErrorContractError`, a
+  `TypeError` with a stable code, on a type fault. `toolErrorPayload`, `toolErrorResult` and
+  `toolErrorText` produce the result; `readToolError`, `readToolWarnings` and `readAnalysisStatus`
+  read it strictly and return `undefined` for any other shape. `invalidInputError` builds
+  `INVALID_INPUT` from ajv errors with `TOOL_INPUT_AJV_OPTIONS`. `RESERVED_TOOL_ERRORS` holds the
+  specs of `INVALID_INPUT`, `UNAVAILABLE`, `CANCELLED`, `BUSY` and `RATE_LIMITED`.
+  `defineToolWarningCatalog`, `clipValue`, `redactPrivatePaths`, `boundedTail`,
+  `withToolErrorEnvelope` and the JSON Schema 2020-12 fragments `TOOL_ERROR_ENVELOPE_JSON_SCHEMA`,
+  `TOOL_WARNING_JSON_SCHEMA` and `ANALYSIS_STATUS_JSON_SCHEMA` complete the set. No new dependency;
+  ajv is typed structurally (`SchemaIssue`).
+- The JSON Schema fragments compile in ajv strict mode. The envelope schema checks the number of
+  facts, the types of the reserved context keys, the form of `reason` and `truncated`, and that
+  `message` and `recovery` are not blank. `withToolErrorEnvelope` returns a new mutable object,
+  moves `$defs` and `definitions` to the wrapper root, keeps an output schema with its own `$id` as
+  is, and refuses any other reference to the root (`reason: "root_pointer_ref"`).
+- `invalidInputError` drops the errors that ajv reports at the target of a local `$ref` written in a
+  `oneOf`, `anyOf` or `not` branch, reads the `required` properties of `$ref` branches, and writes a
+  singular unit for a limit of 1 (`1 item`).
+- `redactPrivatePaths` replaces a path only where its name ends, so `/tmp/a` does not match inside
+  `/tmp/ab` or `/tmp/a.txt`.
+- `defineToolErrorCatalog` recognizes the reserved specs of another copy of the package.
+- Quantity formatting (`src/format.ts`): `formatQuantity`, `formatFixed`, `formatScientific`,
+  `formatDuration`, `formatCurrency`, `formatExtent` and `humanizeLabel`, with `FORMAT_DEFAULT_SIG`
+  (3), `FORMAT_MAX_DECIMALS` (20) and `FORMAT_CURRENCIES`. Output does not depend on the locale:
+  rounding is half up on the shortest decimal form, negatives use the minus sign U+2212, U+202F
+  separates the unit and groups digits, SI prefixes from n to G apply outside [0.1, 1000), and
+  powers of ten are written `× 10ⁿ` with superscript digits. Invalid arguments throw `FormatError`
+  with a code from `FORMAT_ERROR_CODES`, a frozen `context` and a `recovery` string. The context is
+  a `ToolErrorContext`: `field` is a JSON Pointer such as `/options/unit`, `allowed` lists strings,
+  and a long `observed` string is cut as `clipValue` does. `si: true` without a unit is refused
+  (`reason: "si_without_unit"`), options must be plain objects, `formatCurrency` takes a
+  `FormatCurrencyCode` and `formatScientific` takes a `FormatSig`. The expected outputs in
+  `src/fixtures/format-oracle.json` come from the Python reference formatter, built by
+  `scripts/format-oracle/gen_oracle.py`.
+
 ## [0.3.0] - 2026-12-05
 
 ### Added

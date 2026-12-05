@@ -54,6 +54,18 @@ for (const asset of ["README.md", "LICENSE"] as const) {
   await Deno.copyFile(asset, `dist-node/${asset}`);
 }
 
+// dnt adds _dnt.polyfills.js when the source uses a global newer than the ES2022 target, such as
+// Object.hasOwn. That file patches globals in every bundle that imports the package.
+for (const dir of ["dist-node/esm", "dist-node/script"]) {
+  for await (const entry of Deno.readDir(dir)) {
+    if (entry.name.startsWith("_dnt.")) {
+      throw new Error(
+        `[build-npm] dnt emitted ${dir}/${entry.name}; replace the global that needs it`,
+      );
+    }
+  }
+}
+
 const consumer = await Deno.makeTempDir({ prefix: "mcp-view-contracts-smoke-" });
 try {
   const scope = `${consumer}/node_modules/@mcpview`;
@@ -77,6 +89,11 @@ try {
         "if (typeof contracts.readDeclaredViewUri !== 'function') throw new Error('declared view contract missing');",
         "if (contracts.widgetLayoutWidths(contracts.defineWidgetLayout({ kind: 'stat', sizes: ['small', 'medium', 'large'] })).join() !== '380,640') throw new Error('widget layout contract missing');",
         "if (contracts.DECLARED_WIDGET_VIEWS_META_KEY !== 'io.mcpview/views') throw new Error('declared widget views contract missing');",
+        "const toolError = contracts.invalidInputError([{ instancePath: '/width', schemaPath: '#/properties/width/maximum', keyword: 'maximum', params: { comparison: '<=', limit: 3840 }, data: 99999 }]);",
+        "const toolResult = contracts.toolErrorResult('example_tool', toolError);",
+        "if (JSON.stringify(contracts.readToolError(toolResult)) !== JSON.stringify(contracts.CANONICAL_TOOL_ERROR_STRUCTURED_CONTENT.error)) throw new Error('tool error contract missing');",
+        "if (toolResult.content[0].text !== '[example_tool] INVALID_INPUT: Argument /width must be <= 3840. Recovery: Set /width to a value <= 3840 and call again.') throw new Error('tool error text missing');",
+        "if (contracts.formatQuantity(-0.001238, { unit: 'A', si: true }) !== '\\u22121.24\\u202FmA') throw new Error('quantity formatting missing');",
       ].join("\n"),
     ],
   }).output();
