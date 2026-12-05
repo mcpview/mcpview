@@ -7,6 +7,15 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-05
+
+### Changed
+
+- Follows `@mcpview/compose` 0.18.0: both the JSR and npm publications now depend on
+  `@mcpview/compose@^0.18.0`. Still a deprecated alias that re-exports the new package unchanged;
+  see `packages/compose/CHANGELOG.md` for what 0.18.0 brings (widget layouts declared with
+  `@mcpview/contracts` carried through the collector, manifests, Code Mode views and the board).
+
 ## [0.17.0] - 2026-12-03
 
 ### Changed

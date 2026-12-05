@@ -11,9 +11,9 @@ Provides three capabilities:
    automatically skipped.
 
 2. **`uiMeta()` builder** — Typed helper for declaring `_meta.ui` with PML extensions
-   (`emits`/`accepts`) on top of standard SEP-1865 fields (`resourceUri`, `visibility`, `csp`,
-   `permissions`, `domain`, `prefersBorder`). Returns an object ready to spread into a tool
-   definition.
+   (`emits`/`accepts`) and the mcpview widget `layout` on top of standard SEP-1865 fields
+   (`resourceUri`, `visibility`, `csp`, `permissions`, `domain`, `prefersBorder`). Returns an object
+   ready to spread into a tool definition.
 
 3. **`validateComposition()`** — Takes tool definitions (with `_meta.ui`) and sync rules, returns
    validation issues: orphan emits, orphan accepts, mismatched events/actions, and structural issues
@@ -35,4 +35,5 @@ Provides three capabilities:
   methods would conflate cross-UI routing with standard protocol semantics. A dedicated method keeps
   both protocols independent — no interference, no ambiguity on the receiving end.
 
-- **Zero-dependency**: only imports from `../core/`. Pure functions, no I/O.
+- **Few dependencies**: imports from `../core/` and the dependency-free `@mcpview/contracts` (widget
+  layouts). Pure functions, no I/O.

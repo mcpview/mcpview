@@ -4,7 +4,8 @@
  * @module sdk/ui-meta-builder_test
  */
 
-import { assertEquals, assertExists } from "@std/assert";
+import { assert, assertEquals, assertExists, assertThrows } from "@std/assert";
+import { defineWidgetLayout, WidgetLayoutError } from "@mcpview/contracts";
 import { uiMeta } from "./ui-meta-builder.ts";
 
 // --- Basic shape ---
@@ -127,4 +128,39 @@ Deno.test("uiMeta - empty emits/accepts are preserved", () => {
 
   assertEquals(result._meta.ui.emits, []);
   assertEquals(result._meta.ui.accepts, []);
+});
+
+// --- Widget layout (mcpview extension) ---
+
+Deno.test("uiMeta - writes the widget layout in canonical form", () => {
+  const result = uiMeta({
+    resourceUri: "ui://erp/sales",
+    layout: { version: 1, kind: "chart", sizes: ["large", "small"] } as never,
+  });
+  assertEquals(result._meta.ui.layout, { version: 1, kind: "chart", sizes: ["small", "large"] });
+  assert(Object.isFrozen(result._meta.ui.layout));
+  assertEquals(
+    uiMeta({
+      resourceUri: "ui://erp/sales",
+      layout: defineWidgetLayout({ kind: "stat", sizes: ["small"] }),
+    })
+      ._meta.ui.layout,
+    { version: 1, kind: "stat", sizes: ["small"] },
+  );
+});
+
+Deno.test("uiMeta - omits layout when not given", () => {
+  assertEquals("layout" in uiMeta({ resourceUri: "ui://erp/sales" })._meta.ui, false);
+});
+
+Deno.test("uiMeta - an invalid layout throws the contracts error", () => {
+  const error = assertThrows(
+    () =>
+      uiMeta({
+        resourceUri: "ui://erp/sales",
+        layout: { version: 1, kind: "chart", sizes: ["small", "small"] } as never,
+      }),
+    WidgetLayoutError,
+  );
+  assertEquals(error.code, "WIDGET_LAYOUT_DUPLICATE_SIZE");
 });

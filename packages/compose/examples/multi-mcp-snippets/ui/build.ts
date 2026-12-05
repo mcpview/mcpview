@@ -1,3 +1,5 @@
+import { workspaceModules } from "./workspace-modules.ts";
+
 const [css, shell, bundle] = await Promise.all([
   Bun.file(new URL("./style.css", import.meta.url)).text(),
   Bun.file(new URL("./index.html", import.meta.url)).text(),
@@ -5,6 +7,7 @@ const [css, shell, bundle] = await Promise.all([
     entrypoints: [new URL("./main.ts", import.meta.url).pathname],
     target: "browser",
     minify: true,
+    plugins: [workspaceModules],
   }),
 ]);
 if (!bundle.success) {

@@ -56,9 +56,21 @@ export type {
   ValidationResult,
   ViewComponentDescriptor,
   ViewComponentEventPorts,
+  ViewerSizeDeclaration,
+} from "./src/core/types/mod.ts";
+export type { ComposeErrorFields } from "./src/core/types/mod.ts";
+
+export {
+  ComposeError,
+  ErrorCode,
+  isValidLayout,
+  resolveSupportedWidths,
+  UI_LAYOUT_PRESETS,
 } from "./src/core/types/mod.ts";
 
-export { ErrorCode, isValidLayout, UI_LAYOUT_PRESETS } from "./src/core/types/mod.ts";
+// Widget layouts, from @mcpview/contracts
+export type { WidgetLayout } from "@mcpview/contracts";
+export { defineWidgetLayout, WIDGET_SIZE_CONTEXT_KEY, WidgetLayoutError } from "@mcpview/contracts";
 
 export { createCollector, extractUiMeta } from "./src/core/collector/mod.ts";
 export type { UiCollector } from "./src/core/collector/mod.ts";

@@ -5,6 +5,90 @@ documented in this file.
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-05
+
+Compose now reads and carries the widget layout of each viewer, as defined by `@mcpview/contracts`
+0.3.0 (`{ version: 1, kind, sizes }`). Rendering does not change in this release: a layout only
+gives the panel its resize widths. Resize stops and height ceilings per preset are not applied yet.
+Viewers that declare only `supportedWidths` behave as in 0.17.0.
+
+### Added
+
+- Dependency on `@mcpview/contracts@^0.3.0` (JSR and npm). The npm job of the publish workflow now
+  waits for the view family job, which publishes contracts.
+- `layout?: WidgetLayout` on `CollectedUiResource`, on the collector options (`collect` and
+  `collectFromSdk`), on `McpToolDeclaration` (manifests), on `SnippetPanelView` (local Code Mode
+  view adapters) and on `SnippetViewDeclaration` (views declared under `io.mcpview/views`). The
+  collector parses it with `parseWidgetLayout` and stores it in canonical form. `composeDashboard`
+  passes the manifest tool's layout to its panel, and `composeSnippetBoard` takes the layout from
+  the same declaration as the widths: the chosen view, else the adapter, else the default view.
+- `uiMeta({ layout })` writes the layout to `_meta.ui.layout`, for MCP Apps hosts that read tool
+  metadata. Compose itself does not read sizes from tool results, as for `supportedWidths`.
+- `resolveSupportedWidths({ layout, supportedWidths })`: the widths a viewer offers. With a layout,
+  the distinct widths of its presets (`widgetLayoutWidths`); without one, `supportedWidths`. The
+  renderer derives `data-compose-widths` from it.
+- `ComposeError` (`code`, `detail`, `context`, `recovery`, `toJSON()`, a `TypeError`) and two codes:
+  - `ErrorCode.WIDGET_LAYOUT_WIDTHS_MISMATCH`: a viewer declares both a layout and
+    `supportedWidths`, and the widths differ. The collector, `composeSnippetBoard`,
+    `renderComposite` and `resolveSupportedWidths` throw it. Context: `field`, `expected` (layout
+    widths), `observed` (declared widths).
+  - `ErrorCode.INVALID_SUPPORTED_WIDTHS`: `supportedWidths` is not an array of positive safe
+    integers. The collector throws it, and so do the functions above when the widths stand next to a
+    layout. Context: `field`, `reason` (`not_an_array` or `not_a_positive_integer`), and `observed`
+    for a JSON scalar.
+  - `field` is a JSON Pointer into the argument: `/supportedWidths` for the collector options and
+    `resolveSupportedWidths`, `/children/<i>/supportedWidths` for `renderComposite`. For an adapter
+    view, `composeSnippetBoard` names the panel in `detail`.
+  - `validateManifest` reports the mismatch as
+    `tools[i].supportedWidths: WIDGET_LAYOUT_WIDTHS_MISMATCH: ...` and an invalid layout as
+    `tools[i].layout: <contracts code>: ...`. `validateTemplate` reports the same issues for each
+    called tool that declares a layout, so `composeDashboard` refuses a manifest built in code
+    before starting any server (`TEMPLATE_PARSE_ERROR`).
+- `inspectSnippetViews(result)` returns `{ views, issues }`: the views `readSnippetViews` keeps, and
+  the issues (`code`, `context`, `recovery`) in declaration order: one per invalid or repeated entry
+  among the first 16 (`WIDGET_VIEW_INVALID`, `WIDGET_VIEW_WIDTHS_MISMATCH`,
+  `WIDGET_VIEW_DUPLICATE_NAME`), then one `WIDGET_VIEWS_TOO_MANY` issue for the entries after the
+  16th. Types `SnippetViewIssue` and `SnippetViewsInspection`.
+- Re-exports from `@mcpview/contracts` on the root and `./core` entry points: `WidgetLayout`,
+  `defineWidgetLayout`, `WIDGET_SIZE_CONTEXT_KEY` and `WidgetLayoutError`.
+
+### Changed
+
+- `validateSnippetViews`, `readSnippetViews` and `isSnippetViewDeclaration` delegate to the declared
+  views readers of `@mcpview/contracts`.
+  - `validateSnippetViews` (and so `registerSnippetProvider`) throws `WidgetLayoutError` instead of
+    a plain `TypeError`. It is still a `TypeError`; the message now starts with a code such as
+    `WIDGET_VIEW_DUPLICATE_NAME` or `WIDGET_VIEWS_TOO_MANY` instead of the former prose.
+  - `readSnippetViews` still leaves out invalid entries, entries after the 16th and repeated names
+    without throwing, because a result comes from another server. Use `inspectSnippetViews` to see
+    what was left out.
+  - A view whose `layout` is invalid, or whose `supportedWidths` differs from its layout widths, is
+    now invalid. Before 0.18.0 Compose ignored the `layout` field.
+  - Returned declarations are now frozen. As before, they keep only the known fields (`name`,
+    `resourceUri`, `title`, `layout`, `supportedWidths`).
+- `SnippetViewDeclaration` is now derived from `DeclaredWidgetView` of `@mcpview/contracts`. Its
+  `resourceUri` stays typed `string`, so existing declarations still compile. Its `supportedWidths`
+  is declared in Compose and is not deprecated, unlike `DeclaredWidgetView.supportedWidths` in
+  contracts.
+- The collector throws `ComposeError` with code `INVALID_SUPPORTED_WIDTHS` for invalid
+  `supportedWidths`, instead of a plain `TypeError`. It is still a `TypeError`, and the former
+  message follows the code:
+  `INVALID_SUPPORTED_WIDTHS: supportedWidths must be an array of positive
+  safe integers. Recovery: ...`.
+  This also applies to the views that `composeSnippetBoard` gets from `resolveView`.
+- `parseManifest` returns tool layouts in canonical form. A manifest without layouts is returned as
+  parsed.
+- `CASYS_COMPONENT_CATALOG_CAPABILITY_KEY` and `CASYS_SURFACE_CONTEXT_KEY` (`./host`) are
+  re-exported from `@mcpview/contracts` instead of being defined twice. Values are unchanged.
+- The CAD and print estimate example (`examples/multi-mcp-snippets/ui`) reads each panel's widths
+  with `resolveSupportedWidths`, so a view with only a layout gets its widths. Its Bun build and
+  tests resolve `@mcpview/contracts` to the repository sources.
+
+### Deprecated
+
+- `SNIPPET_VIEWS_META_KEY`: import `DECLARED_WIDGET_VIEWS_META_KEY` from `@mcpview/contracts`. The
+  value is the same (`io.mcpview/views`).
+
 ## [0.17.0] - 2026-12-03
 
 ### Added

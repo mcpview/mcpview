@@ -8,6 +8,7 @@
  */
 
 import { assertEquals, assertStringIncludes } from "@std/assert";
+import { defineWidgetLayout } from "@mcpview/contracts";
 import { parseManifest } from "../../src/runtime/manifest.ts";
 import { loadTemplate } from "../../src/runtime/template.ts";
 import { composeDashboard } from "../../src/runtime/compose.ts";
@@ -44,6 +45,8 @@ Deno.test({
     const manifests = await loadAllManifests();
     const template = await loadTemplate(`${STUBS_DIR}templates/filter-chart.yaml`);
     manifests.get("stub-chart")!.tools[0].supportedWidths = [380, 760];
+    const filterLayout = defineWidgetLayout({ kind: "table", sizes: ["small", "medium"] });
+    manifests.get("stub-filter")!.tools[0].layout = filterLayout;
 
     const result = await composeDashboard({ template, manifests });
 
@@ -53,6 +56,12 @@ Deno.test({
       undefined,
       [380, 760],
     ]);
+    assertEquals(result.descriptor.children.map((child) => child.layout), [
+      filterLayout,
+      undefined,
+    ]);
+    assertStringIncludes(result.html, 'data-compose-widths="380 640"');
+    assertStringIncludes(result.html, 'data-compose-widths="380 760"');
     assertEquals(result.descriptor.sync.length, 1);
     assertEquals(
       result.descriptor.children.map((child) => [child.componentId, child.slot]),

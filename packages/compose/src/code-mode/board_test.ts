@@ -1,4 +1,6 @@
-import { assertEquals, assertStrictEquals } from "@std/assert";
+import { assertEquals, assertStrictEquals, assertThrows } from "@std/assert";
+import { defineWidgetLayout } from "@mcpview/contracts";
+import { ComposeError, ErrorCode } from "../core/types/errors.ts";
 import {
   composeSnippetBoard,
   emitSnippetBoardEvent,
@@ -89,6 +91,71 @@ Deno.test("a board can mount a local adapter for a data-only provider alongside 
   assertEquals(first.context?.view, { units: "s" });
   assertEquals(first.surface, surface);
   assertEquals(board.children.map((child) => child.supportedWidths), [[320, 520], undefined]);
+});
+
+Deno.test("a board carries the widget layout of a local adapter", () => {
+  const layout = defineWidgetLayout({ kind: "table", sizes: ["small", "medium"] });
+  const stats = { ...invoice("stats", "metrics"), result: { structuredContent: { seconds: 12 } } };
+  const board = composeSnippetBoard(envelope([stats, invoice("native")]), {
+    resolveView: (panel) =>
+      panel.provider === "metrics" ? { resourceUri: "ui://board/stats", layout } : undefined,
+  });
+  assertEquals(board.children.map((child) => child.layout), [layout, undefined]);
+  assertEquals(board.children.map((child) => child.supportedWidths), [undefined, undefined]);
+});
+
+Deno.test("a board refuses an adapter whose widths differ from its layout", () => {
+  const stats = { ...invoice("stats", "metrics"), result: { structuredContent: { seconds: 12 } } };
+  const error = assertThrows(
+    () =>
+      composeSnippetBoard(envelope([stats]), {
+        resolveView: () => ({
+          resourceUri: "ui://board/stats",
+          layout: defineWidgetLayout({ kind: "table", sizes: ["small", "medium"] }),
+          supportedWidths: [320, 520],
+        }),
+      }),
+    ComposeError,
+  );
+  assertEquals(error.code, ErrorCode.WIDGET_LAYOUT_WIDTHS_MISMATCH);
+  assertEquals(error.context, {
+    field: "/supportedWidths",
+    expected: [380, 640],
+    observed: [320, 520],
+  });
+  // The detail names the panel whose adapter view is refused.
+  assertEquals(
+    error.detail,
+    'In the view resolveView returned for panel "stats", supportedWidths differs from the ' +
+      "widths of the widget layout",
+  );
+});
+
+Deno.test("a board refuses an adapter with invalid widths and names the panel", () => {
+  const stats = { ...invoice("stats", "metrics"), result: { structuredContent: { seconds: 12 } } };
+  const error = assertThrows(
+    () =>
+      composeSnippetBoard(envelope([invoice("native"), stats]), {
+        resolveView: (panel) =>
+          panel.provider === "metrics"
+            ? { resourceUri: "ui://board/stats", supportedWidths: [320, 0] }
+            : undefined,
+      }),
+    ComposeError,
+  );
+  // A TypeError, as in 0.17.0, now with a code.
+  assertEquals(error instanceof TypeError, true);
+  assertEquals(error.code, ErrorCode.INVALID_SUPPORTED_WIDTHS);
+  assertEquals(error.context, {
+    field: "/supportedWidths/1",
+    reason: "not_a_positive_integer",
+    observed: 0,
+  });
+  assertEquals(
+    error.detail,
+    'In the view resolveView returned for panel "stats", supportedWidths must be an array of ' +
+      "positive safe integers",
+  );
 });
 
 Deno.test("a board routes declared events between its mounted receipt IDs", () => {

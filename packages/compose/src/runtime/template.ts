@@ -14,12 +14,15 @@ import type { DashboardTemplate, McpManifest, TemplateSource, TemplateToolCall }
 import { RuntimeErrorCode } from "./types.ts";
 import type { RuntimeError } from "./types.ts";
 import { isValidLayout } from "../core/types/layout.ts";
+import { toolLayoutIssue } from "./manifest.ts";
 
 /**
  * Validate a template against available manifests.
  *
  * Checks that each source references an existing manifest
- * and each tool call references a tool in that manifest.
+ * and each tool call references a tool in that manifest. A called tool that declares a widget
+ * `layout` must declare a valid one, with `supportedWidths` absent or equal to the layout widths,
+ * so that `composeDashboard` refuses it before starting any server.
  *
  * @example
  * ```typescript
@@ -56,17 +59,24 @@ export function validateTemplate(
         continue;
       }
 
-      const toolNames = new Set(manifest.tools.map((t) => t.name));
+      // The first tool with a name wins, as in composeDashboard.
+      const tools = new Map<string, McpManifest["tools"][number]>();
+      for (const tool of manifest.tools) if (!tools.has(tool.name)) tools.set(tool.name, tool);
       const occurrences = new Map<string, number>();
       for (const call of source.calls) {
         occurrences.set(call.tool, (occurrences.get(call.tool) ?? 0) + 1);
       }
       for (let j = 0; j < source.calls.length; j++) {
         const call = source.calls[j];
-        if (!toolNames.has(call.tool)) {
+        const tool = tools.get(call.tool);
+        if (!tool) {
           errors.push(
             `sources[${i}].calls[${j}].tool "${call.tool}" not found in manifest "${source.manifest}"`,
           );
+        } else {
+          // Tools that declare only supportedWidths are checked when collected, as before 0.18.0.
+          const issue = toolLayoutIssue(tool);
+          if (issue) errors.push(`sources[${i}].calls[${j}].tool "${call.tool}": ${issue}`);
         }
         if ((occurrences.get(call.tool) ?? 0) > 1 && !call.id) {
           errors.push(

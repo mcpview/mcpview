@@ -1,0 +1,3 @@
+[test]
+# Resolves @mcpview/contracts to the repository sources (see workspace-modules.ts).
+preload = ["./test-preload.ts"]
