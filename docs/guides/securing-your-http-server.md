@@ -131,6 +131,40 @@ and `scopes` come from its signed claims.
 configured. Use it in production so a misconfiguration fails loudly at startup
 instead of silently exposing every tool.
 
+## Browser protection: `Host` and `Origin` checks
+
+A web page the user visits can send requests to `http://127.0.0.1:<port>`. A
+"simple" `text/plain` POST needs no CORS preflight, and DNS rebinding makes the
+request same-origin. `startHttp()` and `getFetchHandler()` therefore check two
+headers before every route (including `OPTIONS`, `/health` and custom routes):
+
+- **`Origin`** — always checked, but only when present. Claude Desktop, CLIs and
+  servers send none and need no configuration. A browser origin must be listed
+  in `allowedOrigins` (or `corsOrigins`); otherwise the answer is
+  `403 ORIGIN_NOT_ALLOWED`. On a loopback bind (`hostname: "127.0.0.1"`) or in
+  embedded mode, `http(s)://localhost:*`, `127.0.0.1:*` and `[::1]:*` are
+  accepted by default for local dev tools.
+- **`Host`** — checked when **no auth provider is configured**, because that is
+  the only case DNS rebinding can exploit: a browser never attaches a Bearer
+  token on its own. Accepted by default: `localhost`, `127.0.0.1`, `[::1]` (any
+  port) and the bound `hostname` unless it is `0.0.0.0`/`::`. Other names get
+  `403 HOST_NOT_ALLOWED`; list them in `allowedHosts`. With auth, any name works
+  unless you set `allowedHosts` explicitly.
+
+```typescript
+await server.startHttp({
+  port: 3000,
+  hostname: "0.0.0.0",
+  allowedHosts: ["mcp.lan", "192.168.1.20"], // only needed without auth
+  allowedOrigins: ["https://dashboard.example.com"], // only for browser clients
+});
+```
+
+Both 403 bodies are machine-readable:
+`{ "error": { "code", "message", "context": { "origin" | "host" }, "recovery" } }`.
+`corsOrigins` defaults to the accepted origins; `corsOrigins: "*"` must be
+explicit and is refused at startup without auth (`HttpGuardConfigError`).
+
 ## Per-tool scopes (optional)
 
 If different callers should reach different tools, gate each tool by scope with

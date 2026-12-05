@@ -17,6 +17,8 @@ import {
   createTask,
   exportStateKey,
   generateStateKey,
+  HttpGuardConfigError,
+  type HttpGuardConfigErrorCode,
   McpApp,
   MemoryMrtrReplayStore,
   type MrtrOptions,
@@ -208,4 +210,11 @@ Deno.test("api surface - stop() releases every subsystem's resources", async () 
   await stream.body?.cancel();
 
   await http.shutdown();
+});
+
+Deno.test("api surface - the HTTP guard config error is exported with its codes", () => {
+  const code: HttpGuardConfigErrorCode = "WILDCARD_CORS_WITHOUT_AUTH";
+  const err = new HttpGuardConfigError(code, "m", {}, "r");
+  assertEquals(err.code, code);
+  assertEquals(err.name, "HttpGuardConfigError");
 });
