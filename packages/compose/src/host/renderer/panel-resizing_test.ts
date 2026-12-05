@@ -314,9 +314,9 @@ Deno.test("a fresh board restores requested widths, manual anchors and slot orde
   previous.resize(600);
   const snapshot = capturePanelLayout(previous.root)!;
   assertEquals(snapshot, {
-    version: 1,
+    version: 2,
     order: ["revenue", "stock", "detail", "margin"],
-    widths: [{ panel: "stock", width: 768 }],
+    choices: [{ panel: "stock", width: 768 }],
     placements: [{ panel: "revenue", beside: "stock", side: "below" }],
   });
   const fresh = board();
@@ -331,7 +331,7 @@ Deno.test("a fresh board restores requested widths, manual anchors and slot orde
   assertEquals(capturePanelLayout(fresh.root), snapshot);
   assertStrictEquals(fresh.panels[0].querySelector("iframe"), frame);
   assertEquals(
-    restorePanelLayout(fresh.root, { ...snapshot, widths: [{ panel: "stock", width: 777 }] }),
+    restorePanelLayout(fresh.root, { ...snapshot, choices: [{ panel: "stock", width: 777 }] }),
     false,
   );
   assertEquals(
@@ -451,7 +451,7 @@ Deno.test("shrinking a widened fluid panel restores its natural auto width on dr
   assertEquals(b.list.style.width, "640px");
   assertEquals(b.get.style.gridRow, "1 / span 1");
   assertEquals(b.get.style.width, "528px");
-  assertEquals(capturePanelLayout(b.root)?.widths, [{ panel: "list", width: 640 }]);
+  assertEquals(capturePanelLayout(b.root)?.choices, [{ panel: "list", width: 640 }]);
 
   // Step 2: Drag left -91px from 640px -> snaps cleanly to auto (584px), clearing choice.
   b.pointer(b.list, "pointerdown", 635);
@@ -462,7 +462,7 @@ Deno.test("shrinking a widened fluid panel restores its natural auto width on dr
   assertEquals(b.list.style.width || "", "");
   assertEquals(b.get.style.width || "", "");
   assertEquals(b.root.querySelector('[role="status"]')?.textContent, "List width auto.");
-  assertEquals(capturePanelLayout(b.root)?.widths, []);
+  assertEquals(capturePanelLayout(b.root)?.choices, []);
 
   // Step 3: Commit 640px again, then drag further left past auto/380 midpoint -> 380px.
   b.key(b.list, "ArrowRight");
@@ -477,11 +477,11 @@ Deno.test("shrinking a widened fluid panel restores its natural auto width on dr
 
   // Step 4: Keyboard ArrowRight from 380px returns to auto (584px), then 640px, ArrowLeft -> auto.
   b.key(b.list, "ArrowRight");
-  assertEquals(capturePanelLayout(b.root)?.widths, []);
+  assertEquals(capturePanelLayout(b.root)?.choices, []);
   b.key(b.list, "ArrowRight");
-  assertEquals(capturePanelLayout(b.root)?.widths, [{ panel: "list", width: 640 }]);
+  assertEquals(capturePanelLayout(b.root)?.choices, [{ panel: "list", width: 640 }]);
   b.key(b.list, "ArrowLeft");
-  assertEquals(capturePanelLayout(b.root)?.widths, []);
+  assertEquals(capturePanelLayout(b.root)?.choices, []);
 
   // Step 5: Restoring a committed choice still allows dragging back to auto.
   const fresh = fluidTwoColBoard();
@@ -503,7 +503,7 @@ Deno.test("shrinking a widened fluid panel restores its natural auto width on dr
     "584px",
   );
   fresh.pointer(fresh.list, "pointerup", 544);
-  assertEquals(capturePanelLayout(fresh.root)?.widths, []);
+  assertEquals(capturePanelLayout(fresh.root)?.choices, []);
 
   b.ctrl.abort();
   fresh.ctrl.abort();
@@ -516,6 +516,6 @@ Deno.test("a single declared option keeps its handle after committing so the use
   assertEquals(Boolean(b.grip(b.list)), true);
   b.key(b.list, "ArrowLeft");
   assertEquals(b.list.style.width || "", "");
-  assertEquals(capturePanelLayout(b.root)?.widths, []);
+  assertEquals(capturePanelLayout(b.root)?.choices, []);
   b.ctrl.abort();
 });

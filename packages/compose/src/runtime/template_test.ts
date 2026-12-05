@@ -159,6 +159,58 @@ Deno.test("validateTemplate - invalid layout detected", () => {
   assertEquals(result.errors.some((e) => e.includes("layout")), true);
 });
 
+function manifestWithTools(tools: McpManifest["tools"]): Map<string, McpManifest> {
+  return new Map([["server-a", {
+    name: "server-a",
+    transport: { type: "stdio", command: "test" },
+    tools,
+  }]]);
+}
+
+Deno.test("validateTemplate - reports the widget layout issues of a called tool", () => {
+  const chart = { version: 1, kind: "chart", sizes: ["small", "medium", "large"] } as const;
+  const mismatch = validateTemplate(
+    makeTemplate(),
+    manifestWithTools([{ name: "tool-1", layout: chart, supportedWidths: [380, 580, 820] }]),
+  );
+  assertEquals(mismatch.errors, [
+    'sources[0].calls[0].tool "tool-1": supportedWidths: WIDGET_LAYOUT_WIDTHS_MISMATCH: ' +
+    "supportedWidths differs from the widths of the widget layout. Recovery: Remove " +
+    "supportedWidths; the widget layout already gives [380, 640, 960].",
+  ]);
+  const invalid = validateTemplate(
+    makeTemplate(),
+    manifestWithTools([{ name: "tool-1", layout: { ...chart, kind: "map" } as never }]),
+  );
+  assertEquals(invalid.valid, false);
+  assertEquals(
+    invalid.errors[0].startsWith(
+      'sources[0].calls[0].tool "tool-1": layout: WIDGET_LAYOUT_UNKNOWN_KIND: ',
+    ),
+    true,
+  );
+  assertEquals(
+    validateTemplate(makeTemplate(), manifestWithTools([{ name: "tool-1", layout: chart }])),
+    { valid: true, errors: [] },
+  );
+});
+
+Deno.test("validateTemplate - widths without a layout and uncalled tools are not checked", () => {
+  // Kept as in 0.17.0: a tool that declares only supportedWidths is checked when collected.
+  const result = validateTemplate(
+    makeTemplate(),
+    manifestWithTools([
+      { name: "tool-1", supportedWidths: [0] },
+      {
+        name: "tool-2",
+        layout: { version: 1, kind: "chart", sizes: ["small"] },
+        supportedWidths: [640],
+      },
+    ]),
+  );
+  assertEquals(result, { valid: true, errors: [] });
+});
+
 Deno.test("validateTemplate - malformed component port policies are rejected", () => {
   const manifests = makeManifests({ name: "server-a", tools: ["tool-1"] });
   const template = makeTemplate({

@@ -411,9 +411,9 @@ Deno.test("swapping a widened panel onto a wrapped row-2 neighbor packs row 1 de
     assertEquals(list.style.gridRow, "2 / span 1");
     assertEquals(list.style.marginLeft, "0px");
     assertEquals(capturePanelLayout(container), {
-      version: 1,
+      version: 2,
       order: ["get", "list"],
-      widths: [{ panel: "list", width: 960 }],
+      choices: [{ panel: "list", width: 960 }],
       placements: [],
     });
     ctrl.abort();

@@ -12,7 +12,8 @@ export type { ResolvedSyncRule, UiPortSyncRule, UiSyncRule } from "./sync-rules.
 
 export type { UiOrchestration } from "./orchestration.ts";
 
-export type { CollectedUiResource } from "./resources.ts";
+export type { CollectedUiResource, ViewerSizeDeclaration } from "./resources.ts";
+export { resolveSupportedWidths } from "./resources.ts";
 
 export type {
   AdvertisedComponentCatalog,
@@ -39,5 +40,5 @@ export type {
   McpUiToolMeta,
 } from "./mcp-apps.ts";
 
-export { ErrorCode } from "./errors.ts";
-export type { ValidationIssue, ValidationResult } from "./errors.ts";
+export { ComposeError, ErrorCode } from "./errors.ts";
+export type { ComposeErrorFields, ValidationIssue, ValidationResult } from "./errors.ts";

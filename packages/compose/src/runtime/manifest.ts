@@ -7,7 +7,9 @@
  * @module runtime/manifest
  */
 
-import { isSupportedWidths } from "../core/types/resources.ts";
+import { parseWidgetLayout, type WidgetLayout, WidgetLayoutError } from "@mcpview/contracts";
+import { ComposeError } from "../core/types/errors.ts";
+import { isSupportedWidths, resolveSupportedWidths } from "../core/types/resources.ts";
 import type { McpManifest } from "./types.ts";
 import { RuntimeErrorCode } from "./types.ts";
 import type { RuntimeError } from "./types.ts";
@@ -87,6 +89,9 @@ export function validateManifest(
         errors.push(`tools[${i}].appCallable must be a boolean if provided`);
       } else if (tool.supportedWidths !== undefined && !isSupportedWidths(tool.supportedWidths)) {
         errors.push(`tools[${i}].supportedWidths must be an array of positive safe integers`);
+      } else if (tool.layout !== undefined) {
+        const issue = toolLayoutIssue(tool);
+        if (issue) errors.push(`tools[${i}].${issue}`);
       }
     }
   }
@@ -95,7 +100,30 @@ export function validateManifest(
 }
 
 /**
- * Parse a JSON string into a validated McpManifest.
+ * @internal Check the widget layout of a manifest tool and its agreement with `supportedWidths`.
+ * Returns `<field>: <CODE>: <detail>. Recovery: <recovery>.`, or undefined when the tool declares
+ * no layout or a valid one.
+ */
+export function toolLayoutIssue(
+  tool: { readonly layout?: unknown; readonly supportedWidths?: unknown },
+): string | undefined {
+  if (tool.layout === undefined) return undefined;
+  try {
+    resolveSupportedWidths({
+      layout: tool.layout as WidgetLayout,
+      supportedWidths: tool.supportedWidths as readonly number[] | undefined,
+    });
+    return undefined;
+  } catch (error) {
+    if (error instanceof WidgetLayoutError) return `layout: ${error.message}`;
+    if (error instanceof ComposeError) return `supportedWidths: ${error.message}`;
+    throw error;
+  }
+}
+
+/**
+ * Parse a JSON string into a validated McpManifest. Tool widget layouts are returned in
+ * canonical form (sizes in `small`, `medium`, `large` order); other fields are kept as parsed.
  *
  * @param json - Raw JSON string
  * @param filePath - Optional file path for error messages
@@ -130,7 +158,15 @@ export function parseManifest(json: string, filePath?: string): McpManifest {
     } satisfies RuntimeError;
   }
 
-  return data as McpManifest;
+  const manifest = data as McpManifest;
+  if (!manifest.tools.some((tool) => tool.layout !== undefined)) return manifest;
+  // Validation passed, so each layout parses. Store it in canonical form, as the type promises.
+  return {
+    ...manifest,
+    tools: manifest.tools.map((tool) =>
+      tool.layout === undefined ? tool : { ...tool, layout: parseWidgetLayout(tool.layout) }
+    ),
+  };
 }
 
 /**

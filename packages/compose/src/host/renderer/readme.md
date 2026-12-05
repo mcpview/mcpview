@@ -45,11 +45,37 @@ The generated browser code implements JSON-RPC 2.0 over `postMessage` and:
   (2400 px, advertised as `containerDimensions.maxHeight`). Taller content scrolls inside the
   iframe, and the cap also bounds a viewer that measures its own frame. It logs
   `VIEWER_HEIGHT_CAPPED` once per viewer;
+- caps a viewer with a widget layout at the `maxHeight` of its current preset instead. The preset is
+  the panel's `data-compose-size` when the layout declares it, else the preset nearest the iframe
+  width (the wider one on a tie, the smaller size at a shared width). The host context carries that
+  `maxHeight` in `containerDimensions` and the `io.mcpview.widget-size/v1` key. It reads
+  `data-compose-size` with `getAttribute`. It logs
+  `{ code: "VIEWER_CEILING_REACHED", field: "/children/<i>/layout", observed, limit, unit: "px" }`
+  once per viewer and size, and
+  `{ code: "VIEWER_HEIGHT_INVALID", field: "/children/<i>", reason, observed? }` once per viewer and
+  reason for a height that is not a positive finite number. `field` is a JSON Pointer into the
+  descriptor given to `renderComposite`. On `compose-panel-size-change` from the board it applies
+  the last reported height again and sends `ui/notifications/host-context-changed`;
 - switches the board to intrinsic rows on the first report. A viewer that never reports keeps the
   height of its template track at that moment, and never less than 200 px.
 
 Height sizing and the embedded handshake apply to split, grid, stack and areas layouts. A `tabs`
-layout fills its frame.
+layout fills its frame, and its viewers get no preset ceiling or size key.
+
+## Panel controls
+
+`panel-resizing.js` reads `data-compose-sizes` (the JSON of `widgetLayoutPresets(layout)`) and
+`data-compose-kind` on each panel. With a valid pair, every stop is a preset and the applied size is
+written to `data-compose-size`; a change of applied size dispatches `compose-panel-size-change` on
+the board. An invalid pair logs `{ code: "PANEL_SIZES_INVALID", field, reason }` and the panel keeps
+`data-compose-widths`. `field` is `/children/<i>/layout`, with `/kind` or `/sizes/<j>` appended when
+the kind or the preset at index `<j>` is refused, and `<i>` is the panel's position among the
+board's panels in document order. The function is embedded as source in the standalone host, so its
+helpers live inside it, including copies of `WIDGET_KINDS` and `WIDGET_SIZES` that a test compares
+with `@mcpview/contracts`. Choices are kept in the order the user made them: when two grown panels
+need the same space, the earlier choice keeps it. `panel-snapshot.js` captures version 2 snapshots,
+whose `choices` list keeps that order, and restores versions 1 and 2 through
+`validatePanelLayoutRestore`.
 
 Embedded as an App, the board applies viewer heights at once and offers `ui/initialize` to the
 enclosing host. A host that refuses it (an error reply or another protocol version) is logged as

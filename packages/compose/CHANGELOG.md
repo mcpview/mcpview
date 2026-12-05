@@ -5,6 +5,187 @@ documented in this file.
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-05
+
+The board renders the presets of a widget layout: resize stops, height ceilings and the size host
+context. Layout snapshots move to version 2, which stores sizes. Viewers that declare only
+`supportedWidths`, or no size, render and resize as in 0.18.0.
+
+### Migration
+
+- A server that registers dashboard runs with `BoardLayoutRuns` must declare each panel whose viewer
+  has a widget layout with that layout (`child.layout`), not with its widths
+  (`resolveSupportedWidths(child)`, as the 0.18.0 README showed). The board now saves a size for
+  such a panel, and `stage` refuses a size for a panel declared with widths: it throws
+  `SNAPSHOT_UNSUPPORTED_SIZE` with `reason: "no_widget_layout"`. Panels without a layout keep their
+  widths.
+- `BoardLayoutRuns.open`, `stage`, `selected` and `commitUpdate` now return or pass
+  `PanelLayoutSnapshotV2` instead of the 0.18.0 `PanelLayoutSnapshot` (now the union of both
+  versions). `capturePanelLayout` returns `PanelLayoutSnapshotV2`. Code that reads `widths` from
+  these values reads `choices` instead.
+- `BoardLayoutRuns.stage` throws a refused snapshot as a `ComposeError` (a `TypeError`) with a
+  `SNAPSHOT_*` code, instead of `Error("Invalid layout for this dashboard execution.")`. An invalid
+  revision still throws that `Error`.
+- `BoardLayoutRuns.open` checks the panel declarations before anything else, also without a saved
+  layout. It throws `INVALID_BOARD_PANELS` for a panel ID that is blank, longer than 256 characters
+  or contains a control character (0.18.0 accepted such IDs, but could never restore or stage a
+  layout for them), and `INVALID_SUPPORTED_WIDTHS` for a width that is not a positive safe integer.
+
+### Added
+
+- Panels of viewers with a widget layout get `data-compose-kind` and `data-compose-sizes` (the JSON
+  of `widgetLayoutPresets(layout)`) in the `split`, `grid`, `stack` and area layouts. Tabs do not.
+  The renderer never chooses a size.
+- Resize controls for these panels: every stop is a preset, in size order. Arrow keys, Home and End
+  step through the presets that fit the board, and there is no return to the template width. A
+  pointer stop sits at the preset width and maximum height, so pulling the corner down changes stat
+  `medium` to `large` at 640 px. The skeleton shows the preset width and maximum height, and carries
+  `data-compose-preview-size`. A layout with one size has no handle.
+- `data-compose-size` holds the applied size. On a board too narrow for the chosen size, the largest
+  smaller size that fits is applied, and the attribute is removed when none fits. The board
+  dispatches `compose-panel-size-change` when an applied size changes. The event bus reads the
+  attribute with `getAttribute`.
+- Height ceiling per preset: a viewer with a layout is capped at the `maxHeight` of its preset
+  instead of 2400 px. The first report above it, per viewer and size, logs
+  `{ code: "VIEWER_CEILING_REACHED", field: "/children/<i>/layout", observed, limit, unit: "px" }`.
+  The last reported height is applied again when the size changes.
+- `hostContext` and `ui/notifications/host-context-changed` carry `containerDimensions.maxHeight`
+  from the preset and the `io.mcpview.widget-size/v1` key. Its value is
+  `{ version: 1, kind, size, width, maxHeight }`, as built by `defineWidgetSizeContext`. Before a
+  size is chosen, the size is the preset nearest the viewer width: the wider one on a tie, the
+  smaller size at a shared width.
+- `ui/notifications/size-changed` heights that are not positive finite numbers are ignored. For a
+  viewer with a layout, Compose logs
+  `{ code: "VIEWER_HEIGHT_INVALID", field: "/children/<i>", reason, observed? }` once per viewer and
+  reason (`not_a_number`, `not_finite`, `not_positive`).
+- An invalid `data-compose-sizes` or `data-compose-kind` logs
+  `{ code: "PANEL_SIZES_INVALID", field, reason }` and the panel keeps its widths. `field` is
+  `/children/<i>/layout`, `/children/<i>/layout/kind` or `/children/<i>/layout/sizes/<j>`.
+- In these logs `field` is a JSON Pointer into the descriptor given to `renderComposite`, and `<i>`
+  is the index of the viewer in `descriptor.children`.
+- Gap token `widget` (`UiLayoutGap`): a 10 px gap and padding, the widget gutter
+  (`WIDGET_GUTTER_PX`). Opt-in; the default stays `normal` (8 px).
+- `PanelLayoutSnapshotV2` (`version: 2`, with one ordered `choices` list of `{ panel, width }` and
+  `{ panel, size }` entries), `PanelLayoutSnapshotV1`, `PanelChoice`, `PanelSizeChoice`,
+  `PanelWidthChoice`, `PanelPlacement` and `PANEL_LAYOUT_SNAPSHOT_VERSION` (2).
+  `PanelLayoutSnapshot` is now the union of both versions. The order of `choices` is the order in
+  which the user first resized each panel: when two grown panels need the same space, the earlier
+  choice keeps it, as in version 1.
+- `validatePanelLayoutRestore(snapshot, panels)` checks a snapshot against the board panels
+  (`PanelRestoreTarget`: `{ id, layout?, supportedWidths? }`) and returns a frozen version 2
+  snapshot or `{ ok: false, code, context, recovery }`. Codes, in `PANEL_LAYOUT_RESTORE_CODES`:
+  `SNAPSHOT_INVALID`, `SNAPSHOT_VERSION_UNSUPPORTED`, `SNAPSHOT_UNKNOWN_PANEL`,
+  `SNAPSHOT_UNSUPPORTED_SIZE`. Version 1 is migrated without changing the order of choices: a width
+  on a panel that now declares a layout becomes the size whose preset has that width, the smaller
+  size when two presets share it. For a value no longer declared, `context.expected` names the
+  nearest one (a size for a panel with a layout, with `allowed`); nothing is applied. A snapshot
+  whose panels differ from the board is refused as a whole.
+- `ErrorCode.INVALID_BOARD_PANELS`, thrown by `validatePanelLayoutRestore` and
+  `BoardLayoutRuns.open` for invalid panels. Context: `field`, `reason` (`not_a_list`,
+  `not_an_object`, `invalid_id`, `duplicate_id`), and for `invalid_id` `limit: 256`, `unit: "chars"`
+  and `observed` for an ID of at most 64 characters.
+- `ErrorCode.SNAPSHOT_INVALID`, `SNAPSHOT_VERSION_UNSUPPORTED`, `SNAPSHOT_UNKNOWN_PANEL` and
+  `SNAPSHOT_UNSUPPORTED_SIZE`, thrown by `BoardLayoutRuns.stage` with the context and recovery of
+  `validatePanelLayoutRestore`.
+- `PanelSizeDeclarations`: `BoardLayoutRuns.open` takes declared widths or a widget layout per
+  panel. Pointers in its errors read the map as an object keyed by panel ID: `/<panel ID>/<index>`,
+  with the ID escaped as a JSON Pointer token.
+- The board entry point re-exports the snapshot types, `validatePanelLayoutRestore` and the codes.
+
+### Changed
+
+- `capturePanelLayout` writes version 2. `restorePanelLayout` reads versions 1 and 2 through
+  `validatePanelLayoutRestore`, and still returns a boolean.
+- `BoardLayoutRuns.open`, `stage`, `selected` and `commitUpdate` validate with
+  `validatePanelLayoutRestore` and return or store version 2. A version 1 layout is accepted and
+  migrated. See Migration above.
+- The panel layout controls expose `read()` with `choices`, `layout(panel)`, `widths(panel)` and
+  `restore(choices, placements)`. The internal `supports(panel, width)` is removed.
+
+## [0.18.0] - 2026-12-05
+
+Compose now reads and carries the widget layout of each viewer, as defined by `@mcpview/contracts`
+0.3.0 (`{ version: 1, kind, sizes }`). Rendering does not change in this release: a layout only
+gives the panel its resize widths. Resize stops and height ceilings per preset are not applied yet.
+Viewers that declare only `supportedWidths` behave as in 0.17.0.
+
+### Added
+
+- Dependency on `@mcpview/contracts@^0.3.0` (JSR and npm). The npm job of the publish workflow now
+  waits for the view family job, which publishes contracts.
+- `layout?: WidgetLayout` on `CollectedUiResource`, on the collector options (`collect` and
+  `collectFromSdk`), on `McpToolDeclaration` (manifests), on `SnippetPanelView` (local Code Mode
+  view adapters) and on `SnippetViewDeclaration` (views declared under `io.mcpview/views`). The
+  collector parses it with `parseWidgetLayout` and stores it in canonical form. `composeDashboard`
+  passes the manifest tool's layout to its panel, and `composeSnippetBoard` takes the layout from
+  the same declaration as the widths: the chosen view, else the adapter, else the default view.
+- `uiMeta({ layout })` writes the layout to `_meta.ui.layout`, for MCP Apps hosts that read tool
+  metadata. Compose itself does not read sizes from tool results, as for `supportedWidths`.
+- `resolveSupportedWidths({ layout, supportedWidths })`: the widths a viewer offers. With a layout,
+  the distinct widths of its presets (`widgetLayoutWidths`); without one, `supportedWidths`. The
+  renderer derives `data-compose-widths` from it.
+- `ComposeError` (`code`, `detail`, `context`, `recovery`, `toJSON()`, a `TypeError`) and two codes:
+  - `ErrorCode.WIDGET_LAYOUT_WIDTHS_MISMATCH`: a viewer declares both a layout and
+    `supportedWidths`, and the widths differ. The collector, `composeSnippetBoard`,
+    `renderComposite` and `resolveSupportedWidths` throw it. Context: `field`, `expected` (layout
+    widths), `observed` (declared widths).
+  - `ErrorCode.INVALID_SUPPORTED_WIDTHS`: `supportedWidths` is not an array of positive safe
+    integers. The collector throws it, and so do the functions above when the widths stand next to a
+    layout. Context: `field`, `reason` (`not_an_array` or `not_a_positive_integer`), and `observed`
+    for a JSON scalar.
+  - `field` is a JSON Pointer into the argument: `/supportedWidths` for the collector options and
+    `resolveSupportedWidths`, `/children/<i>/supportedWidths` for `renderComposite`. For an adapter
+    view, `composeSnippetBoard` names the panel in `detail`.
+  - `validateManifest` reports the mismatch as
+    `tools[i].supportedWidths: WIDGET_LAYOUT_WIDTHS_MISMATCH: ...` and an invalid layout as
+    `tools[i].layout: <contracts code>: ...`. `validateTemplate` reports the same issues for each
+    called tool that declares a layout, so `composeDashboard` refuses a manifest built in code
+    before starting any server (`TEMPLATE_PARSE_ERROR`).
+- `inspectSnippetViews(result)` returns `{ views, issues }`: the views `readSnippetViews` keeps, and
+  the issues (`code`, `context`, `recovery`) in declaration order: one per invalid or repeated entry
+  among the first 16 (`WIDGET_VIEW_INVALID`, `WIDGET_VIEW_WIDTHS_MISMATCH`,
+  `WIDGET_VIEW_DUPLICATE_NAME`), then one `WIDGET_VIEWS_TOO_MANY` issue for the entries after the
+  16th. Types `SnippetViewIssue` and `SnippetViewsInspection`.
+- Re-exports from `@mcpview/contracts` on the root and `./core` entry points: `WidgetLayout`,
+  `defineWidgetLayout`, `WIDGET_SIZE_CONTEXT_KEY` and `WidgetLayoutError`.
+
+### Changed
+
+- `validateSnippetViews`, `readSnippetViews` and `isSnippetViewDeclaration` delegate to the declared
+  views readers of `@mcpview/contracts`.
+  - `validateSnippetViews` (and so `registerSnippetProvider`) throws `WidgetLayoutError` instead of
+    a plain `TypeError`. It is still a `TypeError`; the message now starts with a code such as
+    `WIDGET_VIEW_DUPLICATE_NAME` or `WIDGET_VIEWS_TOO_MANY` instead of the former prose.
+  - `readSnippetViews` still leaves out invalid entries, entries after the 16th and repeated names
+    without throwing, because a result comes from another server. Use `inspectSnippetViews` to see
+    what was left out.
+  - A view whose `layout` is invalid, or whose `supportedWidths` differs from its layout widths, is
+    now invalid. Before 0.18.0 Compose ignored the `layout` field.
+  - Returned declarations are now frozen. As before, they keep only the known fields (`name`,
+    `resourceUri`, `title`, `layout`, `supportedWidths`).
+- `SnippetViewDeclaration` is now derived from `DeclaredWidgetView` of `@mcpview/contracts`. Its
+  `resourceUri` stays typed `string`, so existing declarations still compile. Its `supportedWidths`
+  is declared in Compose and is not deprecated, unlike `DeclaredWidgetView.supportedWidths` in
+  contracts.
+- The collector throws `ComposeError` with code `INVALID_SUPPORTED_WIDTHS` for invalid
+  `supportedWidths`, instead of a plain `TypeError`. It is still a `TypeError`, and the former
+  message follows the code:
+  `INVALID_SUPPORTED_WIDTHS: supportedWidths must be an array of positive
+  safe integers. Recovery: ...`.
+  This also applies to the views that `composeSnippetBoard` gets from `resolveView`.
+- `parseManifest` returns tool layouts in canonical form. A manifest without layouts is returned as
+  parsed.
+- `CASYS_COMPONENT_CATALOG_CAPABILITY_KEY` and `CASYS_SURFACE_CONTEXT_KEY` (`./host`) are
+  re-exported from `@mcpview/contracts` instead of being defined twice. Values are unchanged.
+- The CAD and print estimate example (`examples/multi-mcp-snippets/ui`) reads each panel's widths
+  with `resolveSupportedWidths`, so a view with only a layout gets its widths. Its Bun build and
+  tests resolve `@mcpview/contracts` to the repository sources.
+
+### Deprecated
+
+- `SNIPPET_VIEWS_META_KEY`: import `DECLARED_WIDGET_VIEWS_META_KEY` from `@mcpview/contracts`. The
+  value is the same (`io.mcpview/views`).
+
 ## [0.17.0] - 2026-12-03
 
 ### Added

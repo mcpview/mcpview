@@ -23,6 +23,7 @@
 import type { ComposeRequest, ComposeResult } from "./types.ts";
 import type { ComposedDashboardCsp, ComposedDashboardPanel } from "./host-dashboard-types.ts";
 import type { ComponentSurface } from "../core/types/components.ts";
+import type { WidgetLayout } from "@mcpview/contracts";
 import { loadManifests } from "./manifest.ts";
 import {
   injectArgs,
@@ -119,6 +120,7 @@ export async function composeDashboard(
           args?: Record<string, unknown>;
           surface?: ComponentSurface;
           supportedWidths?: readonly number[];
+          layout?: WidgetLayout;
           allowedToolNames: string[];
           allowedTools: typeof allowedTools;
           result?: unknown;
@@ -141,6 +143,7 @@ export async function composeDashboard(
               call.tool,
               call.args,
             );
+            const declared = manifest.tools.find((tool) => tool.name === call.tool);
             outcomes.push({
               componentId,
               qualifiedName,
@@ -148,8 +151,8 @@ export async function composeDashboard(
               toolName: call.tool,
               args: call.args,
               surface: call.surface ?? source.surface,
-              supportedWidths: manifest.tools.find((tool) => tool.name === call.tool)
-                ?.supportedWidths,
+              supportedWidths: declared?.supportedWidths,
+              layout: declared?.layout,
               allowedToolNames,
               allowedTools,
               result,
@@ -186,6 +189,7 @@ export async function composeDashboard(
           componentId: outcome.componentId,
           surface: outcome.surface,
           supportedWidths: outcome.supportedWidths,
+          layout: outcome.layout,
         },
       );
       if (!collected) {

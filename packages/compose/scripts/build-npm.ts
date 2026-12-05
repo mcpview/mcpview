@@ -31,12 +31,25 @@ await emptyDir("./dist-node");
 // external so that its host runtime stays out of the browser and CommonJS bundles.
 const serverEntry = new URL("../../server/mod.ts", import.meta.url).href;
 const snippetsEntry = new URL("../../server/snippets.ts", import.meta.url).href;
+// Contracts stays a separate npm package, with the range declared in deno.json. The build installs
+// it from the npm registry. test.yml runs this build on every pull request and as the `tests` job
+// of publish.yml, before any publication. So publish a contracts version in an earlier merge, then
+// raise this range: in a single merge the build fails because the version is not on npm yet.
+const contractsEntry = new URL("../../view-contracts/mod.ts", import.meta.url).href;
+const contractsRange = denoJson.imports["@mcpview/contracts"]?.replace(
+  "jsr:@mcpview/contracts@",
+  "",
+);
+if (!contractsRange) {
+  throw new Error("[build-npm] packages/compose/deno.json must import @mcpview/contracts");
+}
 const npmImportMap = "./dist-node/.npm-import-map.json";
 await Deno.writeTextFile(
   npmImportMap,
   JSON.stringify({
     imports: {
       ...denoJson.imports,
+      "@mcpview/contracts": contractsEntry,
       "@mcpview/server": serverEntry,
       "@mcpview/server/snippets": snippetsEntry,
     },
@@ -94,6 +107,7 @@ await build({
   test: false,
   importMap: npmImportMap,
   mappings: {
+    [contractsEntry]: { name: "@mcpview/contracts", version: contractsRange },
     [serverEntry]: { name: "@mcpview/server", version: "^0.30.2 || ^0.31.0" },
     [snippetsEntry]: {
       name: "@mcpview/server",
@@ -135,7 +149,8 @@ console.log("\n[build-npm] Done. Output in ./dist-node/");
  * The built package runs a program in each way the README says it does:
  * installed as it is, as ESM and as CommonJS, and from a host bundled into one
  * file that ships its worker entry and the engine's WebAssembly file beside it.
- * A browser-targeted bundle must still build; it is not run here.
+ * A browser-targeted bundle must still build; it is not run here. The root
+ * entry also loads in both formats with its @mcpview/contracts dependency.
  */
 async function smokeTestSandbox(): Promise<void> {
   const distNode = new URL("../dist-node", import.meta.url).pathname;
@@ -217,6 +232,25 @@ async function smokeTestSandbox(): Promise<void> {
       ].join("\n"),
     );
     await node(consumer, "not-started.mjs");
+
+    // The widget layout API comes from @mcpview/contracts, installed as a dependency.
+    const layoutCheck = [
+      'const layout = compose.defineWidgetLayout({ kind: "chart", sizes: ["large", "small"] });',
+      'const widths = compose.resolveSupportedWidths({ layout }).join(" ");',
+      'if (widths !== "380 960") throw new Error("unexpected widths: " + widths);',
+      'if (compose.WIDGET_SIZE_CONTEXT_KEY !== "io.mcpview.widget-size/v1") {',
+      '  throw new Error("missing WIDGET_SIZE_CONTEXT_KEY");',
+      "}",
+    ];
+    await Deno.writeTextFile(
+      `${consumer}/layout.mjs`,
+      ['import * as compose from "@mcpview/compose";', ...layoutCheck].join("\n"),
+    );
+    await Deno.writeTextFile(
+      `${consumer}/layout.cjs`,
+      ['const compose = require("@mcpview/compose");', ...layoutCheck].join("\n"),
+    );
+    for (const file of ["layout.mjs", "layout.cjs"]) await node(consumer, file);
 
     // Same esbuild as the view examples and the components entry test.
     const esbuild = await import("npm:esbuild@^0.24.0");

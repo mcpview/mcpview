@@ -4,9 +4,11 @@
  * @module renderer/renderer_test
  */
 
-import { assertEquals, assertStringIncludes } from "@std/assert";
+import { assertEquals, assertStringIncludes, assertThrows } from "@std/assert";
+import { defineWidgetLayout, widgetLayoutWidths } from "@mcpview/contracts";
 import { renderComposite } from "./html-generator.ts";
 import { buildCompositeUi } from "../../core/composer/composer.ts";
+import { ComposeError, ErrorCode } from "../../core/types/errors.ts";
 import type { CollectedUiResource } from "../../core/types/resources.ts";
 
 // =============================================================================
@@ -109,6 +111,146 @@ Deno.test("renderComposite exposes only the widths declared for that viewer", ()
   assertEquals(sections.length, 2);
   assertStringIncludes(sections[0], 'data-compose-widths="380 640"');
   assertEquals(sections[1].includes("data-compose-widths"), false);
+});
+
+function sectionTags(html: string): string[] {
+  return Array.from(html.matchAll(/<section\b[^>]*>/g), (m) => m[0]);
+}
+
+Deno.test("renderComposite - a widget layout alone sets data-compose-widths to its preset widths", () => {
+  const chart = defineWidgetLayout({ kind: "chart", sizes: ["small", "medium", "large"] });
+  const stat = defineWidgetLayout({ kind: "stat", sizes: ["small", "medium", "large"] });
+  const sections = sectionTags(renderComposite(buildCompositeUi([
+    { source: "chart", resourceUri: "ui://chart", slot: 0, layout: chart },
+    { source: "stat", resourceUri: "ui://stat", slot: 1, layout: stat },
+  ])));
+  assertStringIncludes(
+    sections[0],
+    `data-compose-widths="${widgetLayoutWidths(chart).join(" ")}"`,
+  );
+  assertStringIncludes(sections[0], 'data-compose-widths="380 640 960"');
+  assertStringIncludes(sections[1], 'data-compose-widths="380 640"');
+});
+
+Deno.test("renderComposite - supportedWidths alone renders exactly as before", () => {
+  // Widths declared today by mcp-render views, outside the preset grid.
+  const sections = sectionTags(renderComposite(buildCompositeUi([
+    { source: "a", resourceUri: "ui://a", slot: 0, supportedWidths: [380, 580, 820] },
+    { source: "b", resourceUri: "ui://b", slot: 1, supportedWidths: [360, 540, 780] },
+    { source: "c", resourceUri: "ui://c", slot: 2, supportedWidths: [] },
+    { source: "d", resourceUri: "ui://d", slot: 3, supportedWidths: [0] },
+  ])));
+  assertStringIncludes(sections[0], 'data-compose-widths="380 580 820"');
+  assertStringIncludes(sections[1], 'data-compose-widths="360 540 780"');
+  assertEquals(sections[2].includes("data-compose-widths"), false);
+  assertEquals(sections[3].includes("data-compose-widths"), false);
+});
+
+/** Decoded value of one attribute in a `<section>` tag. */
+function attribute(tag: string, name: string): string | undefined {
+  const match = tag.match(new RegExp(` ${name}="([^"]*)"`));
+  return match?.[1]
+    .replaceAll("&quot;", '"')
+    .replaceAll("&lt;", "<")
+    .replaceAll("&gt;", ">")
+    .replaceAll("&amp;", "&");
+}
+
+Deno.test("renderComposite - a widget layout gives each panel its presets and kind", () => {
+  const chart = defineWidgetLayout({ kind: "chart", sizes: ["small", "large"] });
+  const stat = defineWidgetLayout({ kind: "stat", sizes: ["small", "medium", "large"] });
+  const sections = sectionTags(renderComposite(buildCompositeUi([
+    { source: "chart", resourceUri: "ui://chart", slot: 0, layout: chart },
+    { source: "stat", resourceUri: "ui://stat", slot: 1, layout: stat },
+  ])));
+  assertEquals(JSON.parse(attribute(sections[0], "data-compose-sizes")!), [
+    { size: "small", width: 380, maxHeight: 330 },
+    { size: "large", width: 960, maxHeight: 500 },
+  ]);
+  assertEquals(attribute(sections[0], "data-compose-kind"), "chart");
+  // Stat medium and stat large share the 640 px width: both stay listed.
+  assertEquals(JSON.parse(attribute(sections[1], "data-compose-sizes")!), [
+    { size: "small", width: 380, maxHeight: 160 },
+    { size: "medium", width: 640, maxHeight: 160 },
+    { size: "large", width: 640, maxHeight: 330 },
+  ]);
+  assertEquals(attribute(sections[1], "data-compose-kind"), "stat");
+  // The renderer never chooses a size: the resize controls set data-compose-size.
+  assertEquals(sections.some((tag) => tag.includes("data-compose-size=")), false);
+});
+
+Deno.test("renderComposite - viewers without a widget layout get no preset attributes", () => {
+  for (const layout of ["stack", "split", "grid", "tabs"] as const) {
+    const html = renderComposite(buildCompositeUi([
+      { source: "a", resourceUri: "ui://a", slot: 0, supportedWidths: [380, 580, 820] },
+      { source: "b", resourceUri: "ui://b", slot: 1 },
+    ], { layout }));
+    const markup = html.slice(html.indexOf("<body>"), html.indexOf("<script>"));
+    assertEquals(markup.includes("data-compose-sizes"), false);
+    assertEquals(markup.includes("data-compose-kind"), false);
+    assertEquals(markup.includes("data-compose-size="), false);
+  }
+});
+
+Deno.test("renderComposite - the tabs layout keeps tabs free of preset attributes", () => {
+  const html = renderComposite(buildCompositeUi([
+    {
+      source: "chart",
+      resourceUri: "ui://chart",
+      slot: 0,
+      layout: defineWidgetLayout({ kind: "chart", sizes: ["small", "medium"] }),
+    },
+  ], { layout: "tabs" }));
+  const markup = html.slice(html.indexOf("<body>"), html.indexOf("<script>"));
+  assertEquals(markup.includes("data-compose-sizes"), false);
+  assertEquals(markup.includes("data-compose-kind"), false);
+});
+
+Deno.test("renderComposite - a child whose widths differ from its layout fails in every layout", () => {
+  const children: CollectedUiResource[] = [
+    { componentId: "a-panel", source: "a", resourceUri: "ui://a", slot: 0, supportedWidths: [380] },
+    {
+      componentId: "b-panel",
+      source: "chart",
+      resourceUri: "ui://chart",
+      slot: 1,
+      layout: defineWidgetLayout({ kind: "chart", sizes: ["small", "large"] }),
+      supportedWidths: [380, 640],
+    },
+  ];
+  for (const layout of ["split", "tabs"] as const) {
+    const error = assertThrows(
+      () => renderComposite(buildCompositeUi(children, { layout })),
+      ComposeError,
+    );
+    assertEquals(error.code, ErrorCode.WIDGET_LAYOUT_WIDTHS_MISMATCH);
+    // The pointer names the child of the descriptor.
+    assertEquals(error.context, {
+      field: "/children/1/supportedWidths",
+      expected: [380, 960],
+      observed: [380, 640],
+    });
+  }
+});
+
+Deno.test("renderComposite - invalid widths next to a layout name the child", () => {
+  const error = assertThrows(
+    () =>
+      renderComposite(buildCompositeUi([{
+        source: "chart",
+        resourceUri: "ui://chart",
+        slot: 0,
+        layout: defineWidgetLayout({ kind: "chart", sizes: ["small"] }),
+        supportedWidths: [0],
+      }])),
+    ComposeError,
+  );
+  assertEquals(error.code, ErrorCode.INVALID_SUPPORTED_WIDTHS);
+  assertEquals(error.context, {
+    field: "/children/0/supportedWidths/0",
+    reason: "not_a_positive_integer",
+    observed: 0,
+  });
 });
 
 Deno.test("renderComposite - stack rows accommodate each viewer's natural height", () => {

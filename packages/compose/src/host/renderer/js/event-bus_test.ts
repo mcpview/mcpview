@@ -1,6 +1,13 @@
 /** Tests the generated browser event bus with a small DOM/postMessage harness. */
 
 import { assert, assertEquals } from "@std/assert";
+import {
+  defineWidgetLayout,
+  defineWidgetSizeContext,
+  readWidgetSizeContext,
+  WIDGET_SIZE_CONTEXT_KEY,
+  type WidgetLayout,
+} from "@mcpview/contracts";
 import { buildCompositeUi } from "../../../core/composer/composer.ts";
 import { resolveRendererSlots } from "../html-generator.ts";
 import { generateEventBusScript } from "./event-bus.ts";
@@ -1095,4 +1102,258 @@ Deno.test("the cap warning stays once per viewer across width changes", () => {
   setWidth(640);
   report(0, 2600);
   assertEquals(codes(), ["VIEWER_HEIGHT_CAPPED"]);
+});
+
+// --- Widget presets: ceiling per preset and the host size key ---
+
+interface WidgetViewer extends FakeViewer {
+  /** Like linkedom, and unlike a browser, `dataset` does not follow later attribute changes. */
+  readonly dataset: { composePanelId: string };
+  readonly attributes: Map<string, string>;
+  getAttribute(name: string): string | null;
+}
+
+/** A board of viewers that may declare a widget layout, each in an iframe of the given width. */
+function mountWidgetBoard(children: readonly { layout?: WidgetLayout; width: number }[]) {
+  const listeners = new Map<string, (() => void)[]>();
+  const attributes = new Set<string>();
+  const board = {
+    children: [] as WidgetViewer[],
+    attributes,
+    hasAttribute: (name: string) => attributes.has(name),
+    setAttribute: (name: string) => void attributes.add(name),
+    addEventListener(type: string, listener: () => void) {
+      listeners.set(type, [...(listeners.get(type) ?? []), listener]);
+    },
+    dispatchEvent(event: Event) {
+      for (const listener of listeners.get(event.type) ?? []) listener();
+      return true;
+    },
+  };
+  const widths = children.map((child) => child.width);
+  board.children = children.map((_, slot) => {
+    const properties = new Map<string, string>();
+    const attributes = new Map<string, string>();
+    return {
+      classList: { contains: (name: string) => name === "compose-viewer" },
+      style: {
+        getPropertyValue: (name: string) => properties.get(name) ?? "",
+        setProperty: (name: string, value: string) => void properties.set(name, value),
+        removeProperty: (name: string) => void properties.delete(name),
+      },
+      parentElement: board as unknown as FakeBoard,
+      properties,
+      dataset: { composePanelId: `v${slot}` },
+      attributes,
+      getAttribute: (name: string) => attributes.get(name) ?? null,
+      getBoundingClientRect: () => ({ width: widths[slot], height: 450 }),
+    };
+  });
+  const windows = children.map(() => new FakeChildWindow());
+  const descriptor = buildCompositeUi(
+    children.map((child, slot) => ({
+      source: `v${slot}`,
+      resourceUri: `ui://v${slot}`,
+      slot,
+      ...(child.layout ? { layout: child.layout } : {}),
+    })),
+  );
+  const harness = createHarness(
+    generateEventBusScript(descriptor, resolveRendererSlots(descriptor)),
+    board.children.map((viewer, slot) => ({
+      dataset: { slot: String(slot) },
+      contentWindow: windows[slot],
+      getBoundingClientRect: () => ({ width: widths[slot], height: 450 }),
+      closest: () => viewer,
+    })),
+    () => Promise.reject(new Error("not used")),
+  );
+  const initialize = (slot: number) =>
+    harness.emit(windows[slot], {
+      jsonrpc: "2.0",
+      id: "init",
+      method: "ui/initialize",
+      params: {},
+    });
+  windows.forEach((_, slot) => initialize(slot));
+  /** Host context of the last handshake or change notification sent to a viewer. */
+  function context(slot: number): Record<string, unknown> {
+    const message = windows[slot].posts.at(-1)?.message as {
+      result?: { hostContext: Record<string, unknown> };
+      params?: Record<string, unknown>;
+    };
+    return (message.result?.hostContext ?? message.params)!;
+  }
+  return {
+    board,
+    harness,
+    windows,
+    context,
+    initialize,
+    report(slot: number, params: Record<string, unknown>) {
+      harness.emit(windows[slot], {
+        jsonrpc: "2.0",
+        method: "ui/notifications/size-changed",
+        params,
+      });
+      return board.children[slot].properties.get("--compose-native-height");
+    },
+    /** What the resize controls do: set `data-compose-size`, then announce the change. */
+    choose(slot: number, size: string | undefined) {
+      const { attributes } = board.children[slot];
+      if (size === undefined) attributes.delete("data-compose-size");
+      else attributes.set("data-compose-size", size);
+      board.dispatchEvent(new Event("compose-panel-size-change"));
+    },
+    setWidth(slot: number, width: number) {
+      widths[slot] = width;
+    },
+    warnings: () => harness.warnings,
+  };
+}
+
+const chartLayout = defineWidgetLayout({ kind: "chart", sizes: ["small", "medium", "large"] });
+const statLayout = defineWidgetLayout({ kind: "stat", sizes: ["small", "medium", "large"] });
+
+Deno.test("a widget viewer gets its preset ceiling and size key in the handshake", () => {
+  const { context } = mountWidgetBoard([{ layout: chartLayout, width: 380 }]);
+  const hostContext = context(0);
+  assertEquals(hostContext.containerDimensions, { width: 380, maxHeight: 330 });
+  assertEquals(hostContext[WIDGET_SIZE_CONTEXT_KEY], {
+    version: 1,
+    kind: "chart",
+    size: "small",
+    width: 380,
+    maxHeight: 330,
+  });
+  // The value is exactly what the contracts reader accepts.
+  assertEquals(readWidgetSizeContext(hostContext), defineWidgetSizeContext("chart", "small"));
+});
+
+Deno.test("without a chosen size, the nearest preset width gives the size", () => {
+  const cases: [WidgetLayout, number, string][] = [
+    [chartLayout, 510, "medium"], // Equidistant from 380 and 640: the wider preset.
+    [chartLayout, 900, "large"],
+    [chartLayout, 200, "small"],
+    [statLayout, 640, "medium"], // Stat medium and large share 640 px: the smaller size.
+    [statLayout, 1200, "medium"],
+  ];
+  for (const [layout, width, size] of cases) {
+    const { context } = mountWidgetBoard([{ layout, width }]);
+    assertEquals(
+      (context(0)[WIDGET_SIZE_CONTEXT_KEY] as { size: string }).size,
+      size,
+      `${layout.kind} at ${width} px`,
+    );
+  }
+});
+
+Deno.test("a chart small that reports 400 px is held at 330 px with one ceiling log", () => {
+  const { report, warnings } = mountWidgetBoard([{ layout: chartLayout, width: 380 }]);
+  assertEquals(report(0, { height: 400 }), "330px");
+  assertEquals(report(0, { height: 420 }), "330px");
+  // `field` points to the viewer's layout in the descriptor given to renderComposite.
+  assertEquals(warnings(), [[{
+    code: "VIEWER_CEILING_REACHED",
+    field: "/children/0/layout",
+    observed: 400,
+    limit: 330,
+    unit: "px",
+  }]]);
+  assertEquals(report(0, { height: 300 }), "300px");
+});
+
+Deno.test("stat medium to large keeps 640 px, raises the ceiling and sends the size", () => {
+  const { report, choose, context, windows, warnings } = mountWidgetBoard([
+    { layout: statLayout, width: 640 },
+  ]);
+  assertEquals((context(0)[WIDGET_SIZE_CONTEXT_KEY] as { size: string }).size, "medium");
+  assertEquals(report(0, { height: 300 }), "160px");
+  choose(0, "medium");
+  const posts = windows[0].posts.length;
+  choose(0, "large");
+  assertEquals(windows[0].posts.length, posts + 1);
+  const update = windows[0].posts.at(-1)?.message as Record<string, unknown>;
+  assertEquals(update.method, "ui/notifications/host-context-changed");
+  const params = update.params as Record<string, unknown>;
+  assertEquals(params.containerDimensions, { width: 640, maxHeight: 330 });
+  assertEquals(params[WIDGET_SIZE_CONTEXT_KEY], defineWidgetSizeContext("stat", "large"));
+  // The last reported height applies again under the new ceiling.
+  assertEquals(report(0, {}), "300px");
+  assertEquals(
+    warnings().map(([event]) => (event as { code: string }).code),
+    ["VIEWER_CEILING_REACHED"],
+  );
+  // Back to medium: the height falls to the medium ceiling at once.
+  choose(0, "medium");
+  assertEquals(report(0, {}), "160px");
+});
+
+Deno.test("a size the layout does not declare is ignored", () => {
+  const { choose, context } = mountWidgetBoard([
+    { layout: defineWidgetLayout({ kind: "chart", sizes: ["small", "medium"] }), width: 380 },
+  ]);
+  choose(0, "large");
+  assertEquals((context(0)[WIDGET_SIZE_CONTEXT_KEY] as { size: string }).size, "small");
+  choose(0, "medium");
+  assertEquals((context(0)[WIDGET_SIZE_CONTEXT_KEY] as { size: string }).size, "medium");
+});
+
+Deno.test("negative, NaN and other invalid heights are ignored with a coded log", () => {
+  const { report, warnings } = mountWidgetBoard([{ layout: chartLayout, width: 640 }]);
+  assertEquals(report(0, { height: -5 }), undefined);
+  assertEquals(report(0, { height: Number.NaN }), undefined);
+  assertEquals(report(0, { height: Infinity }), undefined);
+  assertEquals(report(0, { height: 0 }), undefined);
+  assertEquals(report(0, { height: "auto" }), undefined);
+  // A report without a height only carries a width: nothing to log.
+  assertEquals(report(0, { width: 600 }), undefined);
+  // The same fault is logged once per viewer.
+  assertEquals(report(0, { height: -7 }), undefined);
+  const field = "/children/0";
+  assertEquals(warnings().map(([event]) => event), [
+    { code: "VIEWER_HEIGHT_INVALID", field, reason: "not_positive", observed: -5 },
+    { code: "VIEWER_HEIGHT_INVALID", field, reason: "not_a_number" },
+    { code: "VIEWER_HEIGHT_INVALID", field, reason: "not_finite" },
+  ]);
+  assertEquals(report(0, { height: 200 }), "200px");
+});
+
+Deno.test("a viewer without a layout keeps the 2400 px ceiling and the 0.18 logs", () => {
+  const { report, context, warnings } = mountWidgetBoard([
+    { layout: chartLayout, width: 380 },
+    { width: 380 },
+  ]);
+  assertEquals(context(1).containerDimensions, { width: 380, maxHeight: 2400 });
+  assertEquals(WIDGET_SIZE_CONTEXT_KEY in context(1), false);
+  assertEquals(report(1, { height: 3000 }), "2400px");
+  assertEquals(report(1, { height: -5 }), "2400px");
+  assertEquals(warnings(), [[
+    "[mcp-compose] Viewer height capped",
+    { code: "VIEWER_HEIGHT_CAPPED", slot: 1, reported: 3000, max: 2400 },
+  ]]);
+});
+
+Deno.test("a reloaded widget viewer is warned again at its ceiling", () => {
+  const { report, initialize, warnings } = mountWidgetBoard([{ layout: chartLayout, width: 380 }]);
+  report(0, { height: 400 });
+  initialize(0);
+  report(0, { height: 500 });
+  assertEquals(
+    warnings().map(([event]) => (event as { observed: number }).observed),
+    [400, 500],
+  );
+});
+
+Deno.test("log pointers name the viewer by its index in descriptor.children", () => {
+  const { report, warnings } = mountWidgetBoard([
+    { width: 380 },
+    { layout: chartLayout, width: 380 },
+  ]);
+  report(1, { height: 400 });
+  report(1, { height: -1 });
+  assertEquals(warnings().map(([event]) => (event as { field: string }).field), [
+    "/children/1/layout",
+    "/children/1",
+  ]);
 });

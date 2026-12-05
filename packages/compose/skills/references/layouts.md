@@ -31,7 +31,7 @@ interface UiLayoutAreas {
   areas: string[][]; // required — 2D grid of source IDs
   columns?: number[]; // proportional column widths
   rows?: number[]; // proportional row heights
-  gap?: "none" | "compact" | "normal" | "spacious"; // default: "normal"
+  gap?: "none" | "compact" | "normal" | "spacious" | "widget"; // default: "normal"
 }
 ```
 
@@ -59,6 +59,7 @@ Gap values map to:
 - `"compact"` → 4px
 - `"normal"` → 8px
 - `"spacious"` → 16px
+- `"widget"` → 10px, the widget gutter (`WIDGET_GUTTER_PX` of `@mcpview/contracts`). Opt-in.
 
 Use `isLayoutAreas(layout)` / `isLayoutPreset(layout)` from `/core` to narrow the type at runtime.
 

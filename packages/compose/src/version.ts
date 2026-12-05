@@ -18,7 +18,7 @@
  */
 
 /** @mcpview/compose package version. */
-export const COMPOSE_VERSION = "0.17.0" as const;
+export const COMPOSE_VERSION = "0.19.0" as const;
 
 /**
  * MCP Apps protocol version targeted by compose.

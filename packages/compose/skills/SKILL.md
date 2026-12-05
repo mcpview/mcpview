@@ -105,7 +105,7 @@ interface UiLayoutAreas {
   areas: string[][]; // 2D grid of source IDs (tool names)
   columns?: number[]; // column proportions
   rows?: number[]; // row proportions
-  gap?: "none" | "compact" | "normal" | "spacious";
+  gap?: "none" | "compact" | "normal" | "spacious" | "widget";
 }
 ```
 

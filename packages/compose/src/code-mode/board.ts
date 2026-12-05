@@ -3,11 +3,13 @@
  * @module
  */
 
+import type { WidgetLayout } from "@mcpview/contracts";
 import { createCollector } from "../core/collector/collector.ts";
 import { extractUiMeta } from "../core/collector/extractor.ts";
 import { buildCompositeUi } from "../core/composer/composer.ts";
 import type { ComponentSurface, ViewComponentEventPorts } from "../core/types/components.ts";
 import type { CompositeUiDescriptor } from "../core/types/descriptor.ts";
+import { ComposeError } from "../core/types/errors.ts";
 import type { UiLayout } from "../core/types/layout.ts";
 import type { UiSyncRule } from "../core/types/sync-rules.ts";
 import {
@@ -34,7 +36,23 @@ export {
   type SnippetLayoutStatus,
 } from "./layout-publisher.ts";
 export { getPanelControlsCss } from "../host/renderer/css/panel-controls.ts";
-export { isPanelLayoutSnapshot, type PanelLayoutSnapshot } from "./layout.ts";
+export {
+  isPanelLayoutSnapshot,
+  PANEL_LAYOUT_RESTORE_CODES,
+  PANEL_LAYOUT_SNAPSHOT_VERSION,
+  type PanelChoice,
+  type PanelLayoutRestoreCode,
+  type PanelLayoutRestoreFailure,
+  type PanelLayoutRestoreResult,
+  type PanelLayoutSnapshot,
+  type PanelLayoutSnapshotV1,
+  type PanelLayoutSnapshotV2,
+  type PanelPlacement,
+  type PanelRestoreTarget,
+  type PanelSizeChoice,
+  type PanelWidthChoice,
+  validatePanelLayoutRestore,
+} from "./layout.ts";
 export {
   capturePanelLayout,
   installPanelMovement,
@@ -70,6 +88,11 @@ export interface SnippetPanelView {
   readonly surface?: ComponentSurface;
   /** Widths offered by this local view in CSS pixels. An empty list disables resizing. */
   readonly supportedWidths?: readonly number[];
+  /**
+   * Widget kind and sizes of this local view. When `supportedWidths` is also set, it must equal
+   * the widths of the layout, or `composeSnippetBoard` throws `WIDGET_LAYOUT_WIDTHS_MISMATCH`.
+   */
+  readonly layout?: WidgetLayout;
   /** Restrict routing to the ports implemented by this local view. */
   readonly events?: ViewComponentEventPorts;
 }
@@ -153,7 +176,10 @@ export function readSnippetSyncRules(result: unknown): UiSyncRule[] {
  * Build a Compose descriptor from the current execution, without making any provider calls.
  * Each child keeps its receipt in `context.panel` and adapter data in `context.view`.
  * The returned summary is shared as `sharedContext.value` when the execution has a value.
- * A data-only receipt needs a local view adapter to produce a child.
+ * A data-only receipt needs a local view adapter to produce a child. Each child takes its
+ * `supportedWidths` and widget `layout` from the chosen view, else the adapter, else the
+ * result's default declared view. Sizes refused by the collector throw its `ComposeError`; for
+ * an adapter view, the detail names the panel and `field` is relative to the view.
  *
  * @example
  * ```ts
@@ -181,6 +207,9 @@ export function composeSnippetBoard(
     const resourceUri = chosen?.resourceUri ?? view?.resourceUri ??
       extractUiMeta(panel.result)?.resourceUri;
     if (!resourceUri || !/^ui:\/\/[^\s]+$/.test(resourceUri)) continue;
+    // Sizes come from one declaration: the chosen view, else the adapter, else the result's
+    // default declared view. A chosen view or an adapter without sizes stays without sizes.
+    const sizes = chosen ?? view ?? defaultSnippetView(panel.result);
     const declared = readSnippetEventPorts(panel.events);
     const viewEvents = readSnippetEventPorts(view?.events);
     const panelEvents = view
@@ -190,22 +219,33 @@ export function composeSnippetBoard(
       }
       : declared;
     mountedPorts.set(panel.id, panelEvents);
-    collector.collect(
-      `${panel.provider}:${panel.name}`,
-      { _meta: { ui: { resourceUri } } },
-      {
-        panel,
-        panelEvents,
-        ...(view?.context === undefined ? {} : { view: view.context }),
-        ...(Object.hasOwn(summary, "value") ? { value: summary.value } : {}),
-      },
-      {
-        componentId: panel.id,
-        surface: view?.surface,
-        supportedWidths: chosen?.supportedWidths ?? view?.supportedWidths ??
-          (chosen || view ? undefined : defaultSnippetView(panel.result)?.supportedWidths),
-      },
-    );
+    try {
+      collector.collect(
+        `${panel.provider}:${panel.name}`,
+        { _meta: { ui: { resourceUri } } },
+        {
+          panel,
+          panelEvents,
+          ...(view?.context === undefined ? {} : { view: view.context }),
+          ...(Object.hasOwn(summary, "value") ? { value: summary.value } : {}),
+        },
+        {
+          componentId: panel.id,
+          surface: view?.surface,
+          supportedWidths: sizes?.supportedWidths,
+          layout: sizes?.layout,
+        },
+      );
+    } catch (error) {
+      // Declared views are validated when read, so a size error comes from the adapter view.
+      if (!(view && error instanceof ComposeError)) throw error;
+      throw new ComposeError(
+        error.code,
+        `In the view resolveView returned for panel ${JSON.stringify(panel.id)}, ${error.detail}`,
+        error.recovery,
+        error.context,
+      );
+    }
   }
   const resources = collector.getResources();
   const layout = typeof options.layout === "function"

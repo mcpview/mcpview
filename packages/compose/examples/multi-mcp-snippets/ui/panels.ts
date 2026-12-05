@@ -4,6 +4,10 @@ import {
   type SnippetPanel,
 } from "../../../src/code-mode/board.ts";
 import type { UiLayoutAreas } from "../../../src/core/types/layout.ts";
+import {
+  type CollectedUiResource,
+  resolveSupportedWidths,
+} from "../../../src/core/types/resources.ts";
 
 export { SNIPPET_PANELS_META_KEY as PANELS_META };
 const CAD_RESOURCE = "ui://mcp-build123d/results-viewer";
@@ -93,4 +97,10 @@ export function composeResult(result: unknown) {
       };
     },
   });
+}
+
+/** Value of `data-compose-widths` for a child: its layout widths, else its supportedWidths. */
+export function panelWidths(child: CollectedUiResource): string | undefined {
+  const widths = resolveSupportedWidths(child);
+  return widths?.length ? widths.join(" ") : undefined;
 }

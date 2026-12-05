@@ -1,6 +1,6 @@
 {
   "name": "@mcpview/compose",
-  "version": "0.17.0",
+  "version": "0.19.0",
   "exports": {
     ".": "./mod.ts",
     "./core": "./src/core/mod.ts",
@@ -60,6 +60,7 @@
     "strict": true
   },
   "imports": {
+    "@mcpview/contracts": "jsr:@mcpview/contracts@^0.3.0",
     "@mcpview/server": "jsr:@mcpview/server@^0.31.0",
     "@mcpview/server/snippets": "jsr:@mcpview/server@^0.31.0/snippets",
     "quickjs-emscripten": "npm:quickjs-emscripten@0.32.0",

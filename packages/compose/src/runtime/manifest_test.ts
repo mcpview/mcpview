@@ -81,6 +81,71 @@ Deno.test("validateManifest - tool viewer widths must be positive whole CSS pixe
   }
 });
 
+Deno.test("validateManifest - a tool can declare a widget layout", () => {
+  const manifest = {
+    name: "dashboard",
+    transport: { type: "http", url: "http://localhost:3001" },
+  };
+  const layout = { version: 1, kind: "chart", sizes: ["small", "large"] };
+  for (const tool of [{ layout }, { layout, supportedWidths: [380, 960] }]) {
+    const parsed = parseManifest(
+      JSON.stringify({ ...manifest, tools: [{ name: "plot", ...tool }] }),
+    );
+    assertEquals(parsed.tools[0].layout as unknown, layout);
+  }
+});
+
+Deno.test("parseManifest - returns the widget layout in canonical form", () => {
+  const manifest = {
+    name: "dashboard",
+    transport: { type: "http", url: "http://localhost:3001" },
+    tools: [
+      { name: "plot", layout: { version: 1, kind: "chart", sizes: ["large", "small"] } },
+      { name: "stock", supportedWidths: [380, 580, 820], description: "Stock" },
+    ],
+  };
+  const parsed = parseManifest(JSON.stringify(manifest));
+  assertEquals(parsed.tools[0].layout as unknown, {
+    version: 1,
+    kind: "chart",
+    sizes: ["small", "large"],
+  });
+  // A tool without a layout is returned as declared.
+  assertEquals(parsed.tools[1] as unknown, manifest.tools[1]);
+  // A manifest without any layout is returned exactly as parsed, as in 0.17.0.
+  const widthsOnly = { ...manifest, tools: [manifest.tools[1]] };
+  assertEquals(parseManifest(JSON.stringify(widthsOnly)) as unknown, widthsOnly);
+});
+
+Deno.test("validateManifest - an invalid layout reports the contracts code", () => {
+  const result = validateManifest({
+    name: "dashboard",
+    transport: { type: "http", url: "http://localhost:3001" },
+    tools: [{ name: "plot", layout: { version: 1, kind: "map", sizes: ["small"] } }],
+  });
+  assertEquals(result.valid, false);
+  assertEquals(result.errors.length, 1);
+  assertEquals(result.errors[0].startsWith("tools[0].layout: WIDGET_LAYOUT_UNKNOWN_KIND: "), true);
+});
+
+Deno.test("validateManifest - layout and supportedWidths that differ report WIDGET_LAYOUT_WIDTHS_MISMATCH", () => {
+  const result = validateManifest({
+    name: "dashboard",
+    transport: { type: "http", url: "http://localhost:3001" },
+    tools: [{
+      name: "plot",
+      layout: { version: 1, kind: "chart", sizes: ["small", "medium", "large"] },
+      supportedWidths: [380, 580, 820],
+    }],
+  });
+  assertEquals(result.valid, false);
+  assertEquals(result.errors, [
+    "tools[0].supportedWidths: WIDGET_LAYOUT_WIDTHS_MISMATCH: supportedWidths differs from the " +
+    "widths of the widget layout. Recovery: Remove supportedWidths; the widget layout already " +
+    "gives [380, 640, 960].",
+  ]);
+});
+
 Deno.test("validateManifest - accepts explicit stateless protocol and app-only tool", () => {
   const result = validateManifest({
     name: "dashboard",
