@@ -16,6 +16,7 @@ on:
       - "server-v*"
       - "compose-v*"
       - "bridge-v*"
+      - "create-v*"
       - "view-v*"
       - "view-contracts-v*"
       - "view-components-v*"

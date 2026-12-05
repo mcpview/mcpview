@@ -106,6 +106,21 @@ export type {
   SparklineProps,
 } from "./src/preact/plots.tsx";
 
+export { StackedDistributionBar } from "./src/preact/stacked-distribution-bar.tsx";
+export type {
+  StackedDistributionBarProps,
+  StackedDistributionLegendItem,
+  StackedDistributionRow,
+  StackedDistributionSegment,
+} from "./src/preact/stacked-distribution-bar.tsx";
+
+export { RangeScrubber } from "./src/preact/range-scrubber.tsx";
+export type {
+  RangeScrubberAction,
+  RangeScrubberMarker,
+  RangeScrubberProps,
+} from "./src/preact/range-scrubber.tsx";
+
 export {
   CollectionCard,
   ElementBody,

@@ -125,6 +125,13 @@ Numeric evidence:
 - `IntervalPlot` for caller-declared deviation intervals laid out against a shared zero line. The
   scale must contain zero; every bound and label is caller-supplied. Labels, interval tracks, and
   readings share aligned columns across rows, including at narrow widths.
+- `StackedDistributionBar` for one or more 100% horizontal proportional bars with an automatic or
+  caller-supplied legend, controlled `focusedId`, and optional `onSelect` interactivity (degrading
+  to static read-only marks when omitted). Segments accept theme tones (`SeriesChartTone`) or an
+  explicit CSS `color` token.
+- `RangeScrubber` for an indexed or continuous native `<input type="range">` scrubber with
+  `aria-valuetext`, Prev/Next step buttons, optional quick-jump `actions` (hidden when `compact` is
+  true), optional lower/center/upper bound labels, and discrete event `markers` along the track.
 
 `Sparkline` and `SeriesChart` series also accept `"accent"` and `"brand"` tones. These plot-specific
 choices use `--mcp-view-accent` and `--mcp-view-brand`, respectively, and do not extend
@@ -597,7 +604,7 @@ local checkout); the `/surface` entry is derived from the latter unless
 `MCP_VIEW_COMPONENTS_SURFACE_MODULE` names it. Run the generator from JSR:
 
 ```sh
-deno run -A jsr:@mcpview/components@0.16.1/scaffold result-viewer ./result-viewer
+deno run -A jsr:@mcpview/components@0.17.0/scaffold result-viewer ./result-viewer
 ```
 
 The npm package contains only the runtime and presentation entry points. It does not export or ship

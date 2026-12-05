@@ -8,6 +8,21 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-05
+
+### Added
+
+- `StackedDistributionBar` pure Preact component (`@mcpview/components/preact/components` and
+  `@mcpview/components/preact`) for multi-row 100% proportional horizontal bars with automatic or
+  caller-supplied legend, controlled `focusedId`, optional `onSelect` interactivity (degrading to
+  read-only marks when omitted), and theme tone or custom CSS color support.
+- `RangeScrubber` pure Preact component (`@mcpview/components/preact/components` and
+  `@mcpview/components/preact`) wrapping native `<input type="range">` with `aria-valuetext`,
+  Prev/Next stepping buttons, optional quick-jump `actions` (hidden in `compact` narrow mode),
+  min/center/max bound labels, and discrete event `markers`.
+- Shared light/dark theme styles (`.mcp-view-stacked-bar*` and `.mcp-view-scrubber*`) in
+  `MCP_VIEW_THEME_CSS`.
+
 ## [0.16.1] - 2026-12-04
 
 ### Changed
