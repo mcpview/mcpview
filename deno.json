@@ -7,6 +7,7 @@
     "./packages/view-components",
     "./packages/compose",
     "./packages/bridge",
+    "./packages/create",
     "./packages/legacy/mcp-server",
     "./packages/legacy/mcp-platform",
     "./packages/legacy/mcp-view",
