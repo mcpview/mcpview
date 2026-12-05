@@ -50,6 +50,11 @@ deno add jsr:@mcpview/server
 npm install @mcpview/server
 ```
 
+`ToolError`, `withToolErrorEnvelope` and the other tool error helpers come from
+`@mcpview/contracts`, which this package does not re-export. A server that uses
+them adds it as a direct dependency (`deno add jsr:@mcpview/contracts@^0.4.0`,
+or `npm install @mcpview/contracts@^0.4.0`).
+
 > **Moved to the `@mcpview` scope in 0.29.0:** this framework was published as
 > `@casys/mcp-server` (up to 0.27.x) and as `@casys/mcp-platform` (0.28.x). Both
 > names continue as deprecated aliases that re-export this package unchanged, so
@@ -460,7 +465,7 @@ Three backpressure strategies when the server is at capacity:
 | ----------------- | ------------------------------------------ |
 | `sleep` (default) | Busy-wait with configurable sleep interval |
 | `queue`           | FIFO queue with ordered release            |
-| `reject`          | Fail fast with immediate error             |
+| `reject`          | Refuse at once with a `BUSY` tool error    |
 
 ```typescript
 new McpApp({
@@ -484,8 +489,9 @@ new McpApp({
 });
 ```
 
-For HTTP endpoints, use `startHttp({ ipRateLimit: ... })` to rate limit by
-client IP (or custom key).
+A refused call is a `RATE_LIMITED` tool error (see
+[Reserved codes](#reserved-codes)). For HTTP endpoints, use
+`startHttp({ ipRateLimit: ... })` to rate limit by client IP (or custom key).
 
 ### Security Best Practices (Tool Handlers)
 
@@ -652,6 +658,222 @@ Use `list(scope)` for summaries and `inspect(scope, name)` to retrieve stored
 source. The local file store reads each entry when listing a personal catalog.
 On `run(scope, name, input, runner)`, the App's runner validates fresh input and
 sends the source through its current authorized execution path.
+
+## Tool errors
+
+Tool failures follow the `mcpview.tool-error/1` contract of
+`@mcpview/contracts`. An expected failure is a tool result with `isError: true`:
+
+- `structuredContent.error` holds the payload: `schemaVersion`, `tool`, `code`,
+  `message`, `context`, `recovery`, `retryable` and `effects`;
+- `content[0].text` holds the same error as text:
+  `[tool] CODE: message. Recovery: recovery.`
+
+HTTP and stdio send the same result. A server defect is not a tool error and
+stays a JSON-RPC error (see
+[Defects and protocol errors](#defects-and-protocol-errors)).
+
+### ToolError
+
+A handler reports an expected failure by throwing a `ToolError`. The server
+writes `schemaVersion` and `tool` (the called tool) itself.
+
+```typescript
+import { ToolError } from "@mcpview/contracts";
+
+server.registerTool(
+  {
+    name: "slice",
+    description: "Slice an STL file",
+    inputSchema: { type: "object" },
+    errors: ["SLICER_TIMEOUT"],
+  },
+  () => {
+    throw new ToolError({
+      code: "SLICER_TIMEOUT",
+      message: "PrusaSlicer did not finish within 120000 ms.",
+      context: { limit: 120000, unit: "ms" },
+      recovery: "Call again with a larger timeout_ms.",
+      retryable: false,
+      effects: "none",
+    });
+  },
+);
+```
+
+The `ToolError` constructor checks the field types and bounds their sizes. A
+`ToolError` thrown by a middleware takes the same path. `defineToolErrorCatalog`
+from `@mcpview/contracts` keeps the recovery, `retryable` and `effects` of each
+code in one place.
+
+### Reserved codes
+
+The server emits three codes itself:
+
+| Code            | Sent when                                                              | `context`                                                                                                               | `retryable` |
+| --------------- | ---------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- | ----------- |
+| `INVALID_INPUT` | `validateSchema: true` and the arguments do not match `inputSchema`    | `field` (absent at the root), `keyword`, `limit`, `unit`, `expected`, `allowed`, `observed`, `fields`, `violationCount` | `false`     |
+| `BUSY`          | `backpressureStrategy: "reject"` and `maxConcurrent` calls are running | `reason: "at_capacity"`, `limit` (`maxConcurrent`), `unit: "requests"`                                                  | `true`      |
+| `RATE_LIMITED`  | `rateLimit` refuses the call                                           | `reason`, `retryAfterMs`, `limit` (`maxRequests`), `unit: "requests"`                                                   | `true`      |
+
+`RATE_LIMITED` has two reasons. `limit_exceeded` is sent at once with
+`onLimitExceeded: "reject"`. `wait_timeout` is sent in wait mode (the default)
+when no slot opens within `windowMs`. `retryAfterMs` is at least 1 and at most
+`windowMs`. The key returned by `keyExtractor` never appears in the error.
+
+For `INVALID_INPUT`, `field` and `fields` are JSON Pointers. `observed` is the
+refused argument when it is a scalar, a string cut to 1024 characters (then
+`truncated` lists `observed`). For `minLength`, `maxLength`, `minItems`,
+`maxItems` and `maxProperties` it is a length or a count. It is never an object
+or an array. A string argument refused by `type`, `enum`, `const`, `pattern` or
+`format` is therefore part of the error. The handler is not called. The same
+invalid call gives the same payload.
+
+Arguments `{ "width": 99999 }` against `{ "maximum": 3840 }` give:
+
+```json
+{
+  "isError": true,
+  "content": [{
+    "type": "text",
+    "text": "[render_still] INVALID_INPUT: Argument /width must be <= 3840. Recovery: Set /width to a value <= 3840 and call again."
+  }],
+  "structuredContent": {
+    "error": {
+      "schemaVersion": "mcpview.tool-error/1",
+      "tool": "render_still",
+      "code": "INVALID_INPUT",
+      "message": "Argument /width must be <= 3840.",
+      "context": {
+        "field": "/width",
+        "keyword": "maximum",
+        "limit": 3840,
+        "observed": 99999,
+        "fields": ["/width"],
+        "violationCount": 1
+      },
+      "recovery": "Set /width to a value <= 3840 and call again.",
+      "retryable": false,
+      "effects": "none"
+    }
+  }
+}
+```
+
+### Declared codes
+
+`errors` lists the codes a tool can return. `registerTool`, `registerTools`,
+`registerToolLive` and `registerAppOnlyTool` throw a `ToolErrorContractError`
+when the list is not an array (`TOOL_ERROR_FIELD_INVALID`), holds a code that
+does not match `TOOL_CODE_PATTERN` (`TOOL_ERROR_CODE_INVALID`) or holds the same
+code twice (`TOOL_ERROR_CODE_DUPLICATE`). A refused live registration keeps the
+previous definition.
+
+When `errors` is set, the tool entry in `tools/list` carries
+`_meta["io.mcpview/tool-errors"]` with `schema` and `codes`. `codes` is the
+sorted list of the declared codes and of the reserved codes this configuration
+can send: `INVALID_INPUT` always, `BUSY` with `backpressureStrategy: "reject"`,
+`RATE_LIMITED` with `rateLimit`. Tool results never carry this key.
+
+A code outside this list is still sent. The server logs
+`{"code":"UNDECLARED_TOOL_ERROR_CODE","tool":"...","errorCode":"..."}` once per
+tool and code. For a tool without `errors`, only the reserved codes count as
+declared, so any other code it sends is logged.
+
+### toolErrorMapper
+
+The mapper runs for thrown values that are not a `ToolError`. It does not run
+for unknown tools. It can return:
+
+- a `ToolError`: the server sends it as a tool error. The server writes `tool`
+  and `schemaVersion` itself;
+- `ToolErrorFields` (or a `ToolErrorPayload`, whose `schemaVersion` and `tool`
+  are ignored): the server rebuilds them with `new ToolError()`, so sizes are
+  bounded, and sends the result the same way;
+- a string: the server sends a text-only `isError` result, as before 0.32.0;
+- `null`: the error is a defect.
+
+A field of the wrong type is logged as `TOOL_ERROR_MAPPER_PAYLOAD_INVALID` and
+the call becomes a defect. A mapper that throws is logged as
+`TOOL_ERROR_MAPPER_THREW` and counts as `null`.
+
+### outputSchema
+
+SDK 1.x clients validate `structuredContent` against `outputSchema` even when
+`isError` is true, and reject a tool error that does not match. Wrap the schema
+with `withToolErrorEnvelope()` from `@mcpview/contracts`:
+
+```typescript
+import { withToolErrorEnvelope } from "@mcpview/contracts";
+
+server.registerTool(
+  {
+    name: "estimate",
+    description: "Estimate print time",
+    inputSchema: { type: "object" },
+    outputSchema: withToolErrorEnvelope({
+      type: "object",
+      properties: { minutes: { type: "number" } },
+      required: ["minutes"],
+    }),
+  },
+  () => ({ content: "42 min", structuredContent: { minutes: 42 } }),
+);
+```
+
+At registration the server compiles each `outputSchema` with ajv and logs
+`{"code":"OUTPUT_SCHEMA_REJECTS_TOOL_ERROR","tool":"..."}` once per tool name
+when a tool error would not validate. The draft follows `$schema`: draft-07 for
+`http://json-schema.org/draft-07/schema#` (the default of zod-to-json-schema,
+and the draft SDK 1.x clients use), draft 2020-12 otherwise. A schema that does
+not compile under its draft, such as one with another `$schema`, is logged as
+`{"code":"OUTPUT_SCHEMA_NOT_CHECKED","tool":"..."}`. The tool is registered
+either way, and the schema is not rewritten.
+
+### Defects and protocol errors
+
+| Situation                                 | Reply                                                                                                         |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| Any other thrown value (a defect)         | JSON-RPC `-32603`, message `Internal error`, `data: { problem: "internal_error", tool, recovery }`            |
+| Unknown tool                              | JSON-RPC `-32602`, `data: { problem: "unknown_tool", tool, recovery }`                                        |
+| HTTP transport rate limit (`ipRateLimit`) | Status 429 with `Retry-After`, JSON-RPC `-32000`, `data: { problem: "rate_limited", retryAfterMs, recovery }` |
+
+The text of a defect goes to the server log only, since it can hold private
+paths or secrets. No JSON-RPC code is chosen from the text of an error message.
+A logger that throws does not change the reply.
+
+With the Tasks extension (`createTask`), a task follows the same rules. A
+`ToolError` thrown by `run()`, or a `toolErrorMapper` result, completes the task
+with the `isError` result. Any other thrown value, including an object
+`{ code, message }`, and a result that cannot be serialized fail the task with
+the `Internal error` above. A `DOMException` named `AbortError` cancels it.
+
+### Log lines
+
+The tool error path logs one JSON object per line. `TOOL_ERROR_LOG_CODES` lists
+the codes:
+
+| Code                                | Fields                                   | Logged when                                                       |
+| ----------------------------------- | ---------------------------------------- | ----------------------------------------------------------------- |
+| `TOOL_CALL_DEFECT`                  | `tool`, `requestId`, `thrown`            | a defect; the reply is `Internal error`                           |
+| `TOOL_ERROR_HANDLING_FAILED`        | `tool`, `requestId`, `thrown`            | the error handling itself failed; the reply is `Internal error`   |
+| `TOOL_ERROR_RESULT`                 | `tool`, `errorCode`                      | a tool error result is sent                                       |
+| `TOOL_ERROR_NONCONFORMING`          | `tool`, `fault` and `field`, or `thrown` | a `ToolError` changed after construction; the call is a defect    |
+| `TOOL_ERROR_MAPPED_TEXT`            | `tool`                                   | `toolErrorMapper` returned a string                               |
+| `TOOL_ERROR_MAPPER_THREW`           | `tool`, `thrown`                         | `toolErrorMapper` threw                                           |
+| `TOOL_ERROR_MAPPER_PAYLOAD_INVALID` | `tool`, `fault` and `field` when known   | the mapper result cannot be rebuilt; the call is a defect         |
+| `UNDECLARED_TOOL_ERROR_CODE`        | `tool`, `errorCode`                      | a code outside the declared list is sent (once per tool and code) |
+| `OUTPUT_SCHEMA_REJECTS_TOOL_ERROR`  | `tool`                                   | an `outputSchema` rejects the tool error (once per tool)          |
+| `OUTPUT_SCHEMA_NOT_CHECKED`         | `tool`                                   | an `outputSchema` does not compile (once per tool)                |
+
+`requestId` is the JSON-RPC id of the `tools/call`, also for a task. `tool` and
+a string `requestId` are cut to 128 characters.
+
+### Tool names
+
+A tool name has 1 to 128 characters. The registration functions throw a
+`ToolErrorContractError` (`TOOL_ERROR_FIELD_INVALID`, field `/tool/name`) for
+any other name.
 
 ## API Reference
 

@@ -57,6 +57,12 @@ export { RequestQueue } from "./src/concurrency/request-queue.ts";
 // Rate limiting
 export { RateLimiter } from "./src/concurrency/rate-limiter.ts";
 
+// Log codes of the tool error path (one JSON object per log line)
+export {
+  TOOL_ERROR_LOG_CODES,
+  type ToolErrorLogCode,
+} from "./src/tool-error-log-codes.ts";
+
 // Schema validation
 export { SchemaValidator } from "./src/validation/schema-validator.ts";
 export type {

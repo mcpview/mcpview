@@ -134,7 +134,8 @@ Deno.test("envelope - a failing tool call is still a completed result", async ()
     logger: () => {},
     transport: "stateless",
     // The mapper returns the user-facing message; the framework wraps it into
-    // an `isError: true` result.
+    // an `isError: true` result. A string is the compatibility form of the
+    // mapper since 0.32.0 (a ToolErrorPayload is the structured one).
     toolErrorMapper: (error) =>
       error instanceof Error ? error.message : "failed",
   });
@@ -154,6 +155,9 @@ Deno.test("envelope - a failing tool call is still a completed result", async ()
     assertEquals(res.status, 200);
     assertEquals(data.result.isError, true);
     assertEquals(data.result.resultType, "complete");
+    // The text form: the mapper string as the only content, no payload.
+    assertEquals(data.result.content, [{ type: "text", text: "kaboom" }]);
+    assertEquals(data.result.structuredContent, undefined);
   } finally {
     await http.shutdown();
   }

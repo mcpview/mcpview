@@ -10,7 +10,9 @@ const PROTO_KEY = "io.modelcontextprotocol/protocolVersion";
 const CAPS_KEY = "io.modelcontextprotocol/clientCapabilities";
 
 Deno.test("e2e - all SDK 1.27 features on one server", async () => {
-  // Server with toolErrorMapper (Feature 5)
+  // Server with toolErrorMapper (Feature 5). The mapper returns a string: since
+  // 0.32.0 this is the compatibility form (text-only isError result), kept as
+  // is next to the ToolErrorPayload form covered in tool-error_test.ts.
   const server = new McpApp({
     name: "e2e-sdk-features",
     version: "1.0.0",
@@ -20,7 +22,7 @@ Deno.test("e2e - all SDK 1.27 features on one server", async () => {
       if (err instanceof Error && err.message.startsWith("BIZ:")) {
         return `[${toolName}] ${err.message.slice(4)}`;
       }
-      return null; // system errors → rethrow
+      return null; // system errors → server defect (-32603)
     },
   });
 
@@ -210,10 +212,18 @@ Deno.test("e2e - all SDK 1.27 features on one server", async () => {
     assertEquals(bizError.error, undefined);
 
     // ── tools/call: system error → JSON-RPC error (Feature 5) ──
+    // A defect keeps -32603. Since 0.32.0 its text stays in the server log.
     const sysError = await rpc("tools/call", { name: "crash_tool" });
     assertEquals(sysError.result, undefined);
     assertExists(sysError.error);
     assertEquals(sysError.error.code, -32603);
+    assertEquals(sysError.error.message, "Internal error");
+    assertEquals(sysError.error.data.problem, "internal_error");
+    assertEquals(sysError.error.data.tool, "crash_tool");
+    assertEquals(
+      JSON.stringify(sysError).includes("database connection lost"),
+      false,
+    );
 
     // ── tools/call: successful delete (no error) ──
     const deleteOk = await rpc("tools/call", {

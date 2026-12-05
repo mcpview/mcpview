@@ -5,6 +5,12 @@
  */
 
 import { assert, assertEquals, assertRejects } from "@std/assert";
+import {
+  isToolError,
+  readToolError,
+  RESERVED_TOOL_ERRORS,
+  toolErrorResult,
+} from "@mcpview/contracts";
 import { RequestQueue } from "./request-queue.ts";
 
 // ==============================================
@@ -84,7 +90,7 @@ Deno.test("RequestQueue - getMetrics returns correct values", async () => {
 // Reject Strategy Tests
 // ==============================================
 
-Deno.test("RequestQueue - reject strategy throws when at capacity", async () => {
+Deno.test("RequestQueue - reject strategy throws BUSY when at capacity", async () => {
   const queue = new RequestQueue({
     maxConcurrent: 2,
     strategy: "reject",
@@ -94,11 +100,71 @@ Deno.test("RequestQueue - reject strategy throws when at capacity", async () => 
   await queue.acquire();
   await queue.acquire();
 
-  await assertRejects(
-    () => queue.acquire(),
-    Error,
-    "Server at capacity (2 concurrent requests)",
+  const error = await assertRejects(() => queue.acquire());
+  assert(isToolError(error), `expected a ToolError, got ${String(error)}`);
+  assertEquals(error.code, "BUSY");
+  assertEquals(
+    error.message,
+    "The server is at its concurrency limit of 2 requests.",
   );
+  assertEquals(error.context, {
+    reason: "at_capacity",
+    limit: 2,
+    unit: "requests",
+  });
+  assertEquals(
+    error.recovery,
+    "Call again later; the server is at its concurrency limit.",
+  );
+  assertEquals(
+    error.recovery,
+    RESERVED_TOOL_ERRORS.BUSY.recovery(error.context),
+  );
+  assertEquals(error.retryable, RESERVED_TOOL_ERRORS.BUSY.retryable);
+  assertEquals(error.retryable, true);
+  assertEquals(error.effects, "none");
+  // The refused call claimed no slot.
+  assertEquals(queue.getInFlight(), 2);
+});
+
+Deno.test("RequestQueue - BUSY reads as singular for a limit of one", async () => {
+  const queue = new RequestQueue({
+    maxConcurrent: 1,
+    strategy: "reject",
+    sleepMs: 10,
+  });
+
+  await queue.acquire();
+  const error = await assertRejects(() => queue.acquire());
+  assert(isToolError(error));
+  assertEquals(
+    error.message,
+    "The server is at its concurrency limit of 1 request.",
+  );
+  assertEquals(error.context, {
+    reason: "at_capacity",
+    limit: 1,
+    unit: "requests",
+  });
+});
+
+Deno.test("RequestQueue - BUSY is the same error on every refusal", async () => {
+  const queue = new RequestQueue({
+    maxConcurrent: 1,
+    strategy: "reject",
+    sleepMs: 10,
+  });
+
+  await queue.acquire();
+  const first = await assertRejects(() => queue.acquire());
+  const second = await assertRejects(() => queue.acquire());
+  assert(isToolError(first) && isToolError(second));
+  assertEquals(second.toJSON(), first.toJSON());
+
+  // The payload passes the strict reader of the contract.
+  const payload = readToolError(toolErrorResult("tool", first));
+  assertEquals(payload?.code, "BUSY");
+  assertEquals(payload?.context, first.context);
 });
 
 Deno.test("RequestQueue - reject strategy allows after release", async () => {

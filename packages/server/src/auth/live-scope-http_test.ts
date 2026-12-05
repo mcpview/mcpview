@@ -9,6 +9,7 @@
  */
 
 import { assertEquals, assertStringIncludes, assertThrows } from "@std/assert";
+import { readToolError } from "@mcpview/contracts";
 import { McpApp } from "../mcp-app.ts";
 import { MCP_APP_MIME_TYPE, MCP_APPS_EXTENSION_ID } from "../types.ts";
 import { AuthProvider } from "./provider.ts";
@@ -91,6 +92,15 @@ function callTool(
 async function resultText(response: Response): Promise<string> {
   const body = await response.json();
   return body.result.content[0].text as string;
+}
+
+/** The `INVALID_INPUT` tool error of a refused call: its pointer field. */
+async function invalidInputField(
+  response: Response,
+): Promise<string | undefined> {
+  const error = readToolError((await response.json()).result);
+  assertEquals(error?.code, "INVALID_INPUT");
+  return error?.context.field as string | undefined;
 }
 
 async function waitForQueued(app: McpApp): Promise<void> {
@@ -533,12 +543,8 @@ Deno.test("in-flight call keeps its compiled schema across live replacement", as
 
     releaseMiddleware();
     const rejected = await inFlight;
-    const rejectedBody = await rejected.json();
-    assertEquals(rejectedBody.error.code, -32603);
-    assertStringIncludes(
-      rejectedBody.error.message,
-      "Unknown property: privileged",
-    );
+    // The old schema refused the extra argument: an INVALID_INPUT tool error.
+    assertEquals(await invalidInputField(rejected), "/privileged");
     assertEquals(oldHandlerCalls, 0);
     assertEquals(newHandlerCalls, 0);
 
@@ -614,12 +620,7 @@ Deno.test("in-flight call keeps its compiled schema after unregister", async () 
     releaseMiddleware();
 
     const rejected = await inFlight;
-    const rejectedBody = await rejected.json();
-    assertEquals(rejectedBody.error.code, -32603);
-    assertStringIncludes(
-      rejectedBody.error.message,
-      "Unknown property: privileged",
-    );
+    assertEquals(await invalidInputField(rejected), "/privileged");
     assertEquals(handlerCalls, 0);
 
     const missing = await callTool(
@@ -771,12 +772,7 @@ Deno.test("invalid live replacement leaves the previous tool policy and handler 
       {},
       2,
     );
-    const oldSchemaBody = await oldSchemaStillActive.json();
-    assertEquals(oldSchemaBody.error.code, -32603);
-    assertStringIncludes(
-      oldSchemaBody.error.message,
-      "Missing required property: old",
-    );
+    assertEquals(await invalidInputField(oldSchemaStillActive), "/old");
     assertEquals(oldHandlerCalls, 1);
   } finally {
     await http.shutdown();
@@ -784,10 +780,11 @@ Deno.test("invalid live replacement leaves the previous tool policy and handler 
 });
 
 Deno.test("live scoped HTTP tool fails closed when no auth provider is configured", async () => {
+  const logs: string[] = [];
   const app = new McpApp({
     name: "live-scope-no-auth",
     version: "1.0.0",
-    logger: () => {},
+    logger: (message) => logs.push(message),
     transport: "stateless",
   });
   const port = allocatePort();
@@ -810,11 +807,12 @@ Deno.test("live scoped HTTP tool fails closed when no auth provider is configure
 
     const response = await callTool(port, "misconfigured_live");
     const body = await response.json();
+    // A server misconfiguration is a defect: -32603 without its text, which
+    // goes to the log.
     assertEquals(body.error.code, -32603);
-    assertStringIncludes(
-      body.error.message,
-      "no authInfo found on HTTP request",
-    );
+    assertEquals(body.error.message, "Internal error");
+    assertEquals(body.error.data.problem, "internal_error");
+    assertStringIncludes(logs.join("\n"), "no authInfo found on HTTP request");
     assertEquals(handlerCalls, 0);
   } finally {
     await http.shutdown();

@@ -27,7 +27,11 @@ import {
   isAsyncTaskDescriptor,
   TaskStore,
 } from "./task-store.ts";
-import type { DetailedTask, InputRequiredTask } from "./task-store.ts";
+import type {
+  DetailedTask,
+  InputRequiredTask,
+  TaskFailureOutcome,
+} from "./task-store.ts";
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -188,6 +192,117 @@ Deno.test("state machine — working → failed when run() throws plain Error (w
   if (task?.status === "failed") {
     assertEquals(task.error.code, -32603);
     assertEquals(task.error.message, "unexpected crash");
+  }
+});
+
+// ── formatFailure: the transport decides what a failure becomes ─────────────
+
+Deno.test("formatFailure — its outcome replaces the default for a rejected run()", async () => {
+  const store = makeStore();
+  const seen: unknown[] = [];
+  const thrown = [new Error("SENTINEL a"), new Error("SENTINEL b")];
+  const outcomes: TaskFailureOutcome[] = [
+    { status: "completed", result: { isError: true, content: [] } },
+    { status: "failed", error: { code: -32603, message: "Internal error" } },
+  ];
+  const ids = thrown.map((error, index) =>
+    store.spawn(
+      createTask({}, () => Promise.reject(error)),
+      OWNER,
+      undefined,
+      (failure) => {
+        seen.push(failure);
+        return outcomes[index];
+      },
+    ).taskId
+  );
+
+  await flushMicrotasks();
+
+  assertEquals(seen, thrown);
+  const completed = store.get(ids[0], OWNER);
+  assertEquals(completed?.status, "completed");
+  if (completed?.status === "completed") {
+    assertEquals(completed.result, { isError: true, content: [] });
+  }
+  const failed = store.get(ids[1], OWNER);
+  assertEquals(failed?.status, "failed");
+  if (failed?.status === "failed") {
+    assertEquals(failed.error, { code: -32603, message: "Internal error" });
+  }
+});
+
+Deno.test("formatFailure — also decides when formatResult throws", async () => {
+  const store = makeStore();
+  const formatError = new Error("SENTINEL cycle at /a/b");
+  let seen: unknown;
+  const { taskId } = store.spawn(
+    createTask({}, () => Promise.resolve({ rows: 1 })),
+    OWNER,
+    () => {
+      throw formatError;
+    },
+    (failure) => {
+      seen = failure;
+      return {
+        status: "failed",
+        error: { code: -32603, message: "Internal error" },
+      };
+    },
+  );
+
+  await flushMicrotasks();
+
+  assertEquals(seen, formatError);
+  const task = store.get(taskId, OWNER);
+  assertEquals(task?.status, "failed");
+  if (task?.status === "failed") {
+    assertEquals(task.error, { code: -32603, message: "Internal error" });
+  }
+});
+
+Deno.test("formatFailure — a cancellation does not reach it", async () => {
+  const store = makeStore();
+  let calls = 0;
+  const { taskId } = store.spawn(
+    createTask({}, (ctrl) =>
+      new Promise<void>((_, reject) => {
+        ctrl.signal.addEventListener("abort", () => {
+          reject(new DOMException("Task was cancelled", "AbortError"));
+        });
+      })),
+    OWNER,
+    undefined,
+    () => {
+      calls++;
+      return { status: "failed", error: { code: -32603, message: "x" } };
+    },
+  );
+
+  store.cancel(taskId, OWNER);
+  await flushMicrotasks();
+
+  assertEquals(store.get(taskId, OWNER)?.status, "cancelled");
+  assertEquals(calls, 0);
+});
+
+Deno.test("formatFailure — a formatter that throws fails the task without any text", async () => {
+  const store = makeStore();
+  const { taskId } = store.spawn(
+    createTask({}, () => Promise.reject(new Error("SENTINEL run"))),
+    OWNER,
+    undefined,
+    () => {
+      throw new Error("SENTINEL formatter");
+    },
+  );
+
+  await flushMicrotasks();
+
+  const task = store.get(taskId, OWNER);
+  assertEquals(task?.status, "failed");
+  if (task?.status === "failed") {
+    assertEquals(task.error, { code: -32603, message: "Internal error" });
   }
 });
 

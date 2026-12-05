@@ -11,6 +11,11 @@ import type {
   ClientCapabilities,
   Implementation,
 } from "@modelcontextprotocol/server";
+import type {
+  ToolError,
+  ToolErrorFields,
+  ToolErrorPayload,
+} from "@mcpview/contracts";
 
 /**
  * Rate limit configuration
@@ -102,13 +107,26 @@ export interface McpAppOptions {
   logger?: (msg: string) => void;
 
   /**
-   * Custom error handler for tool execution errors.
+   * Maps an error thrown during a tool call to a tool error result.
    *
-   * When set, errors thrown by tool handlers are passed to this function.
-   * Return a message string to produce `{ content: [{type:"text", text: msg}], isError: true }`
-   * instead of re-throwing. Return null to rethrow as a JSON-RPC error.
+   * A `ToolError` from `@mcpview/contracts` never reaches the mapper: it is
+   * emitted as its `isError` result directly. An unknown tool (JSON-RPC
+   * -32602) never reaches it either. For any other error:
    *
-   * Default: undefined (all errors are re-thrown, existing behaviour).
+   * - a `ToolError` is emitted with `structuredContent.error` under the name
+   *   of the called tool;
+   * - `ToolErrorFields` (or a `ToolErrorPayload`, whose `schemaVersion` and
+   *   `tool` are ignored) are rebuilt with `new ToolError()`, normalized, and
+   *   emitted the same way;
+   * - a string gives the former text-only result
+   *   `{ content: [{ type: "text", text }], isError: true }`;
+   * - `null` leaves the error a server defect: JSON-RPC -32603 with
+   *   `data.problem: "internal_error"`, and the error text in the log only.
+   *
+   * Fields of the wrong type are logged as `TOOL_ERROR_MAPPER_PAYLOAD_INVALID`
+   * and treated as `null`.
+   *
+   * Default: undefined (every other error is a server defect).
    */
   toolErrorMapper?: ToolErrorMapper;
 
@@ -584,7 +602,11 @@ export interface ToolAnnotations {
  * MCP Tool definition (compatible with MCP protocol)
  */
 export interface MCPTool {
-  /** Tool name */
+  /**
+   * Tool name, 1 to 128 characters (MCP tool name rule). Registration refuses
+   * other lengths with `ToolErrorContractError` (`TOOL_ERROR_FIELD_INVALID`,
+   * field `/tool/name`).
+   */
   name: string;
 
   /** Human-readable description */
@@ -596,8 +618,37 @@ export interface MCPTool {
   /**
    * JSON Schema for the tool's structured output (MCP SDK 1.27).
    * Passed through in tools/list so hosts can validate tool results.
+   *
+   * SDK 1.x clients also validate the `structuredContent` of an error result
+   * against it. Wrap the schema with `withToolErrorEnvelope()` from
+   * `@mcpview/contracts`. At registration the server validates a conforming
+   * tool error against the schema with ajv (draft-07 when `$schema` names
+   * draft-07, draft 2020-12 otherwise) and logs
+   * `{"code":"OUTPUT_SCHEMA_REJECTS_TOOL_ERROR","tool":...}` once when it is
+   * rejected, or `{"code":"OUTPUT_SCHEMA_NOT_CHECKED","tool":...}` once when
+   * the schema does not compile. The tool is registered either way.
    */
   outputSchema?: Record<string, unknown>;
+
+  /**
+   * Tool error codes this tool may emit (contract `mcpview.tool-error/1`).
+   *
+   * Each code matches `TOOL_CODE_PATTERN` and appears once; registration
+   * refuses anything else with `ToolErrorContractError`
+   * (`TOOL_ERROR_FIELD_INVALID`, `TOOL_ERROR_CODE_INVALID` or
+   * `TOOL_ERROR_CODE_DUPLICATE`, `context.field` such as `/tool/errors/2`).
+   *
+   * When set, `tools/list` adds to this tool's `_meta` the key
+   * `io.mcpview/tool-errors` with `{ schema: "mcpview.tool-error/1", codes }`:
+   * the declared codes plus the reserved codes the server may emit
+   * (`INVALID_INPUT` always, `BUSY` with the `reject` backpressure strategy,
+   * `RATE_LIMITED` with `rateLimit`), sorted. The key is not added to results.
+   *
+   * A `ToolError` with a code outside this list is still emitted, and logged
+   * once per tool and code as `UNDECLARED_TOOL_ERROR_CODE`. When `errors` is
+   * absent, only the reserved codes count as declared and nothing is listed.
+   */
+  errors?: readonly string[];
 
   /** Behavioural hints passed to model clients */
   annotations?: ToolAnnotations;
@@ -700,15 +751,39 @@ export interface StructuredToolResult {
 }
 
 /**
- * Maps a thrown error to either a business error result (isError: true)
- * or signals that the error should be re-thrown as a JSON-RPC error.
+ * Maps an error thrown during a tool call, other than a `ToolError`, to a tool
+ * error result.
  *
- * @returns A message string to produce `{ isError: true }`, or null to rethrow.
+ * - `ToolError`: emitted as is. `schemaVersion` and `tool` are written by the
+ *   server; `tool` is the called tool.
+ * - `ToolErrorFields`: rebuilt with `new ToolError()` from `code`, `message`,
+ *   `context`, `recovery`, `retryable` and `effects`, so sizes are normalized.
+ *   A `ToolErrorPayload` is accepted too; its `schemaVersion` and `tool` are
+ *   not read. A type fault is logged and treated as `null`.
+ * - `string`: the former text-only `{ content: [{ type: "text", text }],
+ *   isError: true }`, without `structuredContent`.
+ * - `null`: the error stays a server defect, JSON-RPC -32603 with
+ *   `data.problem: "internal_error"`.
+ *
+ * @example
+ * ```ts
+ * const toolErrorMapper: ToolErrorMapper = (error) =>
+ *   error instanceof LegacyLockedError
+ *     ? new ToolError({
+ *       code: "RECORD_LOCKED",
+ *       message: "The record is locked.",
+ *       context: { reason: "locked" },
+ *       recovery: "Unlock the record and call again.",
+ *       retryable: false,
+ *       effects: "none",
+ *     })
+ *     : null;
+ * ```
  */
 export type ToolErrorMapper = (
   error: unknown,
   toolName: string,
-) => string | null;
+) => string | ToolError | ToolErrorFields | ToolErrorPayload | null;
 
 /**
  * Sampling client interface — no-op as of 0.24.0. The SamplingBridge was

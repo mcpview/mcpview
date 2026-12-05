@@ -117,15 +117,23 @@ export interface AsyncTaskDescriptor {
   /**
    * Background work. Return value becomes `CompletedTask.result`.
    *
-   * To signal a protocol-level failure (→ `FailedTask`), throw an object with
-   * `{ code: number; message: string }`. This mirrors JSON-RPC error shape and
-   * is the spec's definition of the `failed` status.
+   * Through `McpApp`, a rejection takes the path of a synchronous tool call:
    *
-   * A tool-level business error (the ERPNext equivalent of "order not found")
-   * MUST NOT throw — it should be returned as part of the normal result, which
-   * reaches `completed`. Spec: "The 'failed' status MUST NOT be used for
-   * non-JSON-RPC errors. A tool result with isError: true reaches 'completed',
-   * not 'failed'."
+   * - a `ToolError` from `@mcpview/contracts` completes the task with its
+   *   `isError` result (`structuredContent.error`), as does a
+   *   `toolErrorMapper` result;
+   * - any other value is a defect: the task fails with JSON-RPC -32603
+   *   `Internal error` and `data: { problem: "internal_error", tool,
+   *   recovery }`. Its text goes to the server log only. This includes an
+   *   object shaped `{ code, message }`;
+   * - a `DOMException` named `AbortError` cancels the task.
+   *
+   * Spec: "The 'failed' status MUST NOT be used for non-JSON-RPC errors. A tool
+   * result with isError: true reaches 'completed', not 'failed'."
+   *
+   * A `TaskStore` used without `formatFailure` keeps its own conversion: an
+   * object shaped `{ code, message }` is copied into the failed task, and any
+   * other value fails it with -32603 and the value's text.
    */
   readonly run: (ctrl: TaskController) => Promise<unknown>;
 }
@@ -183,6 +191,22 @@ export type DetailedTask =
  * The caller builds the response manually; see integration instructions.)
  */
 export type CreateTaskResultFields = Task;
+
+/**
+ * What a failed task becomes, as decided by the `formatFailure` callback of
+ * {@linkcode TaskStore.spawn}: a completed task with a result (a tool error
+ * result with `isError: true`), or a failed task with a JSON-RPC error.
+ */
+export type TaskFailureOutcome =
+  | { readonly status: "completed"; readonly result: Record<string, unknown> }
+  | { readonly status: "failed"; readonly error: Record<string, unknown> };
+
+/**
+ * Error of a failed task when `formatFailure` itself throws. It carries no
+ * text from either exception.
+ */
+const FAILURE_FORMATTER_DEFECT: Readonly<Record<string, unknown>> = Object
+  .freeze({ code: -32603, message: "Internal error" });
 
 // ── TaskStore options ─────────────────────────────────────────────────────────
 
@@ -398,6 +422,33 @@ function isJsonRpcError(v: unknown): v is { code: number; message: string } {
 }
 
 /**
+ * Store the outcome `formatFailure` gives for `failure`: a completed task with
+ * its result or a failed task with its error. A formatter that throws fails the
+ * task with {@linkcode FAILURE_FORMATTER_DEFECT}, without any text.
+ */
+function applyFailureOutcome(
+  internal: InternalTask,
+  formatFailure: (failure: unknown) => TaskFailureOutcome,
+  failure: unknown,
+): void {
+  let outcome: TaskFailureOutcome;
+  try {
+    outcome = formatFailure(failure);
+  } catch {
+    internal.status = "failed";
+    internal.error = { ...FAILURE_FORMATTER_DEFECT };
+    return;
+  }
+  if (outcome.status === "completed") {
+    internal.status = "completed";
+    internal.result = outcome.result;
+  } else {
+    internal.status = "failed";
+    internal.error = outcome.error;
+  }
+}
+
+/**
  * Convert internal task state to the spec's public DetailedTask shape.
  *
  * This is the only place where the internal Map is converted to a Record
@@ -550,11 +601,19 @@ export class TaskStore {
    * task is durably created — a subsequent tasks/get for the returned taskId
    * must resolve immediately." Fulfilled: we insert into `_tasks` before
    * returning.
+   *
+   * `formatResult` turns the value of `run()` into the stored result.
+   * `formatFailure`, when given, decides what a failure becomes: a rejection
+   * of `run()` other than an `AbortError` (which cancels the task), or a throw
+   * from `formatResult`. Its outcome is stored as is. When it throws, the task
+   * fails with `{ code: -32603, message: "Internal error" }`. Without it, the
+   * store keeps its own conversion (see `AsyncTaskDescriptor.run`).
    */
   spawn(
     descriptor: AsyncTaskDescriptor,
     owner: string,
     formatResult?: (raw: unknown) => Record<string, unknown>,
+    formatFailure?: (failure: unknown) => TaskFailureOutcome,
   ): CreateTaskResultFields {
     // A tool handler can settle after shutdown began — the pipeline is async and
     // abort is cooperative. Spawning then would start un-abortable work in a store
@@ -722,15 +781,19 @@ export class TaskStore {
             : normaliseResult(rawResult);
           internal.status = "completed";
         } catch (formatError) {
-          internal.status = "failed";
-          internal.error = {
-            code: -32603,
-            message: `Task result could not be serialised: ${
-              formatError instanceof Error
-                ? formatError.message
-                : String(formatError)
-            }`,
-          };
+          if (formatFailure) {
+            applyFailureOutcome(internal, formatFailure, formatError);
+          } else {
+            internal.status = "failed";
+            internal.error = {
+              code: -32603,
+              message: `Task result could not be serialised: ${
+                formatError instanceof Error
+                  ? formatError.message
+                  : String(formatError)
+              }`,
+            };
+          }
         }
         internal.lastUpdatedAt = new Date().toISOString();
         internal.terminalAt = Date.now();
@@ -744,9 +807,12 @@ export class TaskStore {
         internal.terminalAt = Date.now();
 
         // Distinguish abort (→ cancelled) from JSON-RPC error (→ failed)
-        // from generic error (→ failed with -32603).
+        // from generic error (→ failed with -32603). With formatFailure, the
+        // transport decides everything but the cancellation.
         if (error instanceof DOMException && error.name === "AbortError") {
           internal.status = "cancelled";
+        } else if (formatFailure) {
+          applyFailureOutcome(internal, formatFailure, error);
         } else if (isJsonRpcError(error)) {
           internal.status = "failed";
           // Preserve any extra fields from the thrown object (e.g. `data`).

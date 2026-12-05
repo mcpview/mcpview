@@ -21,6 +21,7 @@ export type {
   InputRequiredTask,
   Task,
   TaskController,
+  TaskFailureOutcome,
   TaskStoreOptions,
   WorkingTask,
 } from "./task-store.ts";

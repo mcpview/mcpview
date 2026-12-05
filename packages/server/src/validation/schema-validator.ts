@@ -22,11 +22,13 @@
 // Deno's import map and then fails at runtime in Node with ERR_MODULE_NOT_FOUND.
 // This path resolves under both.
 import AjvDefault from "ajv/dist/2020.js";
+import { invalidInputError, TOOL_INPUT_AJV_OPTIONS } from "@mcpview/contracts";
 
 // Get the Ajv constructor (handles ESM/CJS differences)
 const Ajv = (AjvDefault as any).default ?? AjvDefault;
 
-// Type definitions for ajv
+// Type definitions for ajv. With `verbose: true`, ajv also sets `data` (the
+// failing value) and `schema` (the value of the failing keyword).
 interface AjvErrorObject {
   keyword: string;
   instancePath: string;
@@ -34,6 +36,7 @@ interface AjvErrorObject {
   params: Record<string, any>;
   message?: string;
   data?: unknown;
+  schema?: unknown;
 }
 
 interface AjvValidateFunction {
@@ -81,7 +84,17 @@ export interface ValidationResult {
  * the public tool name.
  */
 export interface CompiledSchemaValidator {
+  /** Validate `args` and return the formatted errors. */
   validate(args: Record<string, unknown>): ValidationResult;
+  /**
+   * Validate `args` and throw when they do not match the schema.
+   *
+   * @param toolName - Name of the tool. The error does not contain it: the
+   *   server adds the tool name when it turns the error into a tool result.
+   * @throws {ToolError} `INVALID_INPUT`, built by `invalidInputError` from
+   *   `@mcpview/contracts` (field, keyword, limit, allowed, observed, fields,
+   *   violationCount).
+   */
   validateOrThrow(
     toolName: string,
     args: Record<string, unknown>,
@@ -113,13 +126,14 @@ export class SchemaValidator {
   private ajv: any;
   private validators = new Map<string, CompiledSchemaValidator>();
 
+  /**
+   * ajv runs with `TOOL_INPUT_AJV_OPTIONS` from `@mcpview/contracts`, the
+   * options `@mcpview/compose` uses too: `allErrors` (every violation),
+   * `verbose` (the failing value, for `observed`), `strict: false`,
+   * `useDefaults: true` and `coerceTypes: false`.
+   */
   constructor() {
-    this.ajv = new Ajv({
-      allErrors: true, // Report all errors, not just first
-      strict: false, // Allow additional keywords
-      useDefaults: true, // Apply default values
-      coerceTypes: false, // Don't coerce types (strict validation)
-    });
+    this.ajv = new Ajv(TOOL_INPUT_AJV_OPTIONS);
   }
 
   /**
@@ -150,30 +164,31 @@ export class SchemaValidator {
     schema: Record<string, unknown>,
   ): CompiledSchemaValidator {
     const validate = this.ajv.compile(schema) as AjvValidateFunction;
-    const run = (args: Record<string, unknown>): ValidationResult => {
-      const valid = validate(args);
-
-      if (valid) {
-        return { valid: true, errors: [] };
-      }
-
-      return {
-        valid: false,
-        errors: this.formatErrors(validate.errors || []),
-      };
+    // ajv keeps the errors of the last call on the compiled function, and the
+    // next call replaces them. Each call copies its own errors right after
+    // validate() and never reads validate.errors later.
+    const check = (
+      args: Record<string, unknown>,
+    ): { valid: boolean; errors: AjvErrorObject[] } => {
+      const valid = validate(args) === true;
+      return { valid, errors: valid ? [] : [...(validate.errors ?? [])] };
     };
 
     return Object.freeze({
-      validate: run,
+      validate: (args: Record<string, unknown>): ValidationResult => {
+        const { valid, errors } = check(args);
+        return valid
+          ? { valid: true, errors: [] }
+          : { valid: false, errors: this.formatErrors(errors) };
+      },
       validateOrThrow: (
-        toolName: string,
+        _toolName: string,
         args: Record<string, unknown>,
       ): void => {
-        const result = run(args);
-        if (!result.valid) {
-          const messages = result.errors.map((e) => e.message).join("; ");
-          throw new Error(`Invalid arguments for ${toolName}: ${messages}`);
-        }
+        const { valid, errors } = check(args);
+        // An invalid result without errors is a defect: invalidInputError then
+        // throws a TypeError, and the call fails instead of passing.
+        if (!valid) throw invalidInputError(errors);
       },
     });
   }
@@ -210,9 +225,10 @@ export class SchemaValidator {
   }
 
   /**
-   * Validate and throw if invalid
+   * Validate and throw if invalid. A tool without a registered schema passes.
    *
-   * @throws Error with formatted validation message
+   * @throws {ToolError} `INVALID_INPUT` (see
+   *   {@linkcode CompiledSchemaValidator.validateOrThrow})
    */
   validateOrThrow(toolName: string, args: Record<string, unknown>): void {
     const compiled = this.validators.get(toolName);
@@ -255,6 +271,40 @@ export class SchemaValidator {
         case "maximum":
           message = `Property ${path} must be <= ${param.limit}`;
           expected = `<= ${param.limit}`;
+          break;
+
+        case "exclusiveMinimum":
+          message = `Property ${path} must be > ${param.limit}`;
+          expected = `> ${param.limit}`;
+          break;
+
+        case "exclusiveMaximum":
+          message = `Property ${path} must be < ${param.limit}`;
+          expected = `< ${param.limit}`;
+          break;
+
+        case "const":
+          // JSON form, so that the string "2" and the number 2 differ.
+          expected = JSON.stringify(param.allowedValue);
+          message = `Property ${path} must be equal to ${expected}`;
+          break;
+
+        case "oneOf": {
+          // passingSchemas is null when no branch matched, or the indices of
+          // the branches that matched when more than one did.
+          const passing = param.passingSchemas;
+          const matched = Array.isArray(passing)
+            ? `schemas ${passing.join(", ")}`
+            : "none";
+          message =
+            `Property ${path} must match exactly one oneOf schema, but matches ${matched}`;
+          expected = "exactly one oneOf schema";
+          break;
+        }
+
+        case "not":
+          message = `Property ${path} must not match the schema under not`;
+          expected = "not the schema under not";
           break;
 
         case "minLength":
@@ -325,7 +375,8 @@ export class SchemaValidator {
           break;
 
         default:
-          message = error.message || `Validation failed at ${path}`;
+          // ajv's own message does not name the property.
+          message = `Property ${path} ${error.message || "is invalid"}`;
       }
 
       return {

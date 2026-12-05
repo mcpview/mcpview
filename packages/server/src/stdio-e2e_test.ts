@@ -647,7 +647,22 @@ Deno.test("stdio e2e - a real batch notifies exactly once and a rejected duplica
     >)[0].text,
     "registered batch",
   );
-  assertEquals((byId.get(5)?.error as { code: number }).code, -32603);
+  // The refused batch throws a plain Error inside the tool: a server defect.
+  // Since 0.32.0 the reply carries no text from it (the duplicate URIs stay in
+  // the server log), only `data.problem`, the tool and a recovery.
+  assertEquals(byId.get(5)?.error, {
+    code: -32603,
+    message: "Internal error",
+    data: {
+      problem: "internal_error",
+      tool: "register_duplicate_resource_batch",
+      recovery: "Ask the operator to check the server log for this tool call.",
+    },
+  });
+  assert(
+    !JSON.stringify(messages).includes("already registered"),
+    "the defect text must not reach stdout",
+  );
   assertEquals(resourceNotificationsAfter.get(4), 1);
   assertEquals(resourceNotificationsAfter.get(5), 1);
   assertEquals(

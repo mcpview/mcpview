@@ -5,6 +5,153 @@ All notable changes to `@mcpview/server` (published as `@casys/mcp-server` up to
 
 ## [Unreleased]
 
+## [0.32.0] - 2026-12-05
+
+Tool failures follow the `mcpview.tool-error/1` contract of `@mcpview/contracts`
+0.4.0. The "Tool errors" section of the README describes the results, the
+reserved codes and the mapper.
+
+### Security (breaking)
+
+- A server defect no longer sends its text to the client. A value thrown during
+  a tool call that is not a `ToolError`, and that `toolErrorMapper` does not
+  map, gives JSON-RPC `-32603` with message `Internal error` and
+  `data: { problem: "internal_error", tool, recovery }`, on HTTP and on stdio.
+  The thrown text goes to the server log only, in a `TOOL_CALL_DEFECT` line.
+  Before, the reply copied the error message, which could hold private paths or
+  secrets. A logger that throws does not change the reply.
+- On stdio, a `ProtocolError` or an object with a numeric `code` thrown by a
+  handler was written to the client as is, code and message included. It is now
+  a defect, as on HTTP. A tool result that cannot be serialized is also a defect
+  on stdio, as on HTTP.
+- Tasks extension: a task follows the same rules as a synchronous call. A value
+  thrown by `run()`, or a result that cannot be serialized, fails the task with
+  the same `Internal error` and `data`; the text goes to the log. Before, the
+  failed task carried the thrown message or
+  `Task result could not be serialised: <text>`, and an object
+  `{ code, message }` thrown by `run()` was copied as the task error. A
+  `ToolError` thrown by `run()` now completes the task with its `isError`
+  result. Before, it failed the task with `-32603` and its message.
+- The MRTR error `mrtr_key_unavailable` (a tool call whose signing key cannot be
+  imported) no longer carries `data.detail` with the import error. The server
+  logs `{"problem":"mrtr_key_unavailable","detail":...}` instead.
+
+### Changed (breaking)
+
+- Schema validation (`validateSchema: true`) gives an `isError` result with code
+  `INVALID_INPUT`. Before, it gave JSON-RPC `-32603` with the text
+  `Invalid arguments for <tool>: ...`. The context holds `field` (a JSON
+  Pointer, absent at the root), `keyword`, `limit`, `unit`, `expected`,
+  `allowed`, `observed`, `fields` and `violationCount`. `observed` is the
+  refused argument when it is a scalar, a string cut to 1024 characters, or a
+  length or a count for `minLength`, `maxLength`, `minItems`, `maxItems` and
+  `maxProperties`. It is never an object or an array. A string argument refused
+  by `type`, `enum`, `const`, `pattern` or `format` is therefore part of the
+  error.
+- `SchemaValidator.validateOrThrow` and
+  `CompiledSchemaValidator.validateOrThrow` throw a `ToolError` with code
+  `INVALID_INPUT`, built by `invalidInputError` from `@mcpview/contracts`.
+  Before, they threw `Error("Invalid arguments for <tool>: ...")`. The message
+  no longer names the tool. The `toolName` parameter is kept and no longer used.
+- The `reject` backpressure strategy gives a `BUSY` tool error with
+  `reason: "at_capacity"`, `limit` (`maxConcurrent`), `unit: "requests"` and
+  `retryable: true`. Before, it gave JSON-RPC `-32603` with the text
+  `Server at capacity (N concurrent requests)`. `RequestQueue.acquire()` throws
+  this `ToolError`.
+- The tool rate limit (`rateLimit`) gives a `RATE_LIMITED` tool error with
+  `retryAfterMs` (at least 1), `limit` (`maxRequests`), `unit: "requests"` and
+  `retryable: true`:
+  - `reason: "limit_exceeded"` with `onLimitExceeded: "reject"`. Before:
+    `Rate limit exceeded. Retry after Ns`, as JSON-RPC `-32000` on HTTP and
+    `-32603` on stdio.
+  - `reason: "wait_timeout"` when no slot opens within `windowMs` in wait mode.
+    Before: `-32000` on HTTP and `-32603` on stdio, with the limiter key in the
+    message.
+
+  The limiter key returned by `keyExtractor` is never part of the error.
+  `RateLimiter.waitForSlot()` throws this `ToolError`.
+- No JSON-RPC code is chosen from the text of an error message. A handler error
+  whose message starts with `Unknown tool` or `Rate limit` now gives `-32603`. A
+  call to a tool that is not registered gives `-32602` with
+  `data: { problem: "unknown_tool", tool, recovery }`.
+- Tool names must have 1 to 128 characters. `registerTool`, `registerTools`,
+  `registerToolLive` and `registerAppOnlyTool` throw a `ToolErrorContractError`
+  (`TOOL_ERROR_FIELD_INVALID`, field `/tool/name`) for any other name.
+- `toolErrorMapper` is no longer called for a `ToolError` or for an unknown
+  tool.
+- The tool error path logs one JSON object per line, with a `code` from
+  `TOOL_ERROR_LOG_CODES`. The prose lines `Error executing tool <name>: ...`,
+  `Tool <name> returned business error: ...` and
+  `toolErrorMapper threw for tool <name>: ...` are replaced by
+  `TOOL_CALL_DEFECT` (with `requestId` and `thrown`), `TOOL_ERROR_MAPPED_TEXT`
+  and `TOOL_ERROR_MAPPER_THREW`.
+- The input validator runs ajv with `TOOL_INPUT_AJV_OPTIONS`, which adds
+  `verbose: true`. `ValidationError.value` returned by `validate()` now holds
+  the failing value. Before, it was always `undefined`.
+- `validate()` formats `exclusiveMinimum`, `exclusiveMaximum`, `const`, `oneOf`
+  and `not` with the property path. The fallback message for other keywords now
+  starts with `Property <path>`. Messages for the other keywords do not change.
+- A compiled input schema whose validate function does not return `true` (for
+  example an `$async` schema, which returns a Promise) now counts as invalid.
+  Before, every call passed.
+- Dependency: `@mcpview/contracts` `^0.4.0` (was `^0.2.1`).
+
+### Added
+
+- A `ToolError` from `@mcpview/contracts` thrown by a handler or a middleware is
+  sent as an `isError` result. `structuredContent.error` holds the payload and
+  `content[0].text` its text form. HTTP and stdio send the same result.
+- `toolErrorMapper` may return a `ToolError`, or its fields (`ToolErrorFields`;
+  a `ToolErrorPayload` also fits, its `schemaVersion` and `tool` are ignored).
+  The server rebuilds fields with `new ToolError()`, so sizes are bounded, and
+  sends the error under the called tool. A string still gives the text-only
+  result. A field of the wrong type is logged as
+  `TOOL_ERROR_MAPPER_PAYLOAD_INVALID` and the call becomes a defect.
+- `MCPTool.errors` declares the codes a tool may emit. Registration refuses an
+  invalid list with a `ToolErrorContractError` (`TOOL_ERROR_FIELD_INVALID`,
+  `TOOL_ERROR_CODE_INVALID` or `TOOL_ERROR_CODE_DUPLICATE`). `tools/list` adds
+  `_meta["io.mcpview/tool-errors"]` with `schema: "mcpview.tool-error/1"` and
+  `codes`, the declared codes and the reserved codes of the configuration,
+  sorted. Results never carry this key. A code outside the list is still sent
+  and logged once per tool and code as `UNDECLARED_TOOL_ERROR_CODE`.
+- At registration, the server validates a conforming tool error against each
+  `outputSchema` with ajv and logs `OUTPUT_SCHEMA_REJECTS_TOOL_ERROR` once per
+  tool name when it is rejected. The schema is compiled under draft-07 when its
+  `$schema` is `http://json-schema.org/draft-07/schema#` (the default of
+  zod-to-json-schema), under draft 2020-12 otherwise. A schema that does not
+  compile is logged as `OUTPUT_SCHEMA_NOT_CHECKED`. SDK 1.x clients validate
+  `structuredContent` even on errors. Wrap the schema with
+  `withToolErrorEnvelope()` from `@mcpview/contracts`.
+- `TOOL_ERROR_LOG_CODES` and the type `ToolErrorLogCode` list the codes of the
+  tool error log lines.
+- The HTTP transport rate limit (`ipRateLimit`, status 429) adds
+  `error.data: { problem: "rate_limited", retryAfterMs, recovery }`. The status,
+  the code `-32000` and the `Retry-After` header do not change.
+
+### Migration
+
+- A client or a test that reads `-32603` with the validation text, `-32603`
+  `Server at capacity` or `-32000` `Rate limit exceeded` for a tool call must
+  read the `isError` result. `result.structuredContent.error.code` is
+  `INVALID_INPUT`, `BUSY` or `RATE_LIMITED`. `readToolError()` from
+  `@mcpview/contracts` parses the result.
+- The text of a defect is in the server log, no longer in the reply. Find it by
+  `tool` and `requestId` in the `TOOL_CALL_DEFECT` line.
+- A handler that threw a `ProtocolError` (for example `-32602`) or an object
+  with a numeric `code` on purpose now gets `-32603` `Internal error`. Throw a
+  `ToolError` instead.
+- A task whose `run()` threw `{ code, message }` to fail with that error now
+  fails with `-32603` `Internal error`. Throw a `ToolError` to report an
+  expected failure: the task completes with its `isError` result.
+- A log pipeline that matched the former prose lines must match the JSON lines
+  and their `code`.
+- A tool with an `outputSchema` should wrap it with `withToolErrorEnvelope()`.
+  Otherwise SDK 1.x clients reject its tool errors.
+- `ToolError`, `toolErrorPayload`, `readToolError` and `withToolErrorEnvelope`
+  come from `@mcpview/contracts`, which `@mcpview/server` does not re-export.
+  Add `@mcpview/contracts` `^0.4.0` to the dependencies of a server that uses
+  them.
+
 ## [0.31.0] - 2026-12-05
 
 ### Security — BREAKING on the HTTP transport

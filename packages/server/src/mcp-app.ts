@@ -31,6 +31,25 @@ import {
 } from "@modelcontextprotocol/server/stdio";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
+// Draft 2020-12 build, spelled as the full `dist/` path for the npm build (see
+// validation/schema-validator.ts).
+import AjvDefault from "ajv/dist/2020.js";
+// Draft-07 build (ajv's main entry), for an outputSchema whose `$schema` names
+// draft-07. SDK 1.x clients validate with it.
+import AjvDraft07Default from "ajv";
+import {
+  CANONICAL_TOOL_ERROR_STRUCTURED_CONTENT,
+  clipValue,
+  isToolError,
+  type ReservedToolErrorCode,
+  TOOL_CODE_PATTERN,
+  TOOL_ERROR_LIMITS,
+  TOOL_ERROR_SCHEMA,
+  ToolError,
+  ToolErrorContractError,
+  type ToolErrorFields,
+  toolErrorResult,
+} from "@mcpview/contracts";
 import {
   checkHostOrigin,
   resolveHostOriginPolicy,
@@ -90,8 +109,13 @@ import {
 import {
   type DetailedTask,
   isAsyncTaskDescriptor,
+  type TaskFailureOutcome,
   TaskStore,
 } from "./tasks/mod.ts";
+import {
+  TOOL_ERROR_LOG_CODES,
+  type ToolErrorLogCode,
+} from "./tool-error-log-codes.ts";
 import {
   checkInputRequestCapabilities,
   guardMrtrRetry,
@@ -145,6 +169,7 @@ import {
  */
 const BOUND_TOOL = Symbol("McpApp.boundTool");
 const COMPILED_INPUT_SCHEMA = Symbol("McpApp.compiledInputSchema");
+const TOOL_ERROR_CODES = Symbol("McpApp.toolErrorCodes");
 
 /**
  * Tool definition with its executable policies.
@@ -152,6 +177,12 @@ const COMPILED_INPUT_SCHEMA = Symbol("McpApp.compiledInputSchema");
 interface ToolWithHandler extends MCPTool {
   handler: ToolHandler;
   [COMPILED_INPUT_SCHEMA]?: CompiledSchemaValidator;
+  /**
+   * Sorted codes the tool may emit: its declared `errors` plus the reserved
+   * codes the server configuration makes possible. Listed in `tools/list` when
+   * the tool declares `errors`; used to log undeclared codes.
+   */
+  [TOOL_ERROR_CODES]: readonly string[];
 }
 
 type ToolExecutionContext = MiddlewareContext & {
@@ -161,6 +192,313 @@ type ToolExecutionContext = MiddlewareContext & {
 interface ToolExecutionResult {
   result: MiddlewareResult;
   tool?: ToolWithHandler;
+}
+
+// ── Tool errors (contract mcpview.tool-error/1) ─────────────────────────────
+
+/**
+ * Key of a tool's `_meta` in `tools/list` that lists the codes it may emit:
+ * `{ schema: "mcpview.tool-error/1", codes: [...] }`. It is never copied into a
+ * tool result.
+ */
+const TOOL_ERRORS_META_KEY = "io.mcpview/tool-errors";
+
+/** Recovery of a server defect. The text of the exception is in the log only. */
+const INTERNAL_ERROR_RECOVERY =
+  "Ask the operator to check the server log for this tool call.";
+
+/** Recovery of a call to a tool name that is not registered. */
+const UNKNOWN_TOOL_RECOVERY = "Call tools/list and use a listed tool name.";
+
+/**
+ * Recovery of the HTTP transport rate limit. It names the `retryAfterMs` data
+ * key, so the text does not change from one refusal to the next.
+ */
+const RATE_LIMITED_RECOVERY = "Call again after retryAfterMs milliseconds.";
+
+/**
+ * A `tools/call` for a name that no registered tool has: JSON-RPC -32602 on
+ * HTTP and on stdio. The name is cut to the tool name bound (128 characters).
+ */
+class UnknownToolError extends ProtocolError {
+  constructor(toolName: string) {
+    const tool = clipValue(toolName, TOOL_ERROR_LIMITS.tool);
+    super(ProtocolErrorCode.InvalidParams, `Unknown tool: ${tool}`, {
+      problem: "unknown_tool",
+      tool,
+      recovery: UNKNOWN_TOOL_RECOVERY,
+    });
+  }
+}
+
+/**
+ * A server defect in a tool call: JSON-RPC -32603 `Internal error` on HTTP and
+ * on stdio. It carries no text from the exception, which may hold private paths
+ * or secrets; that text goes to the log.
+ */
+class ToolCallDefect extends ProtocolError {
+  constructor(toolName: string) {
+    super(ProtocolErrorCode.InternalError, "Internal error", {
+      problem: "internal_error",
+      tool: clipValue(toolName, TOOL_ERROR_LIMITS.tool),
+      recovery: INTERNAL_ERROR_RECOVERY,
+    });
+  }
+}
+
+function typeName(value: unknown): string {
+  if (value === null) return "null";
+  if (Array.isArray(value)) return "array";
+  return typeof value;
+}
+
+/**
+ * Text of a thrown value, for the log only: the message of an `Error`, a
+ * string as is, the JSON of any other value when it has one. Never throws.
+ */
+function describeThrown(thrown: unknown): string {
+  try {
+    if (thrown instanceof Error) return String(thrown.message);
+    if (typeof thrown === "string") return thrown;
+    const json = JSON.stringify(thrown);
+    if (typeof json === "string") return json;
+    return String(thrown);
+  } catch {
+    return Object.prototype.toString.call(thrown);
+  }
+}
+
+/** JSON-RPC id of the `tools/call` being handled, when the transport has one. */
+type ToolCallRequestId = string | number | undefined;
+
+/** The `requestId` field of a log line; a string id is cut to 128 characters. */
+function requestIdField(
+  requestId: ToolCallRequestId,
+): { requestId?: string | number } {
+  if (requestId === undefined) return {};
+  return {
+    requestId: typeof requestId === "string"
+      ? clipValue(requestId, TOOL_ERROR_LIMITS.tool)
+      : requestId,
+  };
+}
+
+/** `fault` and `field` of a `ToolErrorContractError`, for a log line. */
+function contractFaultFields(
+  fault: unknown,
+): { fault: string; field?: string } | undefined {
+  if (!(fault instanceof ToolErrorContractError)) return undefined;
+  return {
+    fault: fault.code,
+    ...(typeof fault.context.field === "string"
+      ? { field: fault.context.field }
+      : {}),
+  };
+}
+
+/** The JSON-RPC `error` member for a ProtocolError: code, message, data. */
+function jsonRpcErrorBody(wire: ProtocolError): Record<string, unknown> {
+  return {
+    code: wire.code,
+    message: wire.message,
+    ...(wire.data !== undefined ? { data: wire.data } : {}),
+  };
+}
+
+/** A tool name of 1 to 128 characters, the MCP tool name bound (SEP-986). */
+function isContractToolName(value: unknown): value is string {
+  return typeof value === "string" && value.length >= 1 &&
+    value.length <= TOOL_ERROR_LIMITS.tool;
+}
+
+const TOOL_NAME_EXPECTED =
+  `a string of 1 to ${TOOL_ERROR_LIMITS.tool} characters`;
+
+/**
+ * Refuse a tool name that no tool error payload could carry. Throws
+ * `ToolErrorContractError` (`TOOL_ERROR_FIELD_INVALID`, field `/tool/name`).
+ */
+function assertRegistrableToolName(name: unknown): void {
+  if (isContractToolName(name)) return;
+  const recovery =
+    `Register the tool under a name of 1 to ${TOOL_ERROR_LIMITS.tool} characters (MCP tool name rule).`;
+  if (typeof name !== "string") {
+    throw new ToolErrorContractError(
+      "TOOL_ERROR_FIELD_INVALID",
+      "The tool name is not a string.",
+      recovery,
+      {
+        field: "/tool/name",
+        expected: TOOL_NAME_EXPECTED,
+        observedType: typeName(name),
+      },
+    );
+  }
+  throw new ToolErrorContractError(
+    "TOOL_ERROR_FIELD_INVALID",
+    `The tool name has ${name.length} characters; it must have 1 to ${TOOL_ERROR_LIMITS.tool}.`,
+    recovery,
+    {
+      field: "/tool/name",
+      expected: TOOL_NAME_EXPECTED,
+      observed: name.length,
+      limit: name.length === 0 ? 1 : TOOL_ERROR_LIMITS.tool,
+      unit: "chars",
+    },
+  );
+}
+
+/**
+ * Validate `MCPTool.errors` and return a frozen copy, or `undefined` when the
+ * tool declares nothing. Throws `ToolErrorContractError`: `TOOL_ERROR_FIELD_INVALID`
+ * for a value that is not an array, `TOOL_ERROR_CODE_INVALID` for a code that
+ * does not match `TOOL_CODE_PATTERN`, `TOOL_ERROR_CODE_DUPLICATE` for a code
+ * declared twice. `context.field` points at the faulty entry.
+ */
+function readDeclaredToolErrorCodes(
+  errors: unknown,
+): readonly string[] | undefined {
+  if (errors === undefined) return undefined;
+  if (!Array.isArray(errors)) {
+    throw new ToolErrorContractError(
+      "TOOL_ERROR_FIELD_INVALID",
+      "The field /tool/errors is not an array of codes.",
+      "Pass errors as an array of UPPER_SNAKE codes, or omit it.",
+      {
+        field: "/tool/errors",
+        expected: "an array of codes",
+        observedType: typeName(errors),
+      },
+    );
+  }
+  const seen = new Set<string>();
+  errors.forEach((code: unknown, index) => {
+    const field = `/tool/errors/${index}`;
+    if (typeof code !== "string" || !TOOL_CODE_PATTERN.test(code)) {
+      throw new ToolErrorContractError(
+        "TOOL_ERROR_CODE_INVALID",
+        `The code at ${field} does not match ${TOOL_CODE_PATTERN.source}.`,
+        "Use an UPPER_SNAKE code of at most 64 characters that starts with a letter.",
+        {
+          field,
+          expected: TOOL_CODE_PATTERN.source,
+          ...(typeof code === "string"
+            ? { observed: clipValue(code) }
+            : { observedType: typeName(code) }),
+        },
+      );
+    }
+    if (seen.has(code)) {
+      throw new ToolErrorContractError(
+        "TOOL_ERROR_CODE_DUPLICATE",
+        `The code ${code} at ${field} is already declared.`,
+        "Declare each code once.",
+        { field, observed: code },
+      );
+    }
+    seen.add(code);
+  });
+  return Object.freeze([...errors] as string[]);
+}
+
+/** Declared and reserved codes, without duplicates, in code unit order. */
+function listedToolErrorCodes(
+  declared: readonly string[],
+  reserved: readonly string[],
+): readonly string[] {
+  // Default sort compares UTF-16 code units: the same order on every host,
+  // unlike localeCompare.
+  return Object.freeze([...new Set([...declared, ...reserved])].sort());
+}
+
+/** The six fields of a `ToolErrorPayload` that `new ToolError()` reads. */
+function pickToolErrorFields(value: unknown): unknown {
+  if (typeof value !== "object" || value === null) return value;
+  const candidate = value as Record<string, unknown>;
+  return {
+    code: candidate.code,
+    message: candidate.message,
+    context: candidate.context,
+    recovery: candidate.recovery,
+    retryable: candidate.retryable,
+    effects: candidate.effects,
+  };
+}
+
+interface OutputSchemaAjv {
+  compile(schema: Record<string, unknown>): (data: unknown) => boolean;
+  removeSchema(schema: Record<string, unknown>): unknown;
+}
+
+// deno-lint-ignore no-explicit-any
+const Ajv2020 = (AjvDefault as any).default ?? AjvDefault;
+// deno-lint-ignore no-explicit-any
+const AjvDraft07 = (AjvDraft07Default as any).default ?? AjvDraft07Default;
+
+/** JSON Schema drafts the outputSchema check compiles. */
+type OutputSchemaDraft = "draft-07" | "draft-2020-12";
+
+/** `$schema` of draft-07, without the empty fragment `#`. */
+const DRAFT_07_SCHEMA_URI = "http://json-schema.org/draft-07/schema";
+
+/**
+ * The draft an `outputSchema` is checked under: draft-07 when its `$schema` is
+ * the draft-07 URI (with or without `#`), draft 2020-12 otherwise. Another
+ * `$schema` value does not compile under draft 2020-12, so it is not checked.
+ */
+function outputSchemaDraft(schema: Record<string, unknown>): OutputSchemaDraft {
+  const declared = schema.$schema;
+  return typeof declared === "string" &&
+      declared.replace(/#$/, "") === DRAFT_07_SCHEMA_URI
+    ? "draft-07"
+    : "draft-2020-12";
+}
+
+/** One ajv per draft, created on the first schema of that draft. */
+const outputSchemaAjvs: Partial<Record<OutputSchemaDraft, OutputSchemaAjv>> =
+  {};
+
+function outputSchemaAjv(draft: OutputSchemaDraft): OutputSchemaAjv {
+  const Ctor = draft === "draft-07" ? AjvDraft07 : Ajv2020;
+  // `logger: false`: an unknown `format` must not print to the console.
+  return outputSchemaAjvs[draft] ??= new Ctor({
+    strict: false,
+    allErrors: false,
+    logger: false,
+  }) as OutputSchemaAjv;
+}
+
+/**
+ * Whether a conforming tool error `structuredContent` validates against an
+ * `outputSchema`: `"accepts"`, `"rejects"`, or `"not_checked"` when the schema
+ * does not compile under its draft. SDK 1.x clients validate
+ * `structuredContent` even when `isError` is true, so a schema that rejects it
+ * makes the client drop the error.
+ */
+function checkOutputSchemaAgainstToolError(
+  schema: Record<string, unknown>,
+): "accepts" | "rejects" | "not_checked" {
+  const ajv = outputSchemaAjv(outputSchemaDraft(schema));
+  try {
+    let validate: (data: unknown) => boolean;
+    try {
+      validate = ajv.compile(schema);
+    } catch {
+      return "not_checked";
+    }
+    return validate(CANONICAL_TOOL_ERROR_STRUCTURED_CONTENT) === true
+      ? "accepts"
+      : "rejects";
+  } finally {
+    // The check runs once per registration: keep no compiled schema, so a
+    // later schema with the same $id compiles and memory stays flat. A failed
+    // compilation can leave the schema in the cache too.
+    try {
+      ajv.removeSchema(schema);
+    } catch {
+      // Not cached.
+    }
+  }
 }
 
 /**
@@ -463,6 +801,22 @@ export class McpApp {
   private tools = new Map<string, ToolWithHandler>();
 
   /**
+   * Reserved tool error codes this configuration can emit for any tool:
+   * `INVALID_INPUT` always, `BUSY` with the `reject` backpressure strategy,
+   * `RATE_LIMITED` with `rateLimit`. Fixed at construction.
+   */
+  private readonly frameworkToolErrorCodes: readonly ReservedToolErrorCode[];
+
+  /** `tool\0code` pairs already logged as UNDECLARED_TOOL_ERROR_CODE. */
+  private readonly undeclaredToolErrorCodes = new Set<string>();
+
+  /**
+   * `code\0tool` pairs already logged as OUTPUT_SCHEMA_REJECTS_TOOL_ERROR or
+   * OUTPUT_SCHEMA_NOT_CHECKED.
+   */
+  private readonly outputSchemaReports = new Set<string>();
+
+  /**
    * Tool name → parameters the tool asked clients to mirror into
    * `Mcp-Param-{Name}` headers (spec 2026-07-28, `x-mcp-header`).
    *
@@ -635,6 +989,13 @@ export class McpApp {
         windowMs: options.rateLimit.windowMs,
       });
     }
+
+    const frameworkCodes: ReservedToolErrorCode[] = ["INVALID_INPUT"];
+    if ((options.backpressureStrategy ?? "sleep") === "reject") {
+      frameworkCodes.push("BUSY");
+    }
+    if (options.rateLimit) frameworkCodes.push("RATE_LIMITED");
+    this.frameworkToolErrorCodes = Object.freeze(frameworkCodes);
 
     // Optional schema validation
     if (options.validateSchema) {
@@ -881,10 +1242,9 @@ export class McpApp {
           result = execution.result;
           executedTool = execution.tool;
         } catch (error) {
-          return this.handleToolError(
-            error,
-            toolName,
-          ) as unknown as CallToolResult;
+          // An isError result, or a ProtocolError (-32602 unknown tool, -32603
+          // defect) that the SDK writes as the JSON-RPC error, as HTTP does.
+          return this.stdioToolFailure(error, toolName, ctx.mcpReq.id);
         }
 
         if (isRecord(result) && result["resultType"] === "input_required") {
@@ -907,13 +1267,18 @@ export class McpApp {
           return built.result as unknown as InputRequiredResult;
         }
 
-        // Serialization errors are framework bugs, not tool errors —
-        // let them propagate
-        return this.buildToolCallResult(
-          toolName,
-          result,
-          executedTool,
-        ) as unknown as CallToolResult;
+        // A result that cannot be serialized is a defect. It takes the same
+        // path as on HTTP, so its error text (a toJSON() message, the property
+        // path of a cycle) stays in the log.
+        try {
+          return this.buildToolCallResult(
+            toolName,
+            result,
+            executedTool,
+          ) as unknown as CallToolResult;
+        } catch (error) {
+          return this.stdioToolFailure(error, toolName, ctx.mcpReq.id);
+        }
       },
     );
   }
@@ -1009,8 +1374,14 @@ export class McpApp {
    * Schema compilation and mirrored-header validation happen before any public
    * registry state changes. Re-registering an invalid live definition therefore
    * leaves the previous handler, scopes, schema and header policy intact.
+   *
+   * The tool name (1 to 128 characters) and the declared `errors` are checked
+   * first; a fault throws `ToolErrorContractError`. An `outputSchema` that
+   * rejects the tool error envelope is logged, not refused.
    */
   private commitToolRegistration(tool: MCPTool, handler: ToolHandler): void {
+    assertRegistrableToolName(tool.name);
+    const declaredCodes = readDeclaredToolErrorCodes(tool.errors);
     const mirrored = this.collectToolMirroredParams(tool);
     const requiredScopes = tool.requiredScopes === undefined
       ? undefined
@@ -1019,7 +1390,12 @@ export class McpApp {
     const stored: ToolWithHandler = {
       ...tool,
       ...(requiredScopes !== undefined ? { requiredScopes } : {}),
+      ...(declaredCodes !== undefined ? { errors: declaredCodes } : {}),
       handler,
+      [TOOL_ERROR_CODES]: listedToolErrorCodes(
+        declaredCodes ?? [],
+        this.frameworkToolErrorCodes,
+      ),
     };
 
     // Ajv compiles before updating its name cache. If compilation throws, the
@@ -1034,11 +1410,34 @@ export class McpApp {
       stored[COMPILED_INPUT_SCHEMA] = compiledInputSchema;
     }
 
+    this.checkOutputSchemaAcceptsToolError(tool);
     this.tools.set(tool.name, stored);
     // Replace wholesale: re-registering a tool without annotations must clear
     // whatever a previous definition left behind.
     if (mirrored.length > 0) this.mirroredParams.set(tool.name, mirrored);
     else this.mirroredParams.delete(tool.name);
+  }
+
+  /**
+   * Log once per tool name when its `outputSchema` rejects the canonical tool
+   * error `structuredContent` (OUTPUT_SCHEMA_REJECTS_TOOL_ERROR), or does not
+   * compile, so it could not be checked (OUTPUT_SCHEMA_NOT_CHECKED). The check
+   * compiles the schema with ajv under draft-07 when its `$schema` names
+   * draft-07, under draft 2020-12 otherwise. The schema is never rewritten.
+   * Wrap it with `withToolErrorEnvelope()` from `@mcpview/contracts` to accept
+   * errors.
+   */
+  private checkOutputSchemaAcceptsToolError(tool: MCPTool): void {
+    if (tool.outputSchema === undefined) return;
+    const check = checkOutputSchemaAgainstToolError(tool.outputSchema);
+    if (check === "accepts") return;
+    const code = check === "rejects"
+      ? TOOL_ERROR_LOG_CODES.OUTPUT_SCHEMA_REJECTS_TOOL_ERROR
+      : TOOL_ERROR_LOG_CODES.OUTPUT_SCHEMA_NOT_CHECKED;
+    const key = `${code}\u0000${tool.name}`;
+    if (this.outputSchemaReports.has(key)) return;
+    this.outputSchemaReports.add(key);
+    this.logToolErrorEvent(code, tool.name);
   }
 
   registerTool(tool: MCPTool, handler: ToolHandler): void {
@@ -1206,7 +1605,7 @@ export class McpApp {
     this.middlewareRunner = createMiddlewareRunner(pipeline, (ctx) => {
       const tool = (ctx as ToolExecutionContext)[BOUND_TOOL];
       if (!tool) {
-        throw new Error(`Unknown tool: ${ctx.toolName}`);
+        throw new UnknownToolError(ctx.toolName);
       }
       return Promise.resolve(tool.handler(ctx.args, {
         toolName: tool.name,
@@ -2307,10 +2706,11 @@ export class McpApp {
           rlHeaders,
         );
         if (!rateLimit.allowed) {
-          const retryAfter = Math.max(
-            1,
-            Math.ceil(rateLimit.retryAfterMs / 1000),
-          );
+          // A transport refusal, before any tool: it stays a JSON-RPC error.
+          // `retryAfterMs` is at least 1; Retry-After is the same delay rounded
+          // up to whole seconds, at least 1.
+          const retryAfterMs = Math.max(1, Math.ceil(rateLimit.retryAfterMs));
+          const retryAfter = Math.max(1, Math.ceil(retryAfterMs / 1000));
           return jsonRpcResponse(
             {
               jsonrpc: "2.0",
@@ -2318,6 +2718,11 @@ export class McpApp {
               error: {
                 code: -32000,
                 message: `Rate limit exceeded. Retry after ${retryAfter}s`,
+                data: {
+                  problem: "rate_limited",
+                  retryAfterMs,
+                  recovery: RATE_LIMITED_RECOVERY,
+                },
               },
             },
             429,
@@ -2895,10 +3300,12 @@ export class McpApp {
                 task = this.taskStore.spawn(
                   result,
                   owner,
-                  // Same conversion the synchronous path uses, so a handler's
-                  // return value produces an identical result either way.
+                  // Same conversions the synchronous path uses, so a handler's
+                  // return value or failure produces an identical result
+                  // either way. A defect's text stays in the log.
                   (raw) =>
                     this.buildToolCallResult(toolName, raw, executedTool),
+                  (failure) => this.taskFailureOutcome(failure, toolName, id),
                 );
               } catch (spawnError) {
                 // Narrowed to the actual shutdown condition. A blanket catch
@@ -2976,42 +3383,29 @@ export class McpApp {
               }
             }
 
-            // Delegate to centralized error handler
+            // Delegate to centralized error handler. It returns an isError
+            // result or throws the ProtocolError to write, the same one the
+            // stdio transport writes.
+            let isErrorResult: Record<string, unknown>;
             try {
-              const isErrorResult = this.handleToolError(error, toolName);
+              isErrorResult = this.handleToolError(error, toolName, id);
+            } catch (rethrown) {
               return c.json({
                 jsonrpc: "2.0",
                 id,
-                // An `isError: true` tool result is still a completed JSON-RPC
-                // result, so it carries `resultType: "complete"`. Only MRTR
-                // interim results (Track B) use `"input_required"`.
-                result: this.stampResult(
-                  isErrorResult as Record<string, unknown>,
-                  statelessVersion,
+                error: jsonRpcErrorBody(
+                  this.toolFailureWireError(rethrown, toolName, id),
                 ),
               });
-            } catch (rethrown) {
-              this.log(
-                `Error executing tool ${toolName}: ${
-                  rethrown instanceof Error
-                    ? rethrown.message
-                    : String(rethrown)
-                }`,
-              );
-              const errorMessage = rethrown instanceof Error
-                ? rethrown.message
-                : "Tool execution failed";
-              const errorCode = errorMessage.startsWith("Unknown tool")
-                ? -32602
-                : errorMessage.startsWith("Rate limit")
-                ? -32000
-                : -32603;
-              return c.json({
-                jsonrpc: "2.0",
-                id,
-                error: { code: errorCode, message: errorMessage },
-              });
             }
+            return c.json({
+              jsonrpc: "2.0",
+              id,
+              // An `isError: true` tool result is still a completed JSON-RPC
+              // result, so it carries `resultType: "complete"`. Only MRTR
+              // interim results (Track B) use `"input_required"`.
+              result: this.stampResult(isErrorResult, statelessVersion),
+            });
           }
         }
 
@@ -4000,12 +4394,12 @@ export class McpApp {
       try {
         key = await this.getMrtrKey();
       } catch (error) {
+        this.logMrtrKeyUnavailable(error);
         throw new ProtocolError(
           ProtocolErrorCode.InternalError,
           "MRTR signing key is unavailable",
           {
             problem: "mrtr_key_unavailable",
-            detail: error instanceof Error ? error.message : String(error),
             recovery:
               "Check mrtr.signingKey. The import is retried on the next request, so a transient failure clears itself.",
           },
@@ -4094,6 +4488,7 @@ export class McpApp {
     try {
       return { key: await this.getMrtrKey() };
     } catch (error) {
+      this.logMrtrKeyUnavailable(error);
       return {
         error: jsonRpcResponse(
           {
@@ -4104,7 +4499,6 @@ export class McpApp {
               message: "MRTR signing key is unavailable",
               data: {
                 problem: "mrtr_key_unavailable",
-                detail: error instanceof Error ? error.message : String(error),
                 recovery:
                   "Check mrtr.signingKey. The import is retried on the next request, so a transient failure clears itself.",
               },
@@ -4115,6 +4509,18 @@ export class McpApp {
         ),
       };
     }
+  }
+
+  /**
+   * Log why the MRTR signing key is unavailable:
+   * `{"problem":"mrtr_key_unavailable","detail":...}`. The reply carries the
+   * problem and the recovery only; the import error is server-side text.
+   */
+  private logMrtrKeyUnavailable(error: unknown): void {
+    this.log(JSON.stringify({
+      problem: "mrtr_key_unavailable",
+      detail: describeThrown(error),
+    }));
   }
 
   private getMrtrKey(): Promise<CryptoKey | null> {
@@ -4261,13 +4667,13 @@ export class McpApp {
     try {
       key = await this.getMrtrKey();
     } catch (error) {
+      this.logMrtrKeyUnavailable(error);
       return {
         ok: false,
         code: ProtocolErrorCode.InternalError,
         message: "MRTR signing key is unavailable",
         data: {
           problem: "mrtr_key_unavailable",
-          detail: error instanceof Error ? error.message : String(error),
           recovery:
             "Check mrtr.signingKey. The import is retried on the next request, so a transient failure clears itself.",
         },
@@ -4498,6 +4904,10 @@ export class McpApp {
   /**
    * Build the tools/list response for the client, preserving UI visibility,
    * outputSchema and annotations.
+   *
+   * A tool that declares `errors` gets `_meta["io.mcpview/tool-errors"]` with
+   * its sorted codes. The key is added to this listing only, never to the
+   * tool's `_meta`, which every result copies.
    */
   private buildToolListing(
     capabilities: unknown,
@@ -4519,7 +4929,13 @@ export class McpApp {
           name: t.name,
           description: t.description,
           inputSchema: t.inputSchema,
-          _meta: t._meta,
+          _meta: t.errors === undefined ? t._meta : {
+            ...t._meta,
+            [TOOL_ERRORS_META_KEY]: {
+              schema: TOOL_ERROR_SCHEMA,
+              codes: [...t[TOOL_ERROR_CODES]],
+            },
+          },
         };
         if (t.outputSchema !== undefined) entry.outputSchema = t.outputSchema;
         if (t.annotations !== undefined) entry.annotations = t.annotations;
@@ -4606,46 +5022,257 @@ export class McpApp {
   }
 
   /**
-   * Handle a tool execution error using the configured toolErrorMapper.
-   * Returns an isError result if the mapper handles it, otherwise rethrows.
+   * Turn a failed tool call into what both transports write.
+   *
+   * In order:
+   * 1. `UnknownToolError` is rethrown as is (-32602); the mapper never sees it.
+   * 2. A `ToolError` becomes its `isError` result (contract
+   *    `mcpview.tool-error/1`).
+   * 3. `toolErrorMapper`, when set: a string gives the former text-only
+   *    `isError` result; a `ToolError` is emitted under `toolName`; other
+   *    fields are rebuilt with `new ToolError()` (so they are normalized) and
+   *    emitted under `toolName`; a value of the wrong type is logged as
+   *    TOOL_ERROR_MAPPER_PAYLOAD_INVALID; `null` or a throw leaves the error to
+   *    step 4.
+   * 4. Anything else is a defect: its text is logged as TOOL_CALL_DEFECT with
+   *    `requestId`, and a `ToolCallDefect` (-32603, `data.problem:
+   *    "internal_error"`) is thrown.
+   *
+   * It returns an isError result or throws one of these two ProtocolErrors,
+   * nothing else. The stdio SDK writes the thrown error as is; the HTTP branch
+   * and the task store copy its code, message and data, so the JSON-RPC error
+   * is the same.
    */
   private handleToolError(
     error: unknown,
     toolName: string,
+    requestId: ToolCallRequestId,
   ): Record<string, unknown> {
-    const mapper = this.options.toolErrorMapper;
-    if (mapper) {
-      let msg: string | null;
-      try {
-        msg = mapper(error, toolName);
-      } catch (mapperError) {
-        this.log(
-          `toolErrorMapper threw for tool ${toolName}: ${
-            mapperError instanceof Error
-              ? mapperError.message
-              : String(mapperError)
-          } (original error: ${
-            error instanceof Error ? error.message : String(error)
-          })`,
+    if (error instanceof UnknownToolError) throw error;
+    if (isToolError(error)) {
+      const result = this.toolErrorWireResult(toolName, error);
+      if (result !== undefined) return result;
+    } else {
+      const mapper = this.options.toolErrorMapper;
+      const mapped = mapper
+        ? this.runToolErrorMapper(mapper, error, toolName)
+        : null;
+      if (typeof mapped === "string") {
+        this.logToolErrorEvent(
+          TOOL_ERROR_LOG_CODES.TOOL_ERROR_MAPPED_TEXT,
+          toolName,
         );
-        // Fall through to rethrow original error
-        msg = null;
-      }
-      if (msg !== null) {
-        this.log(`Tool ${toolName} returned business error: ${msg}`);
         return {
-          content: [{ type: "text", text: msg }],
+          content: [{ type: "text", text: mapped }],
           isError: true,
         };
       }
+      if (mapped !== null) {
+        const rebuilt = isToolError(mapped)
+          ? mapped
+          : this.rebuildMappedToolError(mapped, toolName);
+        const result = rebuilt === undefined
+          ? undefined
+          : this.toolErrorWireResult(toolName, rebuilt);
+        if (result !== undefined) return result;
+      }
     }
-    // No mapper or mapper returned null → rethrow
-    this.log(
-      `Error executing tool ${toolName}: ${
-        error instanceof Error ? error.message : String(error)
-      }`,
+    this.logToolErrorEvent(TOOL_ERROR_LOG_CODES.TOOL_CALL_DEFECT, toolName, {
+      ...requestIdField(requestId),
+      thrown: describeThrown(error),
+    });
+    throw new ToolCallDefect(toolName);
+  }
+
+  /**
+   * The ProtocolError to write for a value thrown by `handleToolError`. Any
+   * value other than a ProtocolError is a framework bug: logged as
+   * TOOL_ERROR_HANDLING_FAILED and written as a defect.
+   */
+  private toolFailureWireError(
+    rethrown: unknown,
+    toolName: string,
+    requestId: ToolCallRequestId,
+  ): ProtocolError {
+    if (rethrown instanceof ProtocolError) return rethrown;
+    this.logToolErrorEvent(
+      TOOL_ERROR_LOG_CODES.TOOL_ERROR_HANDLING_FAILED,
+      toolName,
+      { ...requestIdField(requestId), thrown: describeThrown(rethrown) },
     );
-    throw error;
+    return new ToolCallDefect(toolName);
+  }
+
+  /**
+   * stdio: the `isError` result of a failed call, or the ProtocolError the SDK
+   * writes as the JSON-RPC error. The same filter as the HTTP branch, so no
+   * other exception text reaches the client.
+   */
+  private stdioToolFailure(
+    error: unknown,
+    toolName: string,
+    requestId: ToolCallRequestId,
+  ): CallToolResult {
+    try {
+      return this.handleToolError(
+        error,
+        toolName,
+        requestId,
+      ) as unknown as CallToolResult;
+    } catch (rethrown) {
+      throw this.toolFailureWireError(rethrown, toolName, requestId);
+    }
+  }
+
+  /**
+   * What a failed task of `toolName` becomes, with the conversion of a
+   * synchronous call: a tool error result completes the task; a defect fails
+   * it with the JSON-RPC error a synchronous call gets. `requestId` is the id
+   * of the `tools/call` that created the task.
+   */
+  private taskFailureOutcome(
+    failure: unknown,
+    toolName: string,
+    requestId: ToolCallRequestId,
+  ): TaskFailureOutcome {
+    try {
+      return {
+        status: "completed",
+        result: this.handleToolError(failure, toolName, requestId),
+      };
+    } catch (rethrown) {
+      return {
+        status: "failed",
+        error: jsonRpcErrorBody(
+          this.toolFailureWireError(rethrown, toolName, requestId),
+        ),
+      };
+    }
+  }
+
+  /**
+   * Call the mapper; a throw is logged as TOOL_ERROR_MAPPER_THREW and counts
+   * as `null`.
+   */
+  private runToolErrorMapper(
+    mapper: NonNullable<McpAppOptions["toolErrorMapper"]>,
+    error: unknown,
+    toolName: string,
+  ): unknown {
+    try {
+      return mapper(error, toolName);
+    } catch (mapperError) {
+      this.logToolErrorEvent(
+        TOOL_ERROR_LOG_CODES.TOOL_ERROR_MAPPER_THREW,
+        toolName,
+        { thrown: describeThrown(mapperError) },
+      );
+      return null;
+    }
+  }
+
+  /**
+   * Rebuild mapper fields with `new ToolError()`. `schemaVersion` and `tool`
+   * of a payload are not read: the server writes them. On a type fault, logs
+   * `{code: "TOOL_ERROR_MAPPER_PAYLOAD_INVALID", tool, fault, field}` and
+   * returns `undefined`, so the original error becomes a defect.
+   */
+  private rebuildMappedToolError(
+    mapped: unknown,
+    toolName: string,
+  ): ToolError | undefined {
+    try {
+      return new ToolError(pickToolErrorFields(mapped) as ToolErrorFields);
+    } catch (fault) {
+      this.logToolErrorEvent(
+        TOOL_ERROR_LOG_CODES.TOOL_ERROR_MAPPER_PAYLOAD_INVALID,
+        toolName,
+        contractFaultFields(fault),
+      );
+      return undefined;
+    }
+  }
+
+  /**
+   * The wire form of a tool error: a mutable copy of the frozen
+   * `toolErrorResult()`, since the transports add `resultType` and `_meta`.
+   * Logged as TOOL_ERROR_RESULT.
+   *
+   * A name that no payload can carry (empty, or over 128 characters) cannot be
+   * a registered tool: the call is an unknown tool. A `ToolError` whose fields
+   * no longer normalize (a subclass that changed them) is logged as
+   * TOOL_ERROR_NONCONFORMING and returns `undefined`, which makes the call a
+   * defect.
+   */
+  private toolErrorWireResult(
+    toolName: string,
+    error: ToolError,
+  ): Record<string, unknown> | undefined {
+    if (!isContractToolName(toolName)) throw new UnknownToolError(toolName);
+    let wire: Record<string, unknown>;
+    try {
+      // The payload holds only strings, finite numbers, booleans and string
+      // arrays, so the JSON copy is exact.
+      wire = JSON.parse(JSON.stringify(toolErrorResult(toolName, error)));
+    } catch (fault) {
+      this.logToolErrorEvent(
+        TOOL_ERROR_LOG_CODES.TOOL_ERROR_NONCONFORMING,
+        toolName,
+        contractFaultFields(fault) ?? { thrown: describeThrown(fault) },
+      );
+      return undefined;
+    }
+    const payload = (wire.structuredContent as { error: { code: string } })
+      .error;
+    this.logToolErrorEvent(TOOL_ERROR_LOG_CODES.TOOL_ERROR_RESULT, toolName, {
+      errorCode: payload.code,
+    });
+    this.noteUndeclaredToolErrorCode(toolName, payload.code);
+    return wire;
+  }
+
+  /**
+   * Log `{code: "UNDECLARED_TOOL_ERROR_CODE", tool, errorCode}` once per tool
+   * and code when a registered tool emits a code outside its declared `errors`
+   * and the reserved codes of this configuration. The error is emitted anyway.
+   * Names that are not registered are not tracked, so callers cannot grow the
+   * set.
+   */
+  private noteUndeclaredToolErrorCode(toolName: string, code: string): void {
+    const registered = this.tools.get(toolName);
+    if (registered === undefined) return;
+    if (registered[TOOL_ERROR_CODES].includes(code)) return;
+    const key = `${toolName}\u0000${code}`;
+    if (this.undeclaredToolErrorCodes.has(key)) return;
+    this.undeclaredToolErrorCodes.add(key);
+    this.logToolErrorEvent(
+      TOOL_ERROR_LOG_CODES.UNDECLARED_TOOL_ERROR_CODE,
+      toolName,
+      { errorCode: code },
+    );
+  }
+
+  /**
+   * Write one tool error log line: `{code, tool, ...fields}` as JSON, the tool
+   * name cut to 128 characters. A logger that throws does not change the reply
+   * of the call: its exception is dropped, and the line with it.
+   */
+  private logToolErrorEvent(
+    code: ToolErrorLogCode,
+    toolName: string,
+    fields: Record<string, unknown> = {},
+  ): void {
+    const line = JSON.stringify({
+      code,
+      tool: clipValue(toolName, TOOL_ERROR_LIMITS.tool),
+      ...fields,
+    });
+    try {
+      this.log(line);
+    } catch {
+      // The logger failed. Its message may hold the line, so the defect text:
+      // it must not reach the client.
+    }
   }
 
   /**
