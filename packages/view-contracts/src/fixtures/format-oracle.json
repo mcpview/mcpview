@@ -1,0 +1,1954 @@
+{
+  "description": "Expected outputs of the Python reference formatter scripts/format-oracle/fmt.py, built by scripts/format-oracle/gen_oracle.py. Superscript exponents of the scientific rows are mapped from HTML <sup> to Unicode superscript digits and U+207B. Rows where the specification overrides the reference are left out; excluded counts them by reason.",
+  "excluded": {
+    "ascii_minus": 26,
+    "binary_half_even_rounding": 9,
+    "fixed_exact_zero": 10,
+    "float_division_rounding": 7,
+    "negative_rounded_zero": 13,
+    "outside_plain_range": 186,
+    "outside_prefix_range": 87,
+    "python_error": 5,
+    "range_decided_on_rounded_value": 4,
+    "si_without_unit": 30,
+    "ungrouped_integer_part": 195
+  },
+  "excludedReasons": {
+    "ascii_minus": "the reference currency helper prints an ASCII hyphen for negatives",
+    "binary_half_even_rounding": "the reference rounds with round() or format(), half-even on the binary value; the specification rounds half up on the shortest decimal representation",
+    "fixed_exact_zero": "the reference prints 0 for zero; formatFixed keeps the decimals",
+    "float_division_rounding": "the reference divides by a power of ten in binary floating point before rounding (0.01005 / 0.001 gives 10.049999...); the specification shifts the decimal digits",
+    "negative_rounded_zero": "the reference keeps the minus sign on a value rounded to zero",
+    "outside_plain_range": "without SI prefixes the reference prints every digit; the specification switches to x 10^n below 0.01 and from 10^6",
+    "outside_prefix_range": "the reference clamps the prefix to n..G and prints long decimals; the specification switches to x 10^n",
+    "python_error": "the reference raised an exception: si() calls float() on a grouped mantissa such as 1 000 when the prefix rolls over (999 960 V)",
+    "range_decided_on_rounded_value": "the reference picks plain or prefixed notation from the unrounded value (999.95 gives 1 000); the specification decides on the rounded value (1.00 k)",
+    "si_without_unit": "the specification refuses si: true without a unit, which would print a bare prefix",
+    "ungrouped_integer_part": "the reference does not group the integer part of a decimal number; the specification groups integer parts of 4 digits or more"
+  },
+  "dictionaries": {
+    "human": {
+      "water_temperature_max": "Max water temperature",
+      "heater_energy": "Heater energy",
+      "heater_power_peak": "Peak heater power",
+      "time_to_target_temperature": "Time to target temperature",
+      "initial_water_temperature": "Initial water temperature",
+      "ambient_temperature": "Ambient temperature",
+      "heater_power": "Heater power",
+      "water_mass": "Water mass",
+      "boiler_heat_capacity": "Boiler heat capacity",
+      "heat_loss_conductance": "Heat loss conductance",
+      "setpoint_temperature": "Setpoint",
+      "hysteresis": "Hysteresis",
+      "cad-geometry": "CAD geometry",
+      "structural-fea": "Structural FEA",
+      "SUBMITTED": "Submitted",
+      "ISSUED": "Issued",
+      "MADE_AVAILABLE": "Made available",
+      "DELIVERED": "Delivered",
+      "IN_HAND": "In hand",
+      "APPROVED": "Approved",
+      "PAYMENT_SENT": "Payment sent",
+      "PAYMENT_RECEIVED": "Payment received",
+      "PLATFORM": "Platform",
+      "BUYER": "Buyer",
+      "SELLER": "Seller"
+    }
+  },
+  "quantity": [
+    {
+      "value": -0.001238,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "−1.24 mV"
+    },
+    { "value": 0.001238, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "1.24 mV" },
+    {
+      "value": 493914.2758,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "494 kV"
+    },
+    { "value": 6.94169, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "6.94 V" },
+    { "value": 112.8878, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "113 V" },
+    { "value": 0.4158, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "0.416 V" },
+    { "value": 2512, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "2.51 kV" },
+    { "value": 125.6, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "126 V" },
+    { "value": 11.39, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "11.4 V" },
+    {
+      "value": 1.47413e-05,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "14.7 µV"
+    },
+    { "value": 0.233625, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "0.234 V" },
+    { "value": 0.226949, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "0.227 V" },
+    { "value": 138, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "138 V" },
+    { "value": 20, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "20 V" },
+    { "value": 1232, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "1.23 kV" },
+    { "value": 5, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "5.00 V" },
+    { "value": 0.5, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "0.500 V" },
+    { "value": 94, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "94 V" },
+    { "value": 1500, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "1.50 kV" },
+    {
+      "value": 55000000.0,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "55.0 MV"
+    },
+    { "value": 0.1735, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "0.174 V" },
+    { "value": 0.00124, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "1.24 mV" },
+    { "value": 0.416, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "0.416 V" },
+    { "value": -3.5, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "−3.50 V" },
+    { "value": 7.2e-07, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "720 nV" },
+    { "value": 4.7e-09, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "4.70 nV" },
+    { "value": 0.0, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "0 V" },
+    { "value": -0.0, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "0 V" },
+    { "value": 999.4, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "999 V" },
+    { "value": 0.0999, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "99.9 mV" },
+    { "value": 0.1, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "0.100 V" },
+    { "value": 1000, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "1.00 kV" },
+    { "value": 1000000.0, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "1.00 MV" },
+    { "value": 123456.7, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "123 kV" },
+    { "value": 9.995, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "10.0 V" },
+    { "value": 9.9996, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "10.0 V" },
+    { "value": 99.95, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "100 V" },
+    { "value": 0.0005, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "500 µV" },
+    { "value": 2.675, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "2.68 V" },
+    { "value": 1.005, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "1.01 V" },
+    { "value": 0.125, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "0.125 V" },
+    { "value": 1234.5, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "1.23 kV" },
+    { "value": 12345.678, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "12.3 kV" },
+    { "value": -12.5, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "−12.5 V" },
+    { "value": -0.75, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "−0.750 V" },
+    {
+      "value": 9.99951e-10,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "1.00 nV"
+    },
+    { "value": 1e-09, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "1.00 nV" },
+    { "value": 1.005e-09, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "1.01 nV" },
+    {
+      "value": 1.2345e-09,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "1.23 nV"
+    },
+    { "value": 2.5e-09, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "2.50 nV" },
+    {
+      "value": 3.14159265e-09,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "3.14 nV"
+    },
+    {
+      "value": 4.4445e-09,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "4.44 nV"
+    },
+    {
+      "value": 7.0710678e-09,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "7.07 nV"
+    },
+    {
+      "value": 9.99951e-09,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "10.0 nV"
+    },
+    { "value": 1e-08, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "10.0 nV" },
+    { "value": 1.005e-08, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "10.1 nV" },
+    {
+      "value": 1.2345e-08,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "12.3 nV"
+    },
+    { "value": 2.5e-08, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "25.0 nV" },
+    {
+      "value": 3.14159265e-08,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "31.4 nV"
+    },
+    {
+      "value": 4.4445e-08,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "44.4 nV"
+    },
+    {
+      "value": 7.0710678e-08,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "70.7 nV"
+    },
+    {
+      "value": 9.99951e-08,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "100 nV"
+    },
+    { "value": 1e-07, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "100 nV" },
+    { "value": 1.2345e-07, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "123 nV" },
+    { "value": 2.5e-07, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "250 nV" },
+    {
+      "value": 3.14159265e-07,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "314 nV"
+    },
+    { "value": 4.4445e-07, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "444 nV" },
+    {
+      "value": 7.0710678e-07,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "707 nV"
+    },
+    { "value": 1e-06, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "1.00 µV" },
+    {
+      "value": 1.2345e-06,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "1.23 µV"
+    },
+    { "value": 2.5e-06, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "2.50 µV" },
+    {
+      "value": 3.14159265e-06,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "3.14 µV"
+    },
+    {
+      "value": 4.4445e-06,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "4.44 µV"
+    },
+    {
+      "value": 7.0710678e-06,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "7.07 µV"
+    },
+    {
+      "value": 9.99951e-06,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "10.0 µV"
+    },
+    { "value": 1e-05, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "10.0 µV" },
+    { "value": 1.005e-05, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "10.1 µV" },
+    {
+      "value": 1.2345e-05,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "12.3 µV"
+    },
+    { "value": 2.5e-05, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "25.0 µV" },
+    {
+      "value": 3.14159265e-05,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "31.4 µV"
+    },
+    {
+      "value": 4.4445e-05,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "44.4 µV"
+    },
+    {
+      "value": 7.0710678e-05,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "70.7 µV"
+    },
+    {
+      "value": 9.99951e-05,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "100 µV"
+    },
+    { "value": 0.0001, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "100 µV" },
+    { "value": 0.0001005, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "101 µV" },
+    { "value": 0.00012345, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "123 µV" },
+    { "value": 0.00025, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "250 µV" },
+    {
+      "value": 0.000314159265,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "314 µV"
+    },
+    { "value": 0.00044445, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "444 µV" },
+    {
+      "value": 0.00070710678,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "707 µV"
+    },
+    { "value": 0.001, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "1.00 mV" },
+    { "value": 0.001005, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "1.01 mV" },
+    { "value": 0.0012345, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "1.23 mV" },
+    { "value": 0.0025, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "2.50 mV" },
+    {
+      "value": 0.00314159265,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "3.14 mV"
+    },
+    { "value": 0.0044445, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "4.44 mV" },
+    {
+      "value": 0.0070710678,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "7.07 mV"
+    },
+    {
+      "value": 0.00999951,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "10.0 mV"
+    },
+    { "value": 0.01, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "10.0 mV" },
+    { "value": 0.012345, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "12.3 mV" },
+    { "value": 0.025, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "25.0 mV" },
+    {
+      "value": 0.0314159265,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "31.4 mV"
+    },
+    { "value": 0.044445, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "44.4 mV" },
+    {
+      "value": 0.070710678,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "70.7 mV"
+    },
+    { "value": 0.1, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "0.100 V" },
+    { "value": 0.1005, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "0.101 V" },
+    { "value": 0.12345, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "0.123 V" },
+    { "value": 0.25, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "0.250 V" },
+    {
+      "value": 0.314159265,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "0.314 V"
+    },
+    { "value": 0.44445, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "0.444 V" },
+    {
+      "value": 0.70710678,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "0.707 V"
+    },
+    { "value": 0.999951, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "1.00 V" },
+    { "value": 1.0, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "1.00 V" },
+    { "value": 1.005, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "1.01 V" },
+    { "value": 1.2345, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "1.23 V" },
+    { "value": 2.5, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "2.50 V" },
+    { "value": 3.14159265, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "3.14 V" },
+    { "value": 4.4445, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "4.44 V" },
+    { "value": 7.0710678, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "7.07 V" },
+    { "value": 9.99951, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "10.0 V" },
+    { "value": 10.0, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "10 V" },
+    { "value": 10.05, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "10.1 V" },
+    { "value": 12.345, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "12.3 V" },
+    { "value": 25.0, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "25 V" },
+    { "value": 31.4159265, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "31.4 V" },
+    { "value": 44.445, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "44.4 V" },
+    { "value": 70.710678, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "70.7 V" },
+    { "value": 99.9951, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "100 V" },
+    { "value": 100.0, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "100 V" },
+    { "value": 123.45, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "123 V" },
+    { "value": 250.0, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "250 V" },
+    { "value": 314.159265, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "314 V" },
+    { "value": 444.45, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "444 V" },
+    { "value": 707.10678, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "707 V" },
+    { "value": 1000.0, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "1.00 kV" },
+    { "value": 1005.0, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "1.01 kV" },
+    { "value": 1234.5, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "1.23 kV" },
+    { "value": 2500.0, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "2.50 kV" },
+    {
+      "value": 3141.59265,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "3.14 kV"
+    },
+    { "value": 4444.5, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "4.44 kV" },
+    { "value": 7071.0678, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "7.07 kV" },
+    { "value": 9999.51, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "10.0 kV" },
+    { "value": 10000.0, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "10.0 kV" },
+    { "value": 10050.0, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "10.1 kV" },
+    { "value": 12345.0, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "12.3 kV" },
+    { "value": 25000.0, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "25.0 kV" },
+    {
+      "value": 31415.9265,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "31.4 kV"
+    },
+    { "value": 44445.0, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "44.4 kV" },
+    { "value": 70710.678, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "70.7 kV" },
+    { "value": 99995.1, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "100 kV" },
+    { "value": 100000.0, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "100 kV" },
+    { "value": 123450.0, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "123 kV" },
+    { "value": 250000.0, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "250 kV" },
+    { "value": 314159.265, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "314 kV" },
+    { "value": 444450.0, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "444 kV" },
+    { "value": 707106.78, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "707 kV" },
+    { "value": 1000000.0, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "1.00 MV" },
+    { "value": 1005000.0, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "1.01 MV" },
+    { "value": 1234500.0, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "1.23 MV" },
+    { "value": 2500000.0, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "2.50 MV" },
+    {
+      "value": 3141592.65,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "3.14 MV"
+    },
+    { "value": 4444500.0, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "4.44 MV" },
+    { "value": 7071067.8, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "7.07 MV" },
+    { "value": 9999510.0, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "10.0 MV" },
+    {
+      "value": 10000000.0,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "10.0 MV"
+    },
+    {
+      "value": 10050000.0,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "10.1 MV"
+    },
+    {
+      "value": 12345000.0,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "12.3 MV"
+    },
+    {
+      "value": 25000000.0,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "25.0 MV"
+    },
+    {
+      "value": 31415926.5,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "31.4 MV"
+    },
+    {
+      "value": 44445000.0,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "44.4 MV"
+    },
+    {
+      "value": 70710678.0,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "70.7 MV"
+    },
+    { "value": 99995100.0, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "100 MV" },
+    {
+      "value": 100000000.0,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "100 MV"
+    },
+    {
+      "value": 123450000.0,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "123 MV"
+    },
+    {
+      "value": 250000000.0,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "250 MV"
+    },
+    {
+      "value": 314159265.0,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "314 MV"
+    },
+    {
+      "value": 444450000.0,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "444 MV"
+    },
+    {
+      "value": 707106780.0,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "707 MV"
+    },
+    {
+      "value": 1000000000.0,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "1.00 GV"
+    },
+    {
+      "value": 1005000000.0,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "1.01 GV"
+    },
+    {
+      "value": 1234500000.0,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "1.23 GV"
+    },
+    {
+      "value": 2500000000.0,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "2.50 GV"
+    },
+    {
+      "value": 3141592650.0,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "3.14 GV"
+    },
+    {
+      "value": 4444500000.0,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "4.44 GV"
+    },
+    {
+      "value": 7071067800.0,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "7.07 GV"
+    },
+    {
+      "value": 9999510000.0,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "10.0 GV"
+    },
+    {
+      "value": 10000000000.0,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "10.0 GV"
+    },
+    {
+      "value": 10050000000.0,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "10.1 GV"
+    },
+    {
+      "value": 12345000000.0,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "12.3 GV"
+    },
+    {
+      "value": 25000000000.0,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "25.0 GV"
+    },
+    {
+      "value": 31415926500.0,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "31.4 GV"
+    },
+    {
+      "value": 44445000000.0,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "44.4 GV"
+    },
+    {
+      "value": 70710678000.0,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "70.7 GV"
+    },
+    {
+      "value": 99995100000.0,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "100 GV"
+    },
+    {
+      "value": 100000000000.0,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "100 GV"
+    },
+    {
+      "value": 123450000000.0,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "123 GV"
+    },
+    {
+      "value": 250000000000.0,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "250 GV"
+    },
+    {
+      "value": 314159265000.0,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "314 GV"
+    },
+    {
+      "value": 444450000000.0,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "444 GV"
+    },
+    {
+      "value": 707106780000.0,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "707 GV"
+    },
+    {
+      "value": -1.005e-09,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "−1.01 nV"
+    },
+    {
+      "value": -3.14159265e-09,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "−3.14 nV"
+    },
+    {
+      "value": -9.99951e-09,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "−10.0 nV"
+    },
+    {
+      "value": -1.2345e-08,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "−12.3 nV"
+    },
+    {
+      "value": -4.4445e-08,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "−44.4 nV"
+    },
+    { "value": -1e-07, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "−100 nV" },
+    { "value": -2.5e-07, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "−250 nV" },
+    {
+      "value": -7.0710678e-07,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "−707 nV"
+    },
+    {
+      "value": -3.14159265e-06,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "−3.14 µV"
+    },
+    {
+      "value": -9.99951e-06,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "−10.0 µV"
+    },
+    {
+      "value": -1.2345e-05,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "−12.3 µV"
+    },
+    {
+      "value": -4.4445e-05,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "−44.4 µV"
+    },
+    { "value": -0.0001, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "−100 µV" },
+    { "value": -0.00025, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "−250 µV" },
+    {
+      "value": -0.00070710678,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "−707 µV"
+    },
+    {
+      "value": -0.001005,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "−1.01 mV"
+    },
+    {
+      "value": -0.00314159265,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "−3.14 mV"
+    },
+    {
+      "value": -0.00999951,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "−10.0 mV"
+    },
+    {
+      "value": -0.012345,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "−12.3 mV"
+    },
+    {
+      "value": -0.044445,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "−44.4 mV"
+    },
+    { "value": -0.1, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "−0.100 V" },
+    { "value": -0.25, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "−0.250 V" },
+    {
+      "value": -0.70710678,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "−0.707 V"
+    },
+    { "value": -1.005, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "−1.01 V" },
+    {
+      "value": -3.14159265,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "−3.14 V"
+    },
+    { "value": -9.99951, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "−10.0 V" },
+    { "value": -12.345, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "−12.3 V" },
+    { "value": -44.445, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "−44.4 V" },
+    { "value": -100.0, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "−100 V" },
+    { "value": -250.0, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "−250 V" },
+    { "value": -707.10678, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "−707 V" },
+    { "value": -1005.0, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "−1.01 kV" },
+    {
+      "value": -3141.59265,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "−3.14 kV"
+    },
+    { "value": -9999.51, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "−10.0 kV" },
+    { "value": -12345.0, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "−12.3 kV" },
+    { "value": -44445.0, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "−44.4 kV" },
+    { "value": -100000.0, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "−100 kV" },
+    { "value": -250000.0, "options": { "sig": 3, "si": true, "unit": "V" }, "expected": "−250 kV" },
+    {
+      "value": -707106.78,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "−707 kV"
+    },
+    {
+      "value": -1005000.0,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "−1.01 MV"
+    },
+    {
+      "value": -3141592.65,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "−3.14 MV"
+    },
+    {
+      "value": -9999510.0,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "−10.0 MV"
+    },
+    {
+      "value": -12345000.0,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "−12.3 MV"
+    },
+    {
+      "value": -44445000.0,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "−44.4 MV"
+    },
+    {
+      "value": -100000000.0,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "−100 MV"
+    },
+    {
+      "value": -250000000.0,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "−250 MV"
+    },
+    {
+      "value": -707106780.0,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "−707 MV"
+    },
+    {
+      "value": -1005000000.0,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "−1.01 GV"
+    },
+    {
+      "value": -3141592650.0,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "−3.14 GV"
+    },
+    {
+      "value": -9999510000.0,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "−10.0 GV"
+    },
+    {
+      "value": -12345000000.0,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "−12.3 GV"
+    },
+    {
+      "value": -44445000000.0,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "−44.4 GV"
+    },
+    {
+      "value": -100000000000.0,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "−100 GV"
+    },
+    {
+      "value": -250000000000.0,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "−250 GV"
+    },
+    {
+      "value": -707106780000.0,
+      "options": { "sig": 3, "si": true, "unit": "V" },
+      "expected": "−707 GV"
+    },
+    {
+      "value": 493914.2758,
+      "options": { "sig": 3, "si": false, "unit": "mm" },
+      "expected": "494 000 mm"
+    },
+    { "value": 6.94169, "options": { "sig": 3, "si": false, "unit": "mm" }, "expected": "6.94 mm" },
+    { "value": 112.8878, "options": { "sig": 3, "si": false, "unit": "mm" }, "expected": "113 mm" },
+    { "value": 0.4158, "options": { "sig": 3, "si": false, "unit": "mm" }, "expected": "0.416 mm" },
+    { "value": 2512, "options": { "sig": 3, "si": false, "unit": "mm" }, "expected": "2 512 mm" },
+    { "value": 125.6, "options": { "sig": 3, "si": false, "unit": "mm" }, "expected": "126 mm" },
+    { "value": 11.39, "options": { "sig": 3, "si": false, "unit": "mm" }, "expected": "11.4 mm" },
+    {
+      "value": 0.233625,
+      "options": { "sig": 3, "si": false, "unit": "mm" },
+      "expected": "0.234 mm"
+    },
+    {
+      "value": 0.226949,
+      "options": { "sig": 3, "si": false, "unit": "mm" },
+      "expected": "0.227 mm"
+    },
+    { "value": 138, "options": { "sig": 3, "si": false, "unit": "mm" }, "expected": "138 mm" },
+    { "value": 20, "options": { "sig": 3, "si": false, "unit": "mm" }, "expected": "20 mm" },
+    { "value": 1232, "options": { "sig": 3, "si": false, "unit": "mm" }, "expected": "1 232 mm" },
+    { "value": 5, "options": { "sig": 3, "si": false, "unit": "mm" }, "expected": "5.00 mm" },
+    { "value": 0.5, "options": { "sig": 3, "si": false, "unit": "mm" }, "expected": "0.500 mm" },
+    { "value": 94, "options": { "sig": 3, "si": false, "unit": "mm" }, "expected": "94 mm" },
+    { "value": 1500, "options": { "sig": 3, "si": false, "unit": "mm" }, "expected": "1 500 mm" },
+    { "value": 0.1735, "options": { "sig": 3, "si": false, "unit": "mm" }, "expected": "0.174 mm" },
+    { "value": 0.416, "options": { "sig": 3, "si": false, "unit": "mm" }, "expected": "0.416 mm" },
+    { "value": -3.5, "options": { "sig": 3, "si": false, "unit": "mm" }, "expected": "−3.50 mm" },
+    { "value": 0.0, "options": { "sig": 3, "si": false, "unit": "mm" }, "expected": "0 mm" },
+    { "value": -0.0, "options": { "sig": 3, "si": false, "unit": "mm" }, "expected": "0 mm" },
+    { "value": 999.95, "options": { "sig": 3, "si": false, "unit": "mm" }, "expected": "1 000 mm" },
+    { "value": 999.4, "options": { "sig": 3, "si": false, "unit": "mm" }, "expected": "999 mm" },
+    {
+      "value": 0.09996,
+      "options": { "sig": 3, "si": false, "unit": "mm" },
+      "expected": "0.100 mm"
+    },
+    { "value": 0.1, "options": { "sig": 3, "si": false, "unit": "mm" }, "expected": "0.100 mm" },
+    { "value": 1000, "options": { "sig": 3, "si": false, "unit": "mm" }, "expected": "1 000 mm" },
+    {
+      "value": 999999,
+      "options": { "sig": 3, "si": false, "unit": "mm" },
+      "expected": "999 999 mm"
+    },
+    {
+      "value": 123456.7,
+      "options": { "sig": 3, "si": false, "unit": "mm" },
+      "expected": "123 000 mm"
+    },
+    { "value": 9.995, "options": { "sig": 3, "si": false, "unit": "mm" }, "expected": "10.0 mm" },
+    { "value": 9.9996, "options": { "sig": 3, "si": false, "unit": "mm" }, "expected": "10.0 mm" },
+    { "value": 99.95, "options": { "sig": 3, "si": false, "unit": "mm" }, "expected": "100 mm" },
+    { "value": 2.675, "options": { "sig": 3, "si": false, "unit": "mm" }, "expected": "2.68 mm" },
+    { "value": 1.005, "options": { "sig": 3, "si": false, "unit": "mm" }, "expected": "1.01 mm" },
+    { "value": 0.125, "options": { "sig": 3, "si": false, "unit": "mm" }, "expected": "0.125 mm" },
+    { "value": 1234.5, "options": { "sig": 3, "si": false, "unit": "mm" }, "expected": "1 230 mm" },
+    {
+      "value": 12345.678,
+      "options": { "sig": 3, "si": false, "unit": "mm" },
+      "expected": "12 300 mm"
+    },
+    { "value": -12.5, "options": { "sig": 3, "si": false, "unit": "mm" }, "expected": "−12.5 mm" },
+    { "value": -0.75, "options": { "sig": 3, "si": false, "unit": "mm" }, "expected": "−0.750 mm" },
+    { "value": 0.1, "options": { "sig": 3, "si": false, "unit": "mm" }, "expected": "0.100 mm" },
+    {
+      "value": 0.12345,
+      "options": { "sig": 3, "si": false, "unit": "mm" },
+      "expected": "0.123 mm"
+    },
+    {
+      "value": 0.314159265,
+      "options": { "sig": 3, "si": false, "unit": "mm" },
+      "expected": "0.314 mm"
+    },
+    {
+      "value": 0.70710678,
+      "options": { "sig": 3, "si": false, "unit": "mm" },
+      "expected": "0.707 mm"
+    },
+    { "value": 1.0, "options": { "sig": 3, "si": false, "unit": "mm" }, "expected": "1.00 mm" },
+    { "value": 1.2345, "options": { "sig": 3, "si": false, "unit": "mm" }, "expected": "1.23 mm" },
+    {
+      "value": 3.14159265,
+      "options": { "sig": 3, "si": false, "unit": "mm" },
+      "expected": "3.14 mm"
+    },
+    {
+      "value": 7.0710678,
+      "options": { "sig": 3, "si": false, "unit": "mm" },
+      "expected": "7.07 mm"
+    },
+    { "value": 10.0, "options": { "sig": 3, "si": false, "unit": "mm" }, "expected": "10 mm" },
+    { "value": 12.345, "options": { "sig": 3, "si": false, "unit": "mm" }, "expected": "12.3 mm" },
+    {
+      "value": 31.4159265,
+      "options": { "sig": 3, "si": false, "unit": "mm" },
+      "expected": "31.4 mm"
+    },
+    {
+      "value": 70.710678,
+      "options": { "sig": 3, "si": false, "unit": "mm" },
+      "expected": "70.7 mm"
+    },
+    { "value": 100.0, "options": { "sig": 3, "si": false, "unit": "mm" }, "expected": "100 mm" },
+    { "value": 123.45, "options": { "sig": 3, "si": false, "unit": "mm" }, "expected": "123 mm" },
+    {
+      "value": 314.159265,
+      "options": { "sig": 3, "si": false, "unit": "mm" },
+      "expected": "314 mm"
+    },
+    {
+      "value": 707.10678,
+      "options": { "sig": 3, "si": false, "unit": "mm" },
+      "expected": "707 mm"
+    },
+    { "value": 1000.0, "options": { "sig": 3, "si": false, "unit": "mm" }, "expected": "1 000 mm" },
+    { "value": 1234.5, "options": { "sig": 3, "si": false, "unit": "mm" }, "expected": "1 230 mm" },
+    {
+      "value": 3141.59265,
+      "options": { "sig": 3, "si": false, "unit": "mm" },
+      "expected": "3 140 mm"
+    },
+    {
+      "value": 7071.0678,
+      "options": { "sig": 3, "si": false, "unit": "mm" },
+      "expected": "7 070 mm"
+    },
+    {
+      "value": 10000.0,
+      "options": { "sig": 3, "si": false, "unit": "mm" },
+      "expected": "10 000 mm"
+    },
+    {
+      "value": 12345.0,
+      "options": { "sig": 3, "si": false, "unit": "mm" },
+      "expected": "12 345 mm"
+    },
+    {
+      "value": 31415.9265,
+      "options": { "sig": 3, "si": false, "unit": "mm" },
+      "expected": "31 400 mm"
+    },
+    {
+      "value": 70710.678,
+      "options": { "sig": 3, "si": false, "unit": "mm" },
+      "expected": "70 700 mm"
+    },
+    {
+      "value": 100000.0,
+      "options": { "sig": 3, "si": false, "unit": "mm" },
+      "expected": "100 000 mm"
+    },
+    {
+      "value": 123450.0,
+      "options": { "sig": 3, "si": false, "unit": "mm" },
+      "expected": "123 450 mm"
+    },
+    {
+      "value": 314159.265,
+      "options": { "sig": 3, "si": false, "unit": "mm" },
+      "expected": "314 000 mm"
+    },
+    {
+      "value": 707106.78,
+      "options": { "sig": 3, "si": false, "unit": "mm" },
+      "expected": "707 000 mm"
+    },
+    {
+      "value": 493914.2758,
+      "options": { "sig": 3, "si": false, "signed": true },
+      "expected": "+494 000"
+    },
+    { "value": 6.94169, "options": { "sig": 3, "si": false, "signed": true }, "expected": "+6.94" },
+    { "value": 112.8878, "options": { "sig": 3, "si": false, "signed": true }, "expected": "+113" },
+    { "value": 0.4158, "options": { "sig": 3, "si": false, "signed": true }, "expected": "+0.416" },
+    { "value": 2512, "options": { "sig": 3, "si": false, "signed": true }, "expected": "+2 512" },
+    { "value": 125.6, "options": { "sig": 3, "si": false, "signed": true }, "expected": "+126" },
+    { "value": 11.39, "options": { "sig": 3, "si": false, "signed": true }, "expected": "+11.4" },
+    {
+      "value": 0.233625,
+      "options": { "sig": 3, "si": false, "signed": true },
+      "expected": "+0.234"
+    },
+    {
+      "value": 0.226949,
+      "options": { "sig": 3, "si": false, "signed": true },
+      "expected": "+0.227"
+    },
+    { "value": 138, "options": { "sig": 3, "si": false, "signed": true }, "expected": "+138" },
+    { "value": 20, "options": { "sig": 3, "si": false, "signed": true }, "expected": "+20" },
+    { "value": 1232, "options": { "sig": 3, "si": false, "signed": true }, "expected": "+1 232" },
+    { "value": 5, "options": { "sig": 3, "si": false, "signed": true }, "expected": "+5.00" },
+    { "value": 0.5, "options": { "sig": 3, "si": false, "signed": true }, "expected": "+0.500" },
+    { "value": 94, "options": { "sig": 3, "si": false, "signed": true }, "expected": "+94" },
+    { "value": 1500, "options": { "sig": 3, "si": false, "signed": true }, "expected": "+1 500" },
+    { "value": 0.1735, "options": { "sig": 3, "si": false, "signed": true }, "expected": "+0.174" },
+    { "value": 0.416, "options": { "sig": 3, "si": false, "signed": true }, "expected": "+0.416" },
+    { "value": -3.5, "options": { "sig": 3, "si": false, "signed": true }, "expected": "−3.50" },
+    { "value": 0.0, "options": { "sig": 3, "si": false, "signed": true }, "expected": "0" },
+    { "value": -0.0, "options": { "sig": 3, "si": false, "signed": true }, "expected": "0" },
+    { "value": 999.95, "options": { "sig": 3, "si": false, "signed": true }, "expected": "+1 000" },
+    {
+      "value": -65767630000.0,
+      "options": { "sig": 1, "si": true, "unit": "W" },
+      "expected": "−70 GW"
+    },
+    {
+      "value": 79348790000.0,
+      "options": { "sig": 1, "si": true, "unit": "W" },
+      "expected": "80 GW"
+    },
+    {
+      "value": 411890900000.0,
+      "options": { "sig": 1, "si": true, "unit": "W" },
+      "expected": "400 GW"
+    },
+    {
+      "value": -690416700000.0,
+      "options": { "sig": 1, "si": true, "unit": "W" },
+      "expected": "−700 GW"
+    },
+    { "value": 1196125000.0, "options": { "sig": 1, "si": true, "unit": "W" }, "expected": "1 GW" },
+    {
+      "value": -7.907035e-09,
+      "options": { "sig": 1, "si": true, "unit": "W" },
+      "expected": "−8 nW"
+    },
+    {
+      "value": 1.095297e-08,
+      "options": { "sig": 1, "si": true, "unit": "W" },
+      "expected": "10 nW"
+    },
+    { "value": 4.235426e-06, "options": { "sig": 1, "si": true, "unit": "W" }, "expected": "4 µW" },
+    { "value": -4505.203, "options": { "sig": 1, "si": true, "unit": "W" }, "expected": "−5 kW" },
+    {
+      "value": -4505.203,
+      "options": { "sig": 1, "si": false, "unit": "°C" },
+      "expected": "−5 000 °C"
+    },
+    { "value": 156.7338, "options": { "sig": 1, "si": true, "unit": "W" }, "expected": "200 W" },
+    { "value": 156.7338, "options": { "sig": 1, "si": false, "unit": "°C" }, "expected": "200 °C" },
+    { "value": 4772600.0, "options": { "sig": 1, "si": true, "unit": "W" }, "expected": "5 MW" },
+    { "value": -805.5489, "options": { "sig": 1, "si": true, "unit": "W" }, "expected": "−800 W" },
+    {
+      "value": -805.5489,
+      "options": { "sig": 1, "si": false, "unit": "°C" },
+      "expected": "−800 °C"
+    },
+    { "value": -0.8076449, "options": { "sig": 1, "si": true, "unit": "W" }, "expected": "−0.8 W" },
+    {
+      "value": -0.8076449,
+      "options": { "sig": 1, "si": false, "unit": "°C" },
+      "expected": "−0.8 °C"
+    },
+    { "value": -0.8675179, "options": { "sig": 1, "si": true, "unit": "W" }, "expected": "−0.9 W" },
+    {
+      "value": -0.8675179,
+      "options": { "sig": 1, "si": false, "unit": "°C" },
+      "expected": "−0.9 °C"
+    },
+    {
+      "value": 0.0002196897,
+      "options": { "sig": 1, "si": true, "unit": "W" },
+      "expected": "200 µW"
+    },
+    {
+      "value": -95318580.0,
+      "options": { "sig": 1, "si": true, "unit": "W" },
+      "expected": "−100 MW"
+    },
+    { "value": -0.001238, "options": { "sig": 1, "si": true, "unit": "W" }, "expected": "−1 mW" },
+    { "value": 0.001238, "options": { "sig": 1, "si": true, "unit": "W" }, "expected": "1 mW" },
+    {
+      "value": 493914.2758,
+      "options": { "sig": 1, "si": true, "unit": "W" },
+      "expected": "500 kW"
+    },
+    {
+      "value": 493914.2758,
+      "options": { "sig": 1, "si": false, "unit": "°C" },
+      "expected": "500 000 °C"
+    },
+    { "value": 6.94169, "options": { "sig": 1, "si": true, "unit": "W" }, "expected": "7 W" },
+    { "value": 6.94169, "options": { "sig": 1, "si": false, "unit": "°C" }, "expected": "7 °C" },
+    { "value": 112.8878, "options": { "sig": 1, "si": true, "unit": "W" }, "expected": "100 W" },
+    { "value": 112.8878, "options": { "sig": 1, "si": false, "unit": "°C" }, "expected": "100 °C" },
+    { "value": 0.4158, "options": { "sig": 1, "si": true, "unit": "W" }, "expected": "0.4 W" },
+    { "value": 0.4158, "options": { "sig": 1, "si": false, "unit": "°C" }, "expected": "0.4 °C" },
+    { "value": 2512, "options": { "sig": 1, "si": true, "unit": "W" }, "expected": "3 kW" },
+    { "value": 2512, "options": { "sig": 1, "si": false, "unit": "°C" }, "expected": "2 512 °C" },
+    { "value": 125.6, "options": { "sig": 1, "si": true, "unit": "W" }, "expected": "100 W" },
+    { "value": 125.6, "options": { "sig": 1, "si": false, "unit": "°C" }, "expected": "100 °C" },
+    { "value": 11.39, "options": { "sig": 1, "si": true, "unit": "W" }, "expected": "10 W" },
+    { "value": 11.39, "options": { "sig": 1, "si": false, "unit": "°C" }, "expected": "10 °C" },
+    { "value": 1.47413e-05, "options": { "sig": 1, "si": true, "unit": "W" }, "expected": "10 µW" },
+    { "value": 0.233625, "options": { "sig": 1, "si": true, "unit": "W" }, "expected": "0.2 W" },
+    { "value": 0.233625, "options": { "sig": 1, "si": false, "unit": "°C" }, "expected": "0.2 °C" },
+    { "value": 0.226949, "options": { "sig": 1, "si": true, "unit": "W" }, "expected": "0.2 W" },
+    { "value": 0.226949, "options": { "sig": 1, "si": false, "unit": "°C" }, "expected": "0.2 °C" },
+    {
+      "value": -65767630000.0,
+      "options": { "sig": 2, "si": true, "unit": "W" },
+      "expected": "−66 GW"
+    },
+    {
+      "value": 79348790000.0,
+      "options": { "sig": 2, "si": true, "unit": "W" },
+      "expected": "79 GW"
+    },
+    {
+      "value": 411890900000.0,
+      "options": { "sig": 2, "si": true, "unit": "W" },
+      "expected": "410 GW"
+    },
+    {
+      "value": -690416700000.0,
+      "options": { "sig": 2, "si": true, "unit": "W" },
+      "expected": "−690 GW"
+    },
+    {
+      "value": 1196125000.0,
+      "options": { "sig": 2, "si": true, "unit": "W" },
+      "expected": "1.2 GW"
+    },
+    {
+      "value": -7.907035e-09,
+      "options": { "sig": 2, "si": true, "unit": "W" },
+      "expected": "−7.9 nW"
+    },
+    {
+      "value": 1.095297e-08,
+      "options": { "sig": 2, "si": true, "unit": "W" },
+      "expected": "11 nW"
+    },
+    {
+      "value": 4.235426e-06,
+      "options": { "sig": 2, "si": true, "unit": "W" },
+      "expected": "4.2 µW"
+    },
+    { "value": -4505.203, "options": { "sig": 2, "si": true, "unit": "W" }, "expected": "−4.5 kW" },
+    {
+      "value": -4505.203,
+      "options": { "sig": 2, "si": false, "unit": "°C" },
+      "expected": "−4 500 °C"
+    },
+    { "value": 156.7338, "options": { "sig": 2, "si": true, "unit": "W" }, "expected": "160 W" },
+    { "value": 156.7338, "options": { "sig": 2, "si": false, "unit": "°C" }, "expected": "160 °C" },
+    { "value": 4772600.0, "options": { "sig": 2, "si": true, "unit": "W" }, "expected": "4.8 MW" },
+    { "value": -805.5489, "options": { "sig": 2, "si": true, "unit": "W" }, "expected": "−810 W" },
+    {
+      "value": -805.5489,
+      "options": { "sig": 2, "si": false, "unit": "°C" },
+      "expected": "−810 °C"
+    },
+    {
+      "value": -0.8076449,
+      "options": { "sig": 2, "si": true, "unit": "W" },
+      "expected": "−0.81 W"
+    },
+    {
+      "value": -0.8076449,
+      "options": { "sig": 2, "si": false, "unit": "°C" },
+      "expected": "−0.81 °C"
+    },
+    {
+      "value": -0.8675179,
+      "options": { "sig": 2, "si": true, "unit": "W" },
+      "expected": "−0.87 W"
+    },
+    {
+      "value": -0.8675179,
+      "options": { "sig": 2, "si": false, "unit": "°C" },
+      "expected": "−0.87 °C"
+    },
+    {
+      "value": 0.0002196897,
+      "options": { "sig": 2, "si": true, "unit": "W" },
+      "expected": "220 µW"
+    },
+    {
+      "value": -95318580.0,
+      "options": { "sig": 2, "si": true, "unit": "W" },
+      "expected": "−95 MW"
+    },
+    { "value": -0.001238, "options": { "sig": 2, "si": true, "unit": "W" }, "expected": "−1.2 mW" },
+    { "value": 0.001238, "options": { "sig": 2, "si": true, "unit": "W" }, "expected": "1.2 mW" },
+    {
+      "value": 493914.2758,
+      "options": { "sig": 2, "si": true, "unit": "W" },
+      "expected": "490 kW"
+    },
+    {
+      "value": 493914.2758,
+      "options": { "sig": 2, "si": false, "unit": "°C" },
+      "expected": "490 000 °C"
+    },
+    { "value": 6.94169, "options": { "sig": 2, "si": true, "unit": "W" }, "expected": "6.9 W" },
+    { "value": 6.94169, "options": { "sig": 2, "si": false, "unit": "°C" }, "expected": "6.9 °C" },
+    { "value": 112.8878, "options": { "sig": 2, "si": true, "unit": "W" }, "expected": "110 W" },
+    { "value": 112.8878, "options": { "sig": 2, "si": false, "unit": "°C" }, "expected": "110 °C" },
+    { "value": 0.4158, "options": { "sig": 2, "si": true, "unit": "W" }, "expected": "0.42 W" },
+    { "value": 0.4158, "options": { "sig": 2, "si": false, "unit": "°C" }, "expected": "0.42 °C" },
+    { "value": 2512, "options": { "sig": 2, "si": true, "unit": "W" }, "expected": "2.5 kW" },
+    { "value": 2512, "options": { "sig": 2, "si": false, "unit": "°C" }, "expected": "2 512 °C" },
+    { "value": 125.6, "options": { "sig": 2, "si": true, "unit": "W" }, "expected": "130 W" },
+    { "value": 125.6, "options": { "sig": 2, "si": false, "unit": "°C" }, "expected": "130 °C" },
+    { "value": 11.39, "options": { "sig": 2, "si": true, "unit": "W" }, "expected": "11 W" },
+    { "value": 11.39, "options": { "sig": 2, "si": false, "unit": "°C" }, "expected": "11 °C" },
+    { "value": 1.47413e-05, "options": { "sig": 2, "si": true, "unit": "W" }, "expected": "15 µW" },
+    { "value": 0.233625, "options": { "sig": 2, "si": true, "unit": "W" }, "expected": "0.23 W" },
+    {
+      "value": 0.233625,
+      "options": { "sig": 2, "si": false, "unit": "°C" },
+      "expected": "0.23 °C"
+    },
+    { "value": 0.226949, "options": { "sig": 2, "si": true, "unit": "W" }, "expected": "0.23 W" },
+    {
+      "value": 0.226949,
+      "options": { "sig": 2, "si": false, "unit": "°C" },
+      "expected": "0.23 °C"
+    },
+    {
+      "value": -65767630000.0,
+      "options": { "sig": 4, "si": true, "unit": "W" },
+      "expected": "−65.77 GW"
+    },
+    {
+      "value": 79348790000.0,
+      "options": { "sig": 4, "si": true, "unit": "W" },
+      "expected": "79.35 GW"
+    },
+    {
+      "value": 411890900000.0,
+      "options": { "sig": 4, "si": true, "unit": "W" },
+      "expected": "411.9 GW"
+    },
+    {
+      "value": -690416700000.0,
+      "options": { "sig": 4, "si": true, "unit": "W" },
+      "expected": "−690.4 GW"
+    },
+    {
+      "value": 1196125000.0,
+      "options": { "sig": 4, "si": true, "unit": "W" },
+      "expected": "1.196 GW"
+    },
+    {
+      "value": -7.907035e-09,
+      "options": { "sig": 4, "si": true, "unit": "W" },
+      "expected": "−7.907 nW"
+    },
+    {
+      "value": 1.095297e-08,
+      "options": { "sig": 4, "si": true, "unit": "W" },
+      "expected": "10.95 nW"
+    },
+    {
+      "value": 4.235426e-06,
+      "options": { "sig": 4, "si": true, "unit": "W" },
+      "expected": "4.235 µW"
+    },
+    {
+      "value": -4505.203,
+      "options": { "sig": 4, "si": true, "unit": "W" },
+      "expected": "−4.505 kW"
+    },
+    {
+      "value": -4505.203,
+      "options": { "sig": 4, "si": false, "unit": "°C" },
+      "expected": "−4 505 °C"
+    },
+    { "value": 156.7338, "options": { "sig": 4, "si": true, "unit": "W" }, "expected": "156.7 W" },
+    {
+      "value": 156.7338,
+      "options": { "sig": 4, "si": false, "unit": "°C" },
+      "expected": "156.7 °C"
+    },
+    {
+      "value": 4772600.0,
+      "options": { "sig": 4, "si": true, "unit": "W" },
+      "expected": "4.773 MW"
+    },
+    {
+      "value": -805.5489,
+      "options": { "sig": 4, "si": true, "unit": "W" },
+      "expected": "−805.5 W"
+    },
+    {
+      "value": -805.5489,
+      "options": { "sig": 4, "si": false, "unit": "°C" },
+      "expected": "−805.5 °C"
+    },
+    {
+      "value": 0.0002196897,
+      "options": { "sig": 4, "si": true, "unit": "W" },
+      "expected": "219.7 µW"
+    },
+    {
+      "value": -95318580.0,
+      "options": { "sig": 4, "si": true, "unit": "W" },
+      "expected": "−95.32 MW"
+    },
+    {
+      "value": -0.001238,
+      "options": { "sig": 4, "si": true, "unit": "W" },
+      "expected": "−1.238 mW"
+    },
+    { "value": 0.001238, "options": { "sig": 4, "si": true, "unit": "W" }, "expected": "1.238 mW" },
+    {
+      "value": 493914.2758,
+      "options": { "sig": 4, "si": true, "unit": "W" },
+      "expected": "493.9 kW"
+    },
+    {
+      "value": 493914.2758,
+      "options": { "sig": 4, "si": false, "unit": "°C" },
+      "expected": "493 900 °C"
+    },
+    { "value": 6.94169, "options": { "sig": 4, "si": true, "unit": "W" }, "expected": "6.942 W" },
+    {
+      "value": 6.94169,
+      "options": { "sig": 4, "si": false, "unit": "°C" },
+      "expected": "6.942 °C"
+    },
+    { "value": 112.8878, "options": { "sig": 4, "si": true, "unit": "W" }, "expected": "112.9 W" },
+    {
+      "value": 112.8878,
+      "options": { "sig": 4, "si": false, "unit": "°C" },
+      "expected": "112.9 °C"
+    },
+    { "value": 2512, "options": { "sig": 4, "si": true, "unit": "W" }, "expected": "2.512 kW" },
+    { "value": 2512, "options": { "sig": 4, "si": false, "unit": "°C" }, "expected": "2 512 °C" },
+    { "value": 125.6, "options": { "sig": 4, "si": true, "unit": "W" }, "expected": "125.6 W" },
+    { "value": 125.6, "options": { "sig": 4, "si": false, "unit": "°C" }, "expected": "125.6 °C" },
+    { "value": 11.39, "options": { "sig": 4, "si": true, "unit": "W" }, "expected": "11.39 W" },
+    { "value": 11.39, "options": { "sig": 4, "si": false, "unit": "°C" }, "expected": "11.39 °C" },
+    {
+      "value": 1.47413e-05,
+      "options": { "sig": 4, "si": true, "unit": "W" },
+      "expected": "14.74 µW"
+    },
+    {
+      "value": -65767630000.0,
+      "options": { "sig": 5, "si": true, "unit": "W" },
+      "expected": "−65.768 GW"
+    },
+    {
+      "value": 79348790000.0,
+      "options": { "sig": 5, "si": true, "unit": "W" },
+      "expected": "79.349 GW"
+    },
+    {
+      "value": 411890900000.0,
+      "options": { "sig": 5, "si": true, "unit": "W" },
+      "expected": "411.89 GW"
+    },
+    {
+      "value": -690416700000.0,
+      "options": { "sig": 5, "si": true, "unit": "W" },
+      "expected": "−690.42 GW"
+    },
+    {
+      "value": 1.095297e-08,
+      "options": { "sig": 5, "si": true, "unit": "W" },
+      "expected": "10.953 nW"
+    },
+    { "value": 156.7338, "options": { "sig": 5, "si": true, "unit": "W" }, "expected": "156.73 W" },
+    {
+      "value": 156.7338,
+      "options": { "sig": 5, "si": false, "unit": "°C" },
+      "expected": "156.73 °C"
+    },
+    {
+      "value": -805.5489,
+      "options": { "sig": 5, "si": true, "unit": "W" },
+      "expected": "−805.55 W"
+    },
+    {
+      "value": -805.5489,
+      "options": { "sig": 5, "si": false, "unit": "°C" },
+      "expected": "−805.55 °C"
+    },
+    {
+      "value": 0.0002196897,
+      "options": { "sig": 5, "si": true, "unit": "W" },
+      "expected": "219.69 µW"
+    },
+    {
+      "value": -95318580.0,
+      "options": { "sig": 5, "si": true, "unit": "W" },
+      "expected": "−95.319 MW"
+    },
+    {
+      "value": 493914.2758,
+      "options": { "sig": 5, "si": true, "unit": "W" },
+      "expected": "493.91 kW"
+    },
+    {
+      "value": 493914.2758,
+      "options": { "sig": 5, "si": false, "unit": "°C" },
+      "expected": "493 910 °C"
+    },
+    { "value": 112.8878, "options": { "sig": 5, "si": true, "unit": "W" }, "expected": "112.89 W" },
+    {
+      "value": 112.8878,
+      "options": { "sig": 5, "si": false, "unit": "°C" },
+      "expected": "112.89 °C"
+    },
+    { "value": 2512, "options": { "sig": 5, "si": false, "unit": "°C" }, "expected": "2 512 °C" },
+    { "value": 125.6, "options": { "sig": 5, "si": true, "unit": "W" }, "expected": "125.60 W" },
+    { "value": 125.6, "options": { "sig": 5, "si": false, "unit": "°C" }, "expected": "125.60 °C" },
+    { "value": 11.39, "options": { "sig": 5, "si": true, "unit": "W" }, "expected": "11.390 W" },
+    { "value": 11.39, "options": { "sig": 5, "si": false, "unit": "°C" }, "expected": "11.390 °C" },
+    {
+      "value": 1.47413e-05,
+      "options": { "sig": 5, "si": true, "unit": "W" },
+      "expected": "14.741 µW"
+    },
+    {
+      "value": 411890900000.0,
+      "options": { "sig": 6, "si": true, "unit": "W" },
+      "expected": "411.891 GW"
+    },
+    {
+      "value": -690416700000.0,
+      "options": { "sig": 6, "si": true, "unit": "W" },
+      "expected": "−690.417 GW"
+    },
+    {
+      "value": 156.7338,
+      "options": { "sig": 6, "si": true, "unit": "W" },
+      "expected": "156.734 W"
+    },
+    {
+      "value": 156.7338,
+      "options": { "sig": 6, "si": false, "unit": "°C" },
+      "expected": "156.734 °C"
+    },
+    {
+      "value": -805.5489,
+      "options": { "sig": 6, "si": true, "unit": "W" },
+      "expected": "−805.549 W"
+    },
+    {
+      "value": -805.5489,
+      "options": { "sig": 6, "si": false, "unit": "°C" },
+      "expected": "−805.549 °C"
+    },
+    {
+      "value": 0.0002196897,
+      "options": { "sig": 6, "si": true, "unit": "W" },
+      "expected": "219.690 µW"
+    },
+    {
+      "value": 493914.2758,
+      "options": { "sig": 6, "si": true, "unit": "W" },
+      "expected": "493.914 kW"
+    },
+    {
+      "value": 493914.2758,
+      "options": { "sig": 6, "si": false, "unit": "°C" },
+      "expected": "493 914 °C"
+    },
+    {
+      "value": 112.8878,
+      "options": { "sig": 6, "si": true, "unit": "W" },
+      "expected": "112.888 W"
+    },
+    {
+      "value": 112.8878,
+      "options": { "sig": 6, "si": false, "unit": "°C" },
+      "expected": "112.888 °C"
+    },
+    { "value": 2512, "options": { "sig": 6, "si": false, "unit": "°C" }, "expected": "2 512 °C" },
+    { "value": 125.6, "options": { "sig": 6, "si": true, "unit": "W" }, "expected": "125.600 W" },
+    { "value": 125.6, "options": { "sig": 6, "si": false, "unit": "°C" }, "expected": "125.600 °C" }
+  ],
+  "scientific": [
+    { "value": -65767630000.0, "sig": 1, "expected": "−7 × 10¹⁰" },
+    { "value": 79348790000.0, "sig": 1, "expected": "8 × 10¹⁰" },
+    { "value": -26991670000000.0, "sig": 1, "expected": "−3 × 10¹³" },
+    { "value": 411890900000.0, "sig": 1, "expected": "4 × 10¹¹" },
+    { "value": -690416700000.0, "sig": 1, "expected": "−7 × 10¹¹" },
+    { "value": 1196125000.0, "sig": 1, "expected": "1 × 10⁹" },
+    { "value": -7.907035e-09, "sig": 1, "expected": "−8 × 10⁻⁹" },
+    { "value": 1.095297e-08, "sig": 1, "expected": "1 × 10⁻⁸" },
+    { "value": -6.030457e-10, "sig": 1, "expected": "−6 × 10⁻¹⁰" },
+    { "value": 4.235426e-06, "sig": 1, "expected": "4 × 10⁻⁶" },
+    { "value": -4505.203, "sig": 1, "expected": "−5 × 10³" },
+    { "value": 156.7338, "sig": 1, "expected": "2 × 10²" },
+    { "value": -8636909000000.0, "sig": 1, "expected": "−9 × 10¹²" },
+    { "value": 4772600.0, "sig": 1, "expected": "5 × 10⁶" },
+    { "value": -805.5489, "sig": 1, "expected": "−8 × 10²" },
+    { "value": -0.8076449, "sig": 1, "expected": "−8 × 10⁻¹" },
+    { "value": 7.680061e-10, "sig": 1, "expected": "8 × 10⁻¹⁰" },
+    { "value": -0.8675179, "sig": 1, "expected": "−9 × 10⁻¹" },
+    { "value": 0.0002196897, "sig": 1, "expected": "2 × 10⁻⁴" },
+    { "value": -95318580.0, "sig": 1, "expected": "−1 × 10⁸" },
+    { "value": -0.001238, "sig": 1, "expected": "−1 × 10⁻³" },
+    { "value": 0.001238, "sig": 1, "expected": "1 × 10⁻³" },
+    { "value": 493914.2758, "sig": 1, "expected": "5 × 10⁵" },
+    { "value": 6.94169, "sig": 1, "expected": "7 × 10⁰" },
+    { "value": 112.8878, "sig": 1, "expected": "1 × 10²" },
+    { "value": 0.4158, "sig": 1, "expected": "4 × 10⁻¹" },
+    { "value": 2512, "sig": 1, "expected": "3 × 10³" },
+    { "value": 125.6, "sig": 1, "expected": "1 × 10²" },
+    { "value": -65767630000.0, "sig": 2, "expected": "−6.6 × 10¹⁰" },
+    { "value": 79348790000.0, "sig": 2, "expected": "7.9 × 10¹⁰" },
+    { "value": -26991670000000.0, "sig": 2, "expected": "−2.7 × 10¹³" },
+    { "value": 411890900000.0, "sig": 2, "expected": "4.1 × 10¹¹" },
+    { "value": -690416700000.0, "sig": 2, "expected": "−6.9 × 10¹¹" },
+    { "value": 1196125000.0, "sig": 2, "expected": "1.2 × 10⁹" },
+    { "value": -7.907035e-09, "sig": 2, "expected": "−7.9 × 10⁻⁹" },
+    { "value": 1.095297e-08, "sig": 2, "expected": "1.1 × 10⁻⁸" },
+    { "value": -6.030457e-10, "sig": 2, "expected": "−6.0 × 10⁻¹⁰" },
+    { "value": 4.235426e-06, "sig": 2, "expected": "4.2 × 10⁻⁶" },
+    { "value": -4505.203, "sig": 2, "expected": "−4.5 × 10³" },
+    { "value": 156.7338, "sig": 2, "expected": "1.6 × 10²" },
+    { "value": -8636909000000.0, "sig": 2, "expected": "−8.6 × 10¹²" },
+    { "value": 4772600.0, "sig": 2, "expected": "4.8 × 10⁶" },
+    { "value": -805.5489, "sig": 2, "expected": "−8.1 × 10²" },
+    { "value": -0.8076449, "sig": 2, "expected": "−8.1 × 10⁻¹" },
+    { "value": 7.680061e-10, "sig": 2, "expected": "7.7 × 10⁻¹⁰" },
+    { "value": -0.8675179, "sig": 2, "expected": "−8.7 × 10⁻¹" },
+    { "value": 0.0002196897, "sig": 2, "expected": "2.2 × 10⁻⁴" },
+    { "value": -95318580.0, "sig": 2, "expected": "−9.5 × 10⁷" },
+    { "value": -0.001238, "sig": 2, "expected": "−1.2 × 10⁻³" },
+    { "value": 0.001238, "sig": 2, "expected": "1.2 × 10⁻³" },
+    { "value": 493914.2758, "sig": 2, "expected": "4.9 × 10⁵" },
+    { "value": 6.94169, "sig": 2, "expected": "6.9 × 10⁰" },
+    { "value": 112.8878, "sig": 2, "expected": "1.1 × 10²" },
+    { "value": 0.4158, "sig": 2, "expected": "4.2 × 10⁻¹" },
+    { "value": 2512, "sig": 2, "expected": "2.5 × 10³" },
+    { "value": 125.6, "sig": 2, "expected": "1.3 × 10²" },
+    { "value": -0.001238, "sig": 3, "expected": "−1.24 × 10⁻³" },
+    { "value": 0.001238, "sig": 3, "expected": "1.24 × 10⁻³" },
+    { "value": 493914.2758, "sig": 3, "expected": "4.94 × 10⁵" },
+    { "value": 6.94169, "sig": 3, "expected": "6.94 × 10⁰" },
+    { "value": 112.8878, "sig": 3, "expected": "1.13 × 10²" },
+    { "value": 0.4158, "sig": 3, "expected": "4.16 × 10⁻¹" },
+    { "value": 2512, "sig": 3, "expected": "2.51 × 10³" },
+    { "value": 125.6, "sig": 3, "expected": "1.26 × 10²" },
+    { "value": 11.39, "sig": 3, "expected": "1.14 × 10¹" },
+    { "value": 1.47413e-05, "sig": 3, "expected": "1.47 × 10⁻⁵" },
+    { "value": 0.233625, "sig": 3, "expected": "2.34 × 10⁻¹" },
+    { "value": 0.226949, "sig": 3, "expected": "2.27 × 10⁻¹" },
+    { "value": 138, "sig": 3, "expected": "1.38 × 10²" },
+    { "value": 20, "sig": 3, "expected": "2.00 × 10¹" },
+    { "value": 1232, "sig": 3, "expected": "1.23 × 10³" },
+    { "value": 5, "sig": 3, "expected": "5.00 × 10⁰" },
+    { "value": 0.5, "sig": 3, "expected": "5.00 × 10⁻¹" },
+    { "value": 94, "sig": 3, "expected": "9.40 × 10¹" },
+    { "value": 1500, "sig": 3, "expected": "1.50 × 10³" },
+    { "value": 55000000.0, "sig": 3, "expected": "5.50 × 10⁷" },
+    { "value": 0.00124, "sig": 3, "expected": "1.24 × 10⁻³" },
+    { "value": 0.416, "sig": 3, "expected": "4.16 × 10⁻¹" },
+    { "value": -3.5, "sig": 3, "expected": "−3.50 × 10⁰" },
+    { "value": 7.2e-07, "sig": 3, "expected": "7.20 × 10⁻⁷" },
+    { "value": 4.7e-09, "sig": 3, "expected": "4.70 × 10⁻⁹" },
+    { "value": 1e-30, "sig": 3, "expected": "1.00 × 10⁻³⁰" },
+    { "value": 0.0, "sig": 3, "expected": "0" },
+    { "value": -0.0, "sig": 3, "expected": "0" },
+    { "value": 999.95, "sig": 3, "expected": "1.00 × 10³" },
+    { "value": 999.4, "sig": 3, "expected": "9.99 × 10²" },
+    { "value": 0.09996, "sig": 3, "expected": "1.00 × 10⁻¹" },
+    { "value": 0.0999, "sig": 3, "expected": "9.99 × 10⁻²" },
+    { "value": 0.1, "sig": 3, "expected": "1.00 × 10⁻¹" },
+    { "value": 1000, "sig": 3, "expected": "1.00 × 10³" },
+    { "value": 999999, "sig": 3, "expected": "1.00 × 10⁶" },
+    { "value": 1000000.0, "sig": 3, "expected": "1.00 × 10⁶" },
+    { "value": 123456.7, "sig": 3, "expected": "1.23 × 10⁵" },
+    { "value": 9.9996, "sig": 3, "expected": "1.00 × 10¹" },
+    { "value": 99.95, "sig": 3, "expected": "1.00 × 10²" },
+    { "value": 0.0005, "sig": 3, "expected": "5.00 × 10⁻⁴" },
+    { "value": 0.125, "sig": 3, "expected": "1.25 × 10⁻¹" },
+    { "value": 1234.5, "sig": 3, "expected": "1.23 × 10³" },
+    { "value": 12345.678, "sig": 3, "expected": "1.23 × 10⁴" },
+    { "value": -12.5, "sig": 3, "expected": "−1.25 × 10¹" },
+    { "value": -0.75, "sig": 3, "expected": "−7.50 × 10⁻¹" },
+    { "value": 1000000000000.0, "sig": 3, "expected": "1.00 × 10¹²" },
+    { "value": 3600000000000000.0, "sig": 3, "expected": "3.60 × 10¹⁵" },
+    { "value": -65767630000.0, "sig": 3, "expected": "−6.58 × 10¹⁰" },
+    { "value": 0.0006644673, "sig": 3, "expected": "6.64 × 10⁻⁴" },
+    { "value": 24838280.0, "sig": 3, "expected": "2.48 × 10⁷" },
+    { "value": -1419967000000.0, "sig": 3, "expected": "−1.42 × 10¹²" },
+    { "value": 79348790000.0, "sig": 3, "expected": "7.93 × 10¹⁰" },
+    { "value": 236935200000.0, "sig": 3, "expected": "2.37 × 10¹¹" },
+    { "value": 9.321027e-07, "sig": 3, "expected": "9.32 × 10⁻⁷" },
+    { "value": -2042616000000.0, "sig": 3, "expected": "−2.04 × 10¹²" },
+    { "value": -26991670000000.0, "sig": 3, "expected": "−2.70 × 10¹³" },
+    { "value": -796.4869, "sig": 3, "expected": "−7.96 × 10²" },
+    { "value": 27.9313, "sig": 3, "expected": "2.79 × 10¹" },
+    { "value": 699582700000.0, "sig": 3, "expected": "7.00 × 10¹¹" },
+    { "value": 411890900000.0, "sig": 3, "expected": "4.12 × 10¹¹" },
+    { "value": -4.927759e-05, "sig": 3, "expected": "−4.93 × 10⁻⁵" },
+    { "value": 8.802748e-09, "sig": 3, "expected": "8.80 × 10⁻⁹" },
+    { "value": 0.004825416, "sig": 3, "expected": "4.83 × 10⁻³" },
+    { "value": -690416700000.0, "sig": 3, "expected": "−6.90 × 10¹¹" },
+    { "value": 2.353562e-07, "sig": 3, "expected": "2.35 × 10⁻⁷" },
+    { "value": 8.915947e-05, "sig": 3, "expected": "8.92 × 10⁻⁵" },
+    { "value": -0.009752899, "sig": 3, "expected": "−9.75 × 10⁻³" },
+    { "value": 1196125000.0, "sig": 3, "expected": "1.20 × 10⁹" },
+    { "value": 801353.6, "sig": 3, "expected": "8.01 × 10⁵" },
+    { "value": 516574400.0, "sig": 3, "expected": "5.17 × 10⁸" },
+    { "value": 72768710000.0, "sig": 3, "expected": "7.28 × 10¹⁰" },
+    { "value": -7.907035e-09, "sig": 3, "expected": "−7.91 × 10⁻⁹" },
+    { "value": 97078480000000.0, "sig": 3, "expected": "9.71 × 10¹³" },
+    { "value": 9.664117e-08, "sig": 3, "expected": "9.66 × 10⁻⁸" },
+    { "value": 146.8727, "sig": 3, "expected": "1.47 × 10²" },
+    { "value": 1.095297e-08, "sig": 3, "expected": "1.10 × 10⁻⁸" },
+    { "value": -5.050191, "sig": 3, "expected": "−5.05 × 10⁰" },
+    { "value": 0.3110712, "sig": 3, "expected": "3.11 × 10⁻¹" },
+    { "value": -17897.95, "sig": 3, "expected": "−1.79 × 10⁴" },
+    { "value": -6.030457e-10, "sig": 3, "expected": "−6.03 × 10⁻¹⁰" },
+    { "value": -9.241774e-07, "sig": 3, "expected": "−9.24 × 10⁻⁷" },
+    { "value": 83743940000.0, "sig": 3, "expected": "8.37 × 10¹⁰" },
+    { "value": -0.0005510185, "sig": 3, "expected": "−5.51 × 10⁻⁴" },
+    { "value": 4.235426e-06, "sig": 3, "expected": "4.24 × 10⁻⁶" },
+    { "value": 0.03027012, "sig": 3, "expected": "3.03 × 10⁻²" },
+    { "value": 2341728.0, "sig": 3, "expected": "2.34 × 10⁶" },
+    { "value": 546013.0, "sig": 3, "expected": "5.46 × 10⁵" },
+    { "value": -4505.203, "sig": 3, "expected": "−4.51 × 10³" },
+    { "value": 229.9517, "sig": 3, "expected": "2.30 × 10²" },
+    { "value": -0.0009344673, "sig": 3, "expected": "−9.34 × 10⁻⁴" },
+    { "value": 7.348744e-09, "sig": 3, "expected": "7.35 × 10⁻⁹" },
+    { "value": 156.7338, "sig": 3, "expected": "1.57 × 10²" },
+    { "value": -6.439034e-10, "sig": 3, "expected": "−6.44 × 10⁻¹⁰" },
+    { "value": -9.215273e-08, "sig": 3, "expected": "−9.22 × 10⁻⁸" },
+    { "value": -2391326000.0, "sig": 3, "expected": "−2.39 × 10⁹" },
+    { "value": -8636909000000.0, "sig": 3, "expected": "−8.64 × 10¹²" },
+    { "value": -58220750000.0, "sig": 3, "expected": "−5.82 × 10¹⁰" },
+    { "value": -2.365636e-07, "sig": 3, "expected": "−2.37 × 10⁻⁷" },
+    { "value": -5074711000000.0, "sig": 3, "expected": "−5.07 × 10¹²" },
+    { "value": 4772600.0, "sig": 3, "expected": "4.77 × 10⁶" },
+    { "value": -0.003107331, "sig": 3, "expected": "−3.11 × 10⁻³" },
+    { "value": -9.020806e-06, "sig": 3, "expected": "−9.02 × 10⁻⁶" },
+    { "value": 0.09633666, "sig": 3, "expected": "9.63 × 10⁻²" },
+    { "value": -805.5489, "sig": 3, "expected": "−8.06 × 10²" },
+    { "value": 19160980000000.0, "sig": 3, "expected": "1.92 × 10¹³" },
+    { "value": -2.800946e-08, "sig": 3, "expected": "−2.80 × 10⁻⁸" },
+    { "value": -722.6476, "sig": 3, "expected": "−7.23 × 10²" },
+    { "value": -0.8076449, "sig": 3, "expected": "−8.08 × 10⁻¹" },
+    { "value": 4.281536e-06, "sig": 3, "expected": "4.28 × 10⁻⁶" },
+    { "value": -532.016, "sig": 3, "expected": "−5.32 × 10²" },
+    { "value": -6288975000000.0, "sig": 3, "expected": "−6.29 × 10¹²" },
+    { "value": 7.680061e-10, "sig": 3, "expected": "7.68 × 10⁻¹⁰" },
+    { "value": -5.980801e-05, "sig": 3, "expected": "−5.98 × 10⁻⁵" },
+    { "value": -758186800000.0, "sig": 3, "expected": "−7.58 × 10¹¹" },
+    { "value": 59068.03, "sig": 3, "expected": "5.91 × 10⁴" },
+    { "value": -0.8675179, "sig": 3, "expected": "−8.68 × 10⁻¹" },
+    { "value": -7519.851, "sig": 3, "expected": "−7.52 × 10³" },
+    { "value": -400520400.0, "sig": 3, "expected": "−4.01 × 10⁸" },
+    { "value": 0.008171803, "sig": 3, "expected": "8.17 × 10⁻³" },
+    { "value": 0.0002196897, "sig": 3, "expected": "2.20 × 10⁻⁴" },
+    { "value": 0.004290871, "sig": 3, "expected": "4.29 × 10⁻³" },
+    { "value": -1617321000000.0, "sig": 3, "expected": "−1.62 × 10¹²" },
+    { "value": -7042538.0, "sig": 3, "expected": "−7.04 × 10⁶" },
+    { "value": -95318580.0, "sig": 3, "expected": "−9.53 × 10⁷" },
+    { "value": 6570.0, "sig": 3, "expected": "6.57 × 10³" },
+    { "value": -28989.93, "sig": 3, "expected": "−2.90 × 10⁴" },
+    { "value": -5.006798e-09, "sig": 3, "expected": "−5.01 × 10⁻⁹" },
+    { "value": -65767630000.0, "sig": 4, "expected": "−6.577 × 10¹⁰" },
+    { "value": 79348790000.0, "sig": 4, "expected": "7.935 × 10¹⁰" },
+    { "value": -26991670000000.0, "sig": 4, "expected": "−2.699 × 10¹³" },
+    { "value": 411890900000.0, "sig": 4, "expected": "4.119 × 10¹¹" },
+    { "value": -690416700000.0, "sig": 4, "expected": "−6.904 × 10¹¹" },
+    { "value": 1196125000.0, "sig": 4, "expected": "1.196 × 10⁹" },
+    { "value": -7.907035e-09, "sig": 4, "expected": "−7.907 × 10⁻⁹" },
+    { "value": 1.095297e-08, "sig": 4, "expected": "1.095 × 10⁻⁸" },
+    { "value": -6.030457e-10, "sig": 4, "expected": "−6.030 × 10⁻¹⁰" },
+    { "value": 4.235426e-06, "sig": 4, "expected": "4.235 × 10⁻⁶" },
+    { "value": -4505.203, "sig": 4, "expected": "−4.505 × 10³" },
+    { "value": 156.7338, "sig": 4, "expected": "1.567 × 10²" },
+    { "value": -8636909000000.0, "sig": 4, "expected": "−8.637 × 10¹²" },
+    { "value": 4772600.0, "sig": 4, "expected": "4.773 × 10⁶" },
+    { "value": -805.5489, "sig": 4, "expected": "−8.055 × 10²" },
+    { "value": -0.8076449, "sig": 4, "expected": "−8.076 × 10⁻¹" },
+    { "value": 7.680061e-10, "sig": 4, "expected": "7.680 × 10⁻¹⁰" },
+    { "value": -0.8675179, "sig": 4, "expected": "−8.675 × 10⁻¹" },
+    { "value": 0.0002196897, "sig": 4, "expected": "2.197 × 10⁻⁴" },
+    { "value": -95318580.0, "sig": 4, "expected": "−9.532 × 10⁷" },
+    { "value": -0.001238, "sig": 4, "expected": "−1.238 × 10⁻³" },
+    { "value": 0.001238, "sig": 4, "expected": "1.238 × 10⁻³" },
+    { "value": 493914.2758, "sig": 4, "expected": "4.939 × 10⁵" },
+    { "value": 6.94169, "sig": 4, "expected": "6.942 × 10⁰" },
+    { "value": 112.8878, "sig": 4, "expected": "1.129 × 10²" },
+    { "value": 0.4158, "sig": 4, "expected": "4.158 × 10⁻¹" },
+    { "value": 2512, "sig": 4, "expected": "2.512 × 10³" },
+    { "value": 125.6, "sig": 4, "expected": "1.256 × 10²" },
+    { "value": -65767630000.0, "sig": 5, "expected": "−6.5768 × 10¹⁰" },
+    { "value": 79348790000.0, "sig": 5, "expected": "7.9349 × 10¹⁰" },
+    { "value": -26991670000000.0, "sig": 5, "expected": "−2.6992 × 10¹³" },
+    { "value": 411890900000.0, "sig": 5, "expected": "4.1189 × 10¹¹" },
+    { "value": -690416700000.0, "sig": 5, "expected": "−6.9042 × 10¹¹" },
+    { "value": 1196125000.0, "sig": 5, "expected": "1.1961 × 10⁹" },
+    { "value": -7.907035e-09, "sig": 5, "expected": "−7.9070 × 10⁻⁹" },
+    { "value": 1.095297e-08, "sig": 5, "expected": "1.0953 × 10⁻⁸" },
+    { "value": -6.030457e-10, "sig": 5, "expected": "−6.0305 × 10⁻¹⁰" },
+    { "value": 4.235426e-06, "sig": 5, "expected": "4.2354 × 10⁻⁶" },
+    { "value": -4505.203, "sig": 5, "expected": "−4.5052 × 10³" },
+    { "value": 156.7338, "sig": 5, "expected": "1.5673 × 10²" },
+    { "value": -8636909000000.0, "sig": 5, "expected": "−8.6369 × 10¹²" },
+    { "value": 4772600.0, "sig": 5, "expected": "4.7726 × 10⁶" },
+    { "value": -805.5489, "sig": 5, "expected": "−8.0555 × 10²" },
+    { "value": -0.8076449, "sig": 5, "expected": "−8.0764 × 10⁻¹" },
+    { "value": 7.680061e-10, "sig": 5, "expected": "7.6801 × 10⁻¹⁰" },
+    { "value": -0.8675179, "sig": 5, "expected": "−8.6752 × 10⁻¹" },
+    { "value": 0.0002196897, "sig": 5, "expected": "2.1969 × 10⁻⁴" },
+    { "value": -95318580.0, "sig": 5, "expected": "−9.5319 × 10⁷" },
+    { "value": -0.001238, "sig": 5, "expected": "−1.2380 × 10⁻³" },
+    { "value": 0.001238, "sig": 5, "expected": "1.2380 × 10⁻³" },
+    { "value": 493914.2758, "sig": 5, "expected": "4.9391 × 10⁵" },
+    { "value": 6.94169, "sig": 5, "expected": "6.9417 × 10⁰" },
+    { "value": 112.8878, "sig": 5, "expected": "1.1289 × 10²" },
+    { "value": 0.4158, "sig": 5, "expected": "4.1580 × 10⁻¹" },
+    { "value": 2512, "sig": 5, "expected": "2.5120 × 10³" },
+    { "value": 125.6, "sig": 5, "expected": "1.2560 × 10²" },
+    { "value": -65767630000.0, "sig": 6, "expected": "−6.57676 × 10¹⁰" },
+    { "value": 79348790000.0, "sig": 6, "expected": "7.93488 × 10¹⁰" },
+    { "value": -26991670000000.0, "sig": 6, "expected": "−2.69917 × 10¹³" },
+    { "value": 411890900000.0, "sig": 6, "expected": "4.11891 × 10¹¹" },
+    { "value": -690416700000.0, "sig": 6, "expected": "−6.90417 × 10¹¹" },
+    { "value": 1196125000.0, "sig": 6, "expected": "1.19613 × 10⁹" },
+    { "value": -7.907035e-09, "sig": 6, "expected": "−7.90704 × 10⁻⁹" },
+    { "value": 1.095297e-08, "sig": 6, "expected": "1.09530 × 10⁻⁸" },
+    { "value": -6.030457e-10, "sig": 6, "expected": "−6.03046 × 10⁻¹⁰" },
+    { "value": 4.235426e-06, "sig": 6, "expected": "4.23543 × 10⁻⁶" },
+    { "value": -4505.203, "sig": 6, "expected": "−4.50520 × 10³" },
+    { "value": 156.7338, "sig": 6, "expected": "1.56734 × 10²" },
+    { "value": -8636909000000.0, "sig": 6, "expected": "−8.63691 × 10¹²" },
+    { "value": 4772600.0, "sig": 6, "expected": "4.77260 × 10⁶" },
+    { "value": -805.5489, "sig": 6, "expected": "−8.05549 × 10²" },
+    { "value": -0.8076449, "sig": 6, "expected": "−8.07645 × 10⁻¹" },
+    { "value": 7.680061e-10, "sig": 6, "expected": "7.68006 × 10⁻¹⁰" },
+    { "value": -0.8675179, "sig": 6, "expected": "−8.67518 × 10⁻¹" },
+    { "value": 0.0002196897, "sig": 6, "expected": "2.19690 × 10⁻⁴" },
+    { "value": -95318580.0, "sig": 6, "expected": "−9.53186 × 10⁷" },
+    { "value": -0.001238, "sig": 6, "expected": "−1.23800 × 10⁻³" },
+    { "value": 0.001238, "sig": 6, "expected": "1.23800 × 10⁻³" },
+    { "value": 493914.2758, "sig": 6, "expected": "4.93914 × 10⁵" },
+    { "value": 6.94169, "sig": 6, "expected": "6.94169 × 10⁰" },
+    { "value": 112.8878, "sig": 6, "expected": "1.12888 × 10²" },
+    { "value": 0.4158, "sig": 6, "expected": "4.15800 × 10⁻¹" },
+    { "value": 2512, "sig": 6, "expected": "2.51200 × 10³" },
+    { "value": 125.6, "sig": 6, "expected": "1.25600 × 10²" }
+  ],
+  "fixed": [
+    { "value": 0.001238, "decimals": 0, "expected": "0" },
+    { "value": 6.94169, "decimals": 0, "expected": "7" },
+    { "value": 112.8878, "decimals": 0, "expected": "113" },
+    { "value": 0.4158, "decimals": 0, "expected": "0" },
+    { "value": 125.6, "decimals": 0, "expected": "126" },
+    { "value": 11.39, "decimals": 0, "expected": "11" },
+    { "value": 1.47413e-05, "decimals": 0, "expected": "0" },
+    { "value": 0.233625, "decimals": 0, "expected": "0" },
+    { "value": 0.226949, "decimals": 0, "expected": "0" },
+    { "value": 138, "decimals": 0, "expected": "138" },
+    { "value": 20, "decimals": 0, "expected": "20" },
+    { "value": 5, "decimals": 0, "expected": "5" },
+    { "value": 0.5, "decimals": 0, "expected": "1" },
+    { "value": 94, "decimals": 0, "expected": "94" },
+    { "value": 0.1735, "decimals": 0, "expected": "0" },
+    { "value": 0.00124, "decimals": 0, "expected": "0" },
+    { "value": 0.416, "decimals": 0, "expected": "0" },
+    { "value": -3.5, "decimals": 0, "expected": "−4" },
+    { "value": 7.2e-07, "decimals": 0, "expected": "0" },
+    { "value": 4.7e-09, "decimals": 0, "expected": "0" },
+    { "value": 1e-30, "decimals": 0, "expected": "0" },
+    { "value": 999.4, "decimals": 0, "expected": "999" },
+    { "value": 0.09996, "decimals": 0, "expected": "0" },
+    { "value": 0.0999, "decimals": 0, "expected": "0" },
+    { "value": 0.1, "decimals": 0, "expected": "0" },
+    { "value": 9.995, "decimals": 0, "expected": "10" },
+    { "value": 9.9996, "decimals": 0, "expected": "10" },
+    { "value": 99.95, "decimals": 0, "expected": "100" },
+    { "value": 0.0005, "decimals": 0, "expected": "0" },
+    { "value": 2.675, "decimals": 0, "expected": "3" },
+    { "value": 1.005, "decimals": 0, "expected": "1" },
+    { "value": 0.125, "decimals": 0, "expected": "0" },
+    { "value": -12.5, "decimals": 0, "expected": "−13" },
+    { "value": -0.75, "decimals": 0, "expected": "−1" },
+    { "value": -805.5489, "decimals": 0, "expected": "−806" },
+    { "value": 7.680061e-10, "decimals": 0, "expected": "0" },
+    { "value": 0.0002196897, "decimals": 0, "expected": "0" },
+    { "value": 0.001238, "decimals": 1, "expected": "0.0" },
+    { "value": 6.94169, "decimals": 1, "expected": "6.9" },
+    { "value": 112.8878, "decimals": 1, "expected": "112.9" },
+    { "value": 0.4158, "decimals": 1, "expected": "0.4" },
+    { "value": 125.6, "decimals": 1, "expected": "125.6" },
+    { "value": 11.39, "decimals": 1, "expected": "11.4" },
+    { "value": 1.47413e-05, "decimals": 1, "expected": "0.0" },
+    { "value": 0.233625, "decimals": 1, "expected": "0.2" },
+    { "value": 0.226949, "decimals": 1, "expected": "0.2" },
+    { "value": 138, "decimals": 1, "expected": "138.0" },
+    { "value": 20, "decimals": 1, "expected": "20.0" },
+    { "value": 5, "decimals": 1, "expected": "5.0" },
+    { "value": 0.5, "decimals": 1, "expected": "0.5" },
+    { "value": 94, "decimals": 1, "expected": "94.0" },
+    { "value": 0.1735, "decimals": 1, "expected": "0.2" },
+    { "value": 0.00124, "decimals": 1, "expected": "0.0" },
+    { "value": 0.416, "decimals": 1, "expected": "0.4" },
+    { "value": -3.5, "decimals": 1, "expected": "−3.5" },
+    { "value": 7.2e-07, "decimals": 1, "expected": "0.0" },
+    { "value": 4.7e-09, "decimals": 1, "expected": "0.0" },
+    { "value": 1e-30, "decimals": 1, "expected": "0.0" },
+    { "value": 999.4, "decimals": 1, "expected": "999.4" },
+    { "value": 0.09996, "decimals": 1, "expected": "0.1" },
+    { "value": 0.0999, "decimals": 1, "expected": "0.1" },
+    { "value": 0.1, "decimals": 1, "expected": "0.1" },
+    { "value": 9.995, "decimals": 1, "expected": "10.0" },
+    { "value": 9.9996, "decimals": 1, "expected": "10.0" },
+    { "value": 99.95, "decimals": 1, "expected": "100.0" },
+    { "value": 0.0005, "decimals": 1, "expected": "0.0" },
+    { "value": 2.675, "decimals": 1, "expected": "2.7" },
+    { "value": 1.005, "decimals": 1, "expected": "1.0" },
+    { "value": 0.125, "decimals": 1, "expected": "0.1" },
+    { "value": -12.5, "decimals": 1, "expected": "−12.5" },
+    { "value": -0.75, "decimals": 1, "expected": "−0.8" },
+    { "value": -805.5489, "decimals": 1, "expected": "−805.5" },
+    { "value": 7.680061e-10, "decimals": 1, "expected": "0.0" },
+    { "value": 0.0002196897, "decimals": 1, "expected": "0.0" },
+    { "value": 0.001238, "decimals": 2, "expected": "0.00" },
+    { "value": 6.94169, "decimals": 2, "expected": "6.94" },
+    { "value": 112.8878, "decimals": 2, "expected": "112.89" },
+    { "value": 0.4158, "decimals": 2, "expected": "0.42" },
+    { "value": 125.6, "decimals": 2, "expected": "125.60" },
+    { "value": 11.39, "decimals": 2, "expected": "11.39" },
+    { "value": 1.47413e-05, "decimals": 2, "expected": "0.00" },
+    { "value": 0.233625, "decimals": 2, "expected": "0.23" },
+    { "value": 0.226949, "decimals": 2, "expected": "0.23" },
+    { "value": 138, "decimals": 2, "expected": "138.00" },
+    { "value": 20, "decimals": 2, "expected": "20.00" },
+    { "value": 5, "decimals": 2, "expected": "5.00" },
+    { "value": 0.5, "decimals": 2, "expected": "0.50" },
+    { "value": 94, "decimals": 2, "expected": "94.00" },
+    { "value": 0.1735, "decimals": 2, "expected": "0.17" },
+    { "value": 0.00124, "decimals": 2, "expected": "0.00" },
+    { "value": 0.416, "decimals": 2, "expected": "0.42" },
+    { "value": -3.5, "decimals": 2, "expected": "−3.50" },
+    { "value": 7.2e-07, "decimals": 2, "expected": "0.00" },
+    { "value": 4.7e-09, "decimals": 2, "expected": "0.00" },
+    { "value": 1e-30, "decimals": 2, "expected": "0.00" },
+    { "value": 999.95, "decimals": 2, "expected": "999.95" },
+    { "value": 999.4, "decimals": 2, "expected": "999.40" },
+    { "value": 0.09996, "decimals": 2, "expected": "0.10" },
+    { "value": 0.0999, "decimals": 2, "expected": "0.10" },
+    { "value": 0.1, "decimals": 2, "expected": "0.10" },
+    { "value": 9.995, "decimals": 2, "expected": "10.00" },
+    { "value": 9.9996, "decimals": 2, "expected": "10.00" },
+    { "value": 99.95, "decimals": 2, "expected": "99.95" },
+    { "value": 0.0005, "decimals": 2, "expected": "0.00" },
+    { "value": 2.675, "decimals": 2, "expected": "2.68" },
+    { "value": 1.005, "decimals": 2, "expected": "1.01" },
+    { "value": 0.125, "decimals": 2, "expected": "0.13" },
+    { "value": -12.5, "decimals": 2, "expected": "−12.50" },
+    { "value": -0.75, "decimals": 2, "expected": "−0.75" },
+    { "value": -805.5489, "decimals": 2, "expected": "−805.55" },
+    { "value": 7.680061e-10, "decimals": 2, "expected": "0.00" },
+    { "value": 0.0002196897, "decimals": 2, "expected": "0.00" },
+    { "value": -0.001238, "decimals": 3, "expected": "−0.001" },
+    { "value": 0.001238, "decimals": 3, "expected": "0.001" },
+    { "value": 6.94169, "decimals": 3, "expected": "6.942" },
+    { "value": 112.8878, "decimals": 3, "expected": "112.888" },
+    { "value": 0.4158, "decimals": 3, "expected": "0.416" },
+    { "value": 125.6, "decimals": 3, "expected": "125.600" },
+    { "value": 11.39, "decimals": 3, "expected": "11.390" },
+    { "value": 1.47413e-05, "decimals": 3, "expected": "0.000" },
+    { "value": 0.233625, "decimals": 3, "expected": "0.234" },
+    { "value": 0.226949, "decimals": 3, "expected": "0.227" },
+    { "value": 138, "decimals": 3, "expected": "138.000" },
+    { "value": 20, "decimals": 3, "expected": "20.000" },
+    { "value": 5, "decimals": 3, "expected": "5.000" },
+    { "value": 0.5, "decimals": 3, "expected": "0.500" },
+    { "value": 94, "decimals": 3, "expected": "94.000" },
+    { "value": 0.1735, "decimals": 3, "expected": "0.174" },
+    { "value": 0.00124, "decimals": 3, "expected": "0.001" },
+    { "value": 0.416, "decimals": 3, "expected": "0.416" },
+    { "value": -3.5, "decimals": 3, "expected": "−3.500" },
+    { "value": 7.2e-07, "decimals": 3, "expected": "0.000" },
+    { "value": 4.7e-09, "decimals": 3, "expected": "0.000" },
+    { "value": 1e-30, "decimals": 3, "expected": "0.000" },
+    { "value": 999.95, "decimals": 3, "expected": "999.950" },
+    { "value": 999.4, "decimals": 3, "expected": "999.400" },
+    { "value": 0.09996, "decimals": 3, "expected": "0.100" },
+    { "value": 0.0999, "decimals": 3, "expected": "0.100" },
+    { "value": 0.1, "decimals": 3, "expected": "0.100" },
+    { "value": 9.995, "decimals": 3, "expected": "9.995" },
+    { "value": 9.9996, "decimals": 3, "expected": "10.000" },
+    { "value": 99.95, "decimals": 3, "expected": "99.950" },
+    { "value": 0.0005, "decimals": 3, "expected": "0.001" },
+    { "value": 2.675, "decimals": 3, "expected": "2.675" },
+    { "value": 1.005, "decimals": 3, "expected": "1.005" },
+    { "value": 0.125, "decimals": 3, "expected": "0.125" },
+    { "value": -12.5, "decimals": 3, "expected": "−12.500" },
+    { "value": -0.75, "decimals": 3, "expected": "−0.750" },
+    { "value": -805.5489, "decimals": 3, "expected": "−805.549" },
+    { "value": 7.680061e-10, "decimals": 3, "expected": "0.000" },
+    { "value": 0.0002196897, "decimals": 3, "expected": "0.000" }
+  ],
+  "currency": [
+    { "value": 0.001238, "currency": "EUR", "expected": "€0.00" },
+    { "value": 493914.2758, "currency": "EUR", "expected": "€493 914.28" },
+    { "value": 6.94169, "currency": "EUR", "expected": "€6.94" },
+    { "value": 112.8878, "currency": "EUR", "expected": "€112.89" },
+    { "value": 0.4158, "currency": "EUR", "expected": "€0.42" },
+    { "value": 2512, "currency": "EUR", "expected": "€2 512.00" },
+    { "value": 125.6, "currency": "EUR", "expected": "€125.60" },
+    { "value": 11.39, "currency": "EUR", "expected": "€11.39" },
+    { "value": 1.47413e-05, "currency": "EUR", "expected": "€0.00" },
+    { "value": 0.233625, "currency": "EUR", "expected": "€0.23" },
+    { "value": 0.226949, "currency": "EUR", "expected": "€0.23" },
+    { "value": 138, "currency": "EUR", "expected": "€138.00" },
+    { "value": 20, "currency": "EUR", "expected": "€20.00" },
+    { "value": 1232, "currency": "EUR", "expected": "€1 232.00" },
+    { "value": 5, "currency": "EUR", "expected": "€5.00" },
+    { "value": 0.5, "currency": "EUR", "expected": "€0.50" },
+    { "value": 94, "currency": "EUR", "expected": "€94.00" },
+    { "value": 1500, "currency": "EUR", "expected": "€1 500.00" },
+    { "value": 55000000.0, "currency": "EUR", "expected": "€55 000 000.00" },
+    { "value": 0.1735, "currency": "EUR", "expected": "€0.17" },
+    { "value": 0.00124, "currency": "EUR", "expected": "€0.00" },
+    { "value": 0.416, "currency": "EUR", "expected": "€0.42" },
+    { "value": 7.2e-07, "currency": "EUR", "expected": "€0.00" },
+    { "value": 4.7e-09, "currency": "EUR", "expected": "€0.00" },
+    { "value": 1e-30, "currency": "EUR", "expected": "€0.00" },
+    { "value": 0.0, "currency": "EUR", "expected": "€0.00" },
+    { "value": 999.95, "currency": "EUR", "expected": "€999.95" },
+    { "value": 999.4, "currency": "EUR", "expected": "€999.40" },
+    { "value": 0.09996, "currency": "EUR", "expected": "€0.10" },
+    { "value": 0.0999, "currency": "EUR", "expected": "€0.10" },
+    { "value": 0.1, "currency": "EUR", "expected": "€0.10" },
+    { "value": 1000, "currency": "EUR", "expected": "€1 000.00" },
+    { "value": 999999, "currency": "EUR", "expected": "€999 999.00" },
+    { "value": 1000000.0, "currency": "EUR", "expected": "€1 000 000.00" },
+    { "value": 123456.7, "currency": "EUR", "expected": "€123 456.70" },
+    { "value": 9.9996, "currency": "EUR", "expected": "€10.00" },
+    { "value": 99.95, "currency": "EUR", "expected": "€99.95" },
+    { "value": 0.0005, "currency": "EUR", "expected": "€0.00" },
+    { "value": 1234.5, "currency": "EUR", "expected": "€1 234.50" },
+    { "value": 12345.678, "currency": "EUR", "expected": "€12 345.68" },
+    { "value": 1000000000000.0, "currency": "EUR", "expected": "€1 000 000 000 000.00" },
+    { "value": 3600000000000000.0, "currency": "EUR", "expected": "€3 600 000 000 000 000.00" },
+    { "value": 24838280.0, "currency": "EUR", "expected": "€24 838 280.00" },
+    { "value": 79348790000.0, "currency": "EUR", "expected": "€79 348 790 000.00" },
+    { "value": 9.321027e-07, "currency": "EUR", "expected": "€0.00" },
+    { "value": 27.9313, "currency": "EUR", "expected": "€27.93" },
+    { "value": 411890900000.0, "currency": "EUR", "expected": "€411 890 900 000.00" },
+    { "value": 8.802748e-09, "currency": "EUR", "expected": "€0.00" },
+    { "value": 8.915947e-05, "currency": "EUR", "expected": "€0.00" },
+    { "value": 1196125000.0, "currency": "EUR", "expected": "€1 196 125 000.00" },
+    { "value": 516574400.0, "currency": "EUR", "expected": "€516 574 400.00" },
+    { "value": 9.664117e-08, "currency": "EUR", "expected": "€0.00" },
+    { "value": 1.095297e-08, "currency": "EUR", "expected": "€0.00" },
+    { "value": 0.3110712, "currency": "EUR", "expected": "€0.31" },
+    { "value": 83743940000.0, "currency": "EUR", "expected": "€83 743 940 000.00" },
+    { "value": 4.235426e-06, "currency": "EUR", "expected": "€0.00" },
+    { "value": 2341728.0, "currency": "EUR", "expected": "€2 341 728.00" },
+    { "value": 156.7338, "currency": "EUR", "expected": "€156.73" },
+    { "value": 4772600.0, "currency": "EUR", "expected": "€4 772 600.00" },
+    { "value": 7.680061e-10, "currency": "EUR", "expected": "€0.00" },
+    { "value": 0.0002196897, "currency": "EUR", "expected": "€0.00" }
+  ],
+  "humanize": [
+    { "id": "water_temperature_max", "dictionary": "human", "expected": "Max water temperature" },
+    { "id": "heater_energy", "dictionary": "human", "expected": "Heater energy" },
+    { "id": "heater_power_peak", "dictionary": "human", "expected": "Peak heater power" },
+    {
+      "id": "time_to_target_temperature",
+      "dictionary": "human",
+      "expected": "Time to target temperature"
+    },
+    {
+      "id": "initial_water_temperature",
+      "dictionary": "human",
+      "expected": "Initial water temperature"
+    },
+    { "id": "ambient_temperature", "dictionary": "human", "expected": "Ambient temperature" },
+    { "id": "heater_power", "dictionary": "human", "expected": "Heater power" },
+    { "id": "water_mass", "dictionary": "human", "expected": "Water mass" },
+    { "id": "boiler_heat_capacity", "dictionary": "human", "expected": "Boiler heat capacity" },
+    { "id": "heat_loss_conductance", "dictionary": "human", "expected": "Heat loss conductance" },
+    { "id": "setpoint_temperature", "dictionary": "human", "expected": "Setpoint" },
+    { "id": "hysteresis", "dictionary": "human", "expected": "Hysteresis" },
+    { "id": "cad-geometry", "dictionary": "human", "expected": "CAD geometry" },
+    { "id": "structural-fea", "dictionary": "human", "expected": "Structural FEA" },
+    { "id": "SUBMITTED", "dictionary": "human", "expected": "Submitted" },
+    { "id": "ISSUED", "dictionary": "human", "expected": "Issued" },
+    { "id": "MADE_AVAILABLE", "dictionary": "human", "expected": "Made available" },
+    { "id": "DELIVERED", "dictionary": "human", "expected": "Delivered" },
+    { "id": "IN_HAND", "dictionary": "human", "expected": "In hand" },
+    { "id": "APPROVED", "dictionary": "human", "expected": "Approved" },
+    { "id": "PAYMENT_SENT", "dictionary": "human", "expected": "Payment sent" },
+    { "id": "PAYMENT_RECEIVED", "dictionary": "human", "expected": "Payment received" },
+    { "id": "PLATFORM", "dictionary": "human", "expected": "Platform" },
+    { "id": "BUYER", "dictionary": "human", "expected": "Buyer" },
+    { "id": "SELLER", "dictionary": "human", "expected": "Seller" }
+  ]
+}

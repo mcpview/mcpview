@@ -24,5 +24,11 @@
     "**/dist/",
     "**/dist-node/",
     "**/node_modules/"
-  ]
+  ],
+  "minimumDependencyAge": {
+    "age": "P1D",
+    "exclude": [
+      "jsr:@mcpview/*"
+    ]
+  }
 }
