@@ -36,7 +36,7 @@ interface McpAppOptions {
   enableSampling?: boolean; // Default: false
   samplingClient?: SamplingClient; // Required if enableSampling: true
   instructions?: string; // LLM system instructions (sent in initialize)
-  toolErrorMapper?: ToolErrorMapper; // Map errors to isError:true vs rethrow
+  toolErrorMapper?: ToolErrorMapper; // Map other errors: payload, text or null (defect)
   auth?: AuthOptions; // OAuth2/Bearer auth config
   resourceCsp?: CspOptions; // CSP for HTML resources
   expectResources?: boolean; // Pre-declare resources capability before connect

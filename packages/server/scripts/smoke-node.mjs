@@ -386,3 +386,163 @@ console.log("node client-auth smoke ok");
 }
 
 console.log("node mcp-app http smoke ok");
+
+// Tool errors (0.32.0 break): schema validation gives an INVALID_INPUT tool
+// error, an untyped exception gives -32603 without its text, and tools/list
+// lists the declared codes. The Node build must load @mcpview/contracts and
+// the ajv draft 2020-12 build from its dependencies for this to pass.
+{
+  const logs = [];
+  const app = new McpApp({
+    name: "node-smoke-tool-errors",
+    version: "0.0.0",
+    logger: (line) => logs.push(line),
+    validateSchema: true,
+  });
+  app.registerTool(
+    {
+      name: "render_still",
+      description: "Node tool error smoke",
+      inputSchema: {
+        type: "object",
+        properties: { width: { type: "integer", maximum: 3840 } },
+        additionalProperties: false,
+      },
+      // Rejects the tool error envelope on purpose: logged at registration.
+      outputSchema: {
+        type: "object",
+        properties: { ok: { type: "boolean" } },
+        required: ["ok"],
+        additionalProperties: false,
+      },
+      errors: ["RENDER_TIMEOUT"],
+    },
+    () => ({ content: "ok", structuredContent: { ok: true } }),
+  );
+  // A draft-07 $schema (the zod-to-json-schema default) is checked with ajv's
+  // draft-07 build, which the Node build must load from its dependencies too.
+  app.registerTool(
+    {
+      name: "draft07_strict",
+      description: "Node draft-07 outputSchema smoke",
+      inputSchema: { type: "object" },
+      outputSchema: {
+        $schema: "http://json-schema.org/draft-07/schema#",
+        type: "object",
+        properties: { ok: { type: "boolean" } },
+        required: ["ok"],
+        additionalProperties: false,
+      },
+    },
+    () => ({ content: "ok", structuredContent: { ok: true } }),
+  );
+  app.registerTool(
+    {
+      name: "explode",
+      description: "Node defect smoke",
+      inputSchema: { type: "object" },
+    },
+    () => {
+      throw new Error("SENTINEL /tmp/node-smoke");
+    },
+  );
+  const rejection = JSON.stringify({
+    code: "OUTPUT_SCHEMA_REJECTS_TOOL_ERROR",
+    tool: "render_still",
+  });
+  if (!logs.includes(rejection)) {
+    throw new Error("Node build did not check the outputSchema with ajv");
+  }
+  const draft07Rejection = JSON.stringify({
+    code: "OUTPUT_SCHEMA_REJECTS_TOOL_ERROR",
+    tool: "draft07_strict",
+  });
+  if (!logs.includes(draft07Rejection)) {
+    throw new Error("Node build did not check a draft-07 outputSchema");
+  }
+
+  const http = await app.startHttp({ port: 38989, hostname: "127.0.0.1" });
+  const post = async (id, method, params) => {
+    const response = await fetch("http://127.0.0.1:38989/mcp", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "MCP-Protocol-Version": "2026-07-28",
+        "Mcp-Method": method,
+        ...(params.name ? { "Mcp-Name": params.name } : {}),
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id,
+        method,
+        params: {
+          ...params,
+          _meta: {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": {},
+          },
+        },
+      }),
+    });
+    return await response.json();
+  };
+  try {
+    const list = await post(1, "tools/list", {});
+    const listed = list.result?.tools?.find((tool) =>
+      tool.name === "render_still"
+    );
+    const declared = listed?._meta?.["io.mcpview/tool-errors"];
+    if (
+      declared?.schema !== "mcpview.tool-error/1" ||
+      JSON.stringify(declared.codes) !==
+        JSON.stringify(["INVALID_INPUT", "RENDER_TIMEOUT"])
+    ) {
+      throw new Error("Node tools/list did not list the declared codes");
+    }
+
+    const invalid = await post(2, "tools/call", {
+      name: "render_still",
+      arguments: { width: 99999 },
+    });
+    const error = invalid.result?.structuredContent?.error;
+    if (
+      invalid.result?.isError !== true ||
+      error?.schemaVersion !== "mcpview.tool-error/1" ||
+      error.tool !== "render_still" ||
+      error.code !== "INVALID_INPUT" ||
+      error.message !== "Argument /width must be <= 3840." ||
+      error.context?.field !== "/width" ||
+      error.context?.limit !== 3840 ||
+      error.context?.observed !== 99999 ||
+      error.recovery !== "Set /width to a value <= 3840 and call again."
+    ) {
+      throw new Error("Node schema validation did not give INVALID_INPUT");
+    }
+
+    const defect = await post(3, "tools/call", {
+      name: "explode",
+      arguments: {},
+    });
+    if (
+      defect.error?.code !== -32603 ||
+      defect.error.message !== "Internal error" ||
+      defect.error.data?.problem !== "internal_error" ||
+      JSON.stringify(defect).includes("SENTINEL")
+    ) {
+      throw new Error("Node defect reply is not -32603 without its text");
+    }
+    const defectLine = JSON.stringify({
+      code: "TOOL_CALL_DEFECT",
+      tool: "explode",
+      requestId: 3,
+      thrown: "SENTINEL /tmp/node-smoke",
+    });
+    if (!logs.includes(defectLine)) {
+      throw new Error("Node defect text did not reach the log");
+    }
+  } finally {
+    await http.shutdown();
+  }
+}
+
+console.log("node tool-error smoke ok");

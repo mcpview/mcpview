@@ -4,8 +4,27 @@
  * Tests the sliding window rate limiter for per-client request throttling.
  */
 
-import { assert, assertEquals } from "@std/assert";
-import { RateLimiter } from "./rate-limiter.ts";
+import { assert, assertEquals, assertRejects, assertThrows } from "@std/assert";
+import {
+  isToolError,
+  readToolError,
+  RESERVED_TOOL_ERRORS,
+  toolErrorPayload,
+  toolErrorResult,
+} from "@mcpview/contracts";
+import { rateLimitedError, RateLimiter } from "./rate-limiter.ts";
+
+/**
+ * A limiter where another client takes every slot the moment it opens, so a
+ * waiting caller never gets one. It drives the wait timeout without a fake
+ * clock.
+ */
+class ContendedRateLimiter extends RateLimiter {
+  override checkLimit(key: string): boolean {
+    super.checkLimit(key);
+    return super.checkLimit(key);
+  }
+}
 
 Deno.test("RateLimiter - checkLimit returns true when under limit", () => {
   const limiter = new RateLimiter({ maxRequests: 5, windowMs: 1000 });
@@ -210,4 +229,107 @@ Deno.test("RateLimiter - sliding window cleans old timestamps", async () => {
 
   // Count should be 3 (only the new requests within window)
   assertEquals(limiter.getCurrentCount("client-1"), 3);
+});
+
+// ==============================================
+// RATE_LIMITED (contract mcpview.tool-error/1)
+// ==============================================
+
+const SENTINEL_KEY = "SENTINEL-client-7f3a@10.0.0.9";
+
+Deno.test("RateLimiter - waitForSlot throws RATE_LIMITED wait_timeout when no slot opens", async () => {
+  const limiter = new ContendedRateLimiter({ maxRequests: 1, windowMs: 50 });
+
+  const error = await assertRejects(() => limiter.waitForSlot(SENTINEL_KEY));
+  assert(isToolError(error), `expected a ToolError, got ${String(error)}`);
+  assertEquals(error.code, "RATE_LIMITED");
+  assertEquals(
+    error.message,
+    "No free slot opened within 50 ms under the rate limit of 1 request per 50 ms.",
+  );
+  const { retryAfterMs, ...facts } = error.context;
+  assertEquals(facts, { reason: "wait_timeout", limit: 1, unit: "requests" });
+  // retryAfterMs depends on the clock: bound it, do not compare it.
+  assert(
+    typeof retryAfterMs === "number" && retryAfterMs > 0 && retryAfterMs <= 50,
+    `retryAfterMs out of (0, 50]: ${retryAfterMs}`,
+  );
+  assertEquals(error.recovery, "Call again after retryAfterMs milliseconds.");
+  assertEquals(
+    error.recovery,
+    RESERVED_TOOL_ERRORS.RATE_LIMITED.recovery(error.context),
+  );
+  assertEquals(error.retryable, true);
+  assertEquals(error.effects, "none");
+});
+
+Deno.test("RateLimiter - the wait_timeout error never contains the limiter key", async () => {
+  const limiter = new ContendedRateLimiter({ maxRequests: 1, windowMs: 50 });
+
+  const error = await assertRejects(() => limiter.waitForSlot(SENTINEL_KEY));
+  assert(isToolError(error));
+  const surfaces = [
+    error.message,
+    error.recovery,
+    String(error),
+    JSON.stringify(error),
+    JSON.stringify(toolErrorResult("tool", error)),
+  ];
+  for (const surface of surfaces) {
+    assertEquals(surface.includes("SENTINEL"), false, surface);
+    assertEquals(surface.includes("10.0.0.9"), false, surface);
+  }
+  assertEquals(
+    readToolError(toolErrorResult("tool", error))?.code,
+    "RATE_LIMITED",
+  );
+});
+
+Deno.test("rateLimitedError - limit_exceeded states the configured limit", () => {
+  const error = rateLimitedError({
+    reason: "limit_exceeded",
+    retryAfterMs: 400,
+    maxRequests: 5,
+    windowMs: 1000,
+  });
+
+  assertEquals(error.code, "RATE_LIMITED");
+  assertEquals(
+    error.message,
+    "The rate limit of 5 requests per 1000 ms is exceeded.",
+  );
+  assertEquals(error.context, {
+    reason: "limit_exceeded",
+    retryAfterMs: 400,
+    limit: 5,
+    unit: "requests",
+  });
+  assertEquals(toolErrorPayload("tool", error).recovery, error.recovery);
+});
+
+Deno.test("rateLimitedError - retryAfterMs is at least 1 ms", () => {
+  // The call was refused, so the next slot was not open when the limiter
+  // checked. A clock tick between the check and the read of the remaining
+  // time can give 0; the error still asks for a wait.
+  const error = rateLimitedError({
+    reason: "limit_exceeded",
+    retryAfterMs: 0,
+    maxRequests: 1,
+    windowMs: 1000,
+  });
+  assertEquals(error.context.retryAfterMs, 1);
+});
+
+Deno.test("rateLimitedError - a non-finite retryAfterMs is a defect", () => {
+  // maxRequests 0 makes getTimeUntilSlot return Infinity: no slot ever opens.
+  assertThrows(
+    () =>
+      rateLimitedError({
+        reason: "limit_exceeded",
+        retryAfterMs: Number.POSITIVE_INFINITY,
+        maxRequests: 0,
+        windowMs: 1000,
+      }),
+    TypeError,
+  );
 });

@@ -74,7 +74,7 @@ const app = new McpApp(options: McpAppOptions);
 | `rateLimit`            | `RateLimitOptions`               | —         | Per-client tool-call rate limiting                                     |
 | `validateSchema`       | `boolean`                        | `false`   | Validate args against `inputSchema` before execution                   |
 | `instructions`         | `string`                         | —         | LLM instructions sent in initialize response                           |
-| `toolErrorMapper`      | `ToolErrorMapper`                | —         | Map thrown errors to `isError: true` results                           |
+| `toolErrorMapper`      | `ToolErrorMapper`                | —         | Map other thrown errors to tool errors (payload, text or `null`)       |
 | `auth`                 | `AuthOptions`                    | —         | OAuth2/Bearer auth (HTTP transport only)                               |
 | `resourceCsp`          | `CspOptions`                     | —         | CSP injected into HTML resources                                       |
 | `expectResources`      | `boolean`                        | `false`   | Pre-declare `resources` capability for dynamic post-start registration |
@@ -113,6 +113,7 @@ interface MCPTool {
   annotations?: ToolAnnotations; // readOnlyHint, destructiveHint, etc.
   _meta?: MCPToolMeta; // UI config for MCP Apps
   requiredScopes?: string[]; // OAuth scopes enforced by scope middleware
+  errors?: readonly string[]; // tool error codes, listed in tools/list _meta
 }
 ```
 
@@ -136,8 +137,31 @@ interface StructuredToolResult {
 
 ### Error handling
 
-By default, thrown errors become JSON-RPC errors. Use `toolErrorMapper` to
-convert them to `isError: true` results instead:
+Throw a `ToolError` from `@mcpview/contracts` for an expected failure. The
+server sends it as an `isError: true` result with `structuredContent.error`
+(contract `mcpview.tool-error/1`), on HTTP and stdio. The server itself emits
+`INVALID_INPUT` (schema validation), `BUSY` (`reject` strategy) and
+`RATE_LIMITED` (`rateLimit`).
+
+```typescript
+import { ToolError } from "@mcpview/contracts";
+
+throw new ToolError({
+  code: "ITEM_NOT_FOUND",
+  message: "No item has the id 42.",
+  context: { field: "/id" },
+  recovery: "Call list_items and use a listed id.",
+  retryable: false,
+  effects: "none",
+});
+```
+
+Any other thrown value is a defect: JSON-RPC -32603 `Internal error` with
+`data.problem: "internal_error"`. Its text goes to the server log only (a
+`TOOL_CALL_DEFECT` line). A task (`createTask`) follows the same rules. Use
+`toolErrorMapper` to turn other errors into tool errors: return a `ToolError` or
+its fields, a string (text-only `isError` result) or `null` (defect).
+`ToolError` comes from `@mcpview/contracts` `^0.4.0`, a direct dependency.
 
 ```typescript
 const app = new McpApp({
@@ -145,7 +169,7 @@ const app = new McpApp({
   version: "1.0.0",
   toolErrorMapper: (error, toolName) => {
     if (error instanceof MyAppError) return error.message;
-    return null; // rethrow as JSON-RPC error
+    return null; // defect: -32603 Internal error
   },
 });
 ```

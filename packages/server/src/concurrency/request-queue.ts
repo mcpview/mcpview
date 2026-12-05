@@ -7,7 +7,31 @@
  * @module lib/server/request-queue
  */
 
+import {
+  defineToolErrorCatalog,
+  RESERVED_TOOL_ERRORS,
+  type ToolError,
+} from "@mcpview/contracts";
 import type { QueueMetrics, QueueOptions } from "../types.ts";
+
+/** The reserved code this module emits, with the reserved spec itself. */
+const QUEUE_ERRORS = defineToolErrorCatalog({
+  BUSY: RESERVED_TOOL_ERRORS.BUSY,
+});
+
+/**
+ * `BUSY` for a full `reject` queue: `reason: "at_capacity"`, `limit` is
+ * `maxConcurrent`, `unit: "requests"`. Recovery, `retryable: true` and
+ * `effects: "none"` come from the reserved spec.
+ */
+function busyError(maxConcurrent: number): ToolError<"BUSY"> {
+  const noun = maxConcurrent === 1 ? "request" : "requests";
+  return QUEUE_ERRORS.create(
+    "BUSY",
+    `The server is at its concurrency limit of ${maxConcurrent} ${noun}.`,
+    { reason: "at_capacity", limit: maxConcurrent, unit: "requests" },
+  );
+}
 
 /**
  * RequestQueue manages concurrent request execution with backpressure
@@ -51,15 +75,14 @@ export class RequestQueue {
    * Acquire a slot for request execution
    * Blocks until a slot is available based on backpressure strategy
    *
-   * @throws {Error} If strategy is 'reject' and queue is at capacity
+   * @throws {ToolError} `BUSY` (`reason: "at_capacity"`) when the strategy is
+   *   `reject` and every slot is taken. The refused call claims no slot.
    */
   async acquire(): Promise<void> {
     if (this.strategy === "reject") {
       // Fail fast - reject immediately if at capacity
       if (this.inFlight >= this.maxConcurrent) {
-        throw new Error(
-          `Server at capacity (${this.maxConcurrent} concurrent requests)`,
-        );
+        throw busyError(this.maxConcurrent);
       }
       this.inFlight++;
       return;

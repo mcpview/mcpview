@@ -2,8 +2,22 @@
  * Unit tests for SchemaValidator
  */
 
-import { assertEquals, assertThrows } from "@std/assert";
+import { assert, assertEquals, assertThrows } from "@std/assert";
+import {
+  isToolError,
+  RESERVED_TOOL_ERRORS,
+  type ToolError,
+  toolErrorPayload,
+  toolErrorResult,
+} from "@mcpview/contracts";
 import { SchemaValidator } from "./schema-validator.ts";
+
+/** Run `fn` and return the error it throws, which must be a ToolError. */
+function thrownToolError(fn: () => void): ToolError {
+  const error = assertThrows(fn);
+  assert(isToolError(error), `expected a ToolError, got ${String(error)}`);
+  return error;
+}
 
 Deno.test("SchemaValidator - validates correct arguments", () => {
   const validator = new SchemaValidator();
@@ -79,7 +93,7 @@ Deno.test("SchemaValidator - validates enum values", () => {
   assertEquals(r2.errors[0].message.includes("must be one of"), true);
 });
 
-Deno.test("SchemaValidator - validateOrThrow throws on invalid", () => {
+Deno.test("SchemaValidator - validateOrThrow throws INVALID_INPUT on invalid", () => {
   const validator = new SchemaValidator();
 
   validator.addSchema("test_tool", {
@@ -93,12 +107,14 @@ Deno.test("SchemaValidator - validateOrThrow throws on invalid", () => {
   // Should not throw for valid args
   validator.validateOrThrow("test_tool", { count: 5 });
 
-  // Should throw for invalid args
-  assertThrows(
-    () => validator.validateOrThrow("test_tool", {}),
-    Error,
-    "Invalid arguments for test_tool",
+  const error = thrownToolError(() =>
+    validator.validateOrThrow("test_tool", {})
   );
+  assertEquals(error.code, "INVALID_INPUT");
+  assertEquals(error.message, "Argument /count is required.");
+  assertEquals(error.recovery, "Add the required argument /count.");
+  assertEquals(error.retryable, false);
+  assertEquals(error.effects, "none");
 });
 
 Deno.test("SchemaValidator - passes through unknown tools", () => {
@@ -142,11 +158,12 @@ Deno.test("SchemaValidator - compiled snapshot survives replacement and removal"
 
   validator.removeSchema("live_tool");
   assertEquals(original.validate({ privileged: true }).valid, false);
-  assertThrows(
-    () => original.validateOrThrow("live_tool", { privileged: true }),
-    Error,
-    "Unknown property: privileged",
+  const error = thrownToolError(() =>
+    original.validateOrThrow("live_tool", { privileged: true })
   );
+  assertEquals(error.code, "INVALID_INPUT");
+  assertEquals(error.context.field, "/privileged");
+  assertEquals(error.context.keyword, "additionalProperties");
 });
 
 Deno.test("SchemaValidator - clear removes all schemas", () => {
@@ -487,5 +504,666 @@ Deno.test("SchemaValidator - a draft-07 tuple schema is rejected at registration
       }),
     Error,
     "schema is invalid",
+  );
+});
+
+// ── INVALID_INPUT (contract mcpview.tool-error/1) ───────────────────────────
+//
+// validateOrThrow builds the error with invalidInputError from
+// @mcpview/contracts, so the message, recovery and context follow the
+// INVALID_INPUT templates of the contracts README. One case per JSON Schema
+// keyword used by tool input schemas.
+
+interface InvalidInputCase {
+  readonly keyword: string;
+  readonly schema: Record<string, unknown>;
+  readonly args: Record<string, unknown>;
+  readonly message: string;
+  readonly recovery: string;
+  readonly context: Record<string, unknown>;
+}
+
+const INVALID_INPUT_CASES: readonly InvalidInputCase[] = [
+  {
+    keyword: "maximum",
+    schema: { properties: { width: { type: "integer", maximum: 3840 } } },
+    args: { width: 99999 },
+    message: "Argument /width must be <= 3840.",
+    recovery: "Set /width to a value <= 3840 and call again.",
+    context: {
+      field: "/width",
+      keyword: "maximum",
+      limit: 3840,
+      observed: 99999,
+      fields: ["/width"],
+      violationCount: 1,
+    },
+  },
+  {
+    keyword: "exclusiveMaximum",
+    schema: { properties: { ratio: { type: "number", exclusiveMaximum: 1 } } },
+    args: { ratio: 1 },
+    message: "Argument /ratio must be < 1.",
+    recovery: "Set /ratio to a value < 1 and call again.",
+    context: {
+      field: "/ratio",
+      keyword: "exclusiveMaximum",
+      limit: 1,
+      observed: 1,
+      fields: ["/ratio"],
+      violationCount: 1,
+    },
+  },
+  {
+    keyword: "minimum",
+    schema: { properties: { fps: { type: "integer", minimum: 1 } } },
+    args: { fps: 0 },
+    message: "Argument /fps must be >= 1.",
+    recovery: "Set /fps to a value >= 1 and call again.",
+    context: {
+      field: "/fps",
+      keyword: "minimum",
+      limit: 1,
+      observed: 0,
+      fields: ["/fps"],
+      violationCount: 1,
+    },
+  },
+  {
+    keyword: "exclusiveMinimum",
+    schema: { properties: { scale: { type: "number", exclusiveMinimum: 0 } } },
+    args: { scale: 0 },
+    message: "Argument /scale must be > 0.",
+    recovery: "Set /scale to a value > 0 and call again.",
+    context: {
+      field: "/scale",
+      keyword: "exclusiveMinimum",
+      limit: 0,
+      observed: 0,
+      fields: ["/scale"],
+      violationCount: 1,
+    },
+  },
+  {
+    keyword: "required (nested)",
+    schema: {
+      properties: {
+        materials: {
+          type: "object",
+          properties: { x: { type: "string" } },
+          required: ["x"],
+        },
+      },
+    },
+    args: { materials: {} },
+    message: "Argument /materials/x is required.",
+    recovery: "Add the required argument /materials/x.",
+    context: {
+      field: "/materials/x",
+      keyword: "required",
+      fields: ["/materials/x"],
+      violationCount: 1,
+    },
+  },
+  {
+    keyword: "required (escaped name)",
+    schema: {
+      properties: { "a/b~c": { type: "string" } },
+      required: ["a/b~c"],
+    },
+    args: {},
+    message: "Argument /a~1b~0c is required.",
+    recovery: "Add the required argument /a~1b~0c.",
+    context: {
+      field: "/a~1b~0c",
+      keyword: "required",
+      fields: ["/a~1b~0c"],
+      violationCount: 1,
+    },
+  },
+  {
+    keyword: "additionalProperties",
+    schema: {
+      properties: { safe: { type: "string" } },
+      additionalProperties: false,
+    },
+    args: { safe: "ok", privileged: true },
+    message: "Argument /privileged is not accepted.",
+    recovery: "Remove the unknown argument /privileged.",
+    context: {
+      field: "/privileged",
+      keyword: "additionalProperties",
+      fields: ["/privileged"],
+      violationCount: 1,
+    },
+  },
+  {
+    keyword: "type",
+    schema: { properties: { count: { type: "number" } } },
+    args: { count: "seven" },
+    message: "Argument /count must be number.",
+    recovery: "Pass a value of the expected form in /count.",
+    context: {
+      field: "/count",
+      keyword: "type",
+      expected: "number",
+      observed: "seven",
+      fields: ["/count"],
+      violationCount: 1,
+    },
+  },
+  {
+    keyword: "const",
+    schema: { properties: { mode: { const: "fast" } } },
+    args: { mode: "slow" },
+    message: 'Argument /mode must be "fast".',
+    recovery: "Pass a value of the expected form in /mode.",
+    context: {
+      field: "/mode",
+      keyword: "const",
+      expected: "fast",
+      observed: "slow",
+      fields: ["/mode"],
+      violationCount: 1,
+    },
+  },
+  {
+    keyword: "enum",
+    schema: { properties: { kind: { type: "string", enum: ["png", "jpeg"] } } },
+    args: { kind: "gif" },
+    message: "Argument /kind must be one of the allowed values.",
+    recovery: "Pass a value of the expected form in /kind.",
+    context: {
+      field: "/kind",
+      keyword: "enum",
+      allowed: ["png", "jpeg"],
+      observed: "gif",
+      fields: ["/kind"],
+      violationCount: 1,
+    },
+  },
+  {
+    keyword: "pattern",
+    schema: { properties: { code: { type: "string", pattern: "^[a-z]+$" } } },
+    args: { code: "ABC" },
+    message: "Argument /code must match the pattern ^[a-z]+$.",
+    recovery: "Pass a value of the expected form in /code.",
+    context: {
+      field: "/code",
+      keyword: "pattern",
+      expected: "^[a-z]+$",
+      observed: "ABC",
+      fields: ["/code"],
+      violationCount: 1,
+    },
+  },
+  {
+    keyword: "minLength",
+    schema: { properties: { name: { type: "string", minLength: 3 } } },
+    args: { name: "ab" },
+    message: "Argument /name must have at least 3 chars.",
+    recovery: "Lengthen /name to at least 3 chars.",
+    context: {
+      field: "/name",
+      keyword: "minLength",
+      limit: 3,
+      unit: "chars",
+      observed: 2,
+      fields: ["/name"],
+      violationCount: 1,
+    },
+  },
+  {
+    keyword: "maxLength",
+    schema: { properties: { glb_base64: { type: "string", maxLength: 8 } } },
+    args: { glb_base64: "QUJDREVGR0hJSktMTU5PUFFS" },
+    message: "Argument /glb_base64 must have at most 8 chars.",
+    recovery: "Shorten /glb_base64 to at most 8 chars.",
+    context: {
+      field: "/glb_base64",
+      keyword: "maxLength",
+      limit: 8,
+      unit: "chars",
+      observed: 24,
+      fields: ["/glb_base64"],
+      violationCount: 1,
+    },
+  },
+  {
+    keyword: "minItems",
+    schema: { properties: { tags: { type: "array", minItems: 2 } } },
+    args: { tags: ["a"] },
+    message: "Argument /tags must have at least 2 items.",
+    recovery: "Lengthen /tags to at least 2 items.",
+    context: {
+      field: "/tags",
+      keyword: "minItems",
+      limit: 2,
+      unit: "items",
+      observed: 1,
+      fields: ["/tags"],
+      violationCount: 1,
+    },
+  },
+  {
+    keyword: "maxItems",
+    schema: { properties: { tags: { type: "array", maxItems: 2 } } },
+    args: { tags: ["a", "b", "c"] },
+    message: "Argument /tags must have at most 2 items.",
+    recovery: "Shorten /tags to at most 2 items.",
+    context: {
+      field: "/tags",
+      keyword: "maxItems",
+      limit: 2,
+      unit: "items",
+      observed: 3,
+      fields: ["/tags"],
+      violationCount: 1,
+    },
+  },
+  {
+    keyword: "maxProperties",
+    schema: { properties: { opts: { type: "object", maxProperties: 1 } } },
+    args: { opts: { a: 1, b: 2 } },
+    message: "Argument /opts must have at most 1 property.",
+    recovery: "Shorten /opts to at most 1 property.",
+    context: {
+      field: "/opts",
+      keyword: "maxProperties",
+      limit: 1,
+      unit: "properties",
+      observed: 2,
+      fields: ["/opts"],
+      violationCount: 1,
+    },
+  },
+  {
+    keyword: "oneOf (root, none given)",
+    schema: {
+      properties: {
+        glb_path: { type: "string" },
+        glb_base64: { type: "string" },
+      },
+      oneOf: [{ required: ["glb_path"] }, { required: ["glb_base64"] }],
+    },
+    args: {},
+    message: "Exactly one of /glb_path, /glb_base64 is required.",
+    recovery: "Pass exactly one of /glb_path, /glb_base64.",
+    context: {
+      keyword: "oneOf",
+      fields: ["/glb_path", "/glb_base64"],
+      violationCount: 1,
+    },
+  },
+  {
+    keyword: "oneOf (root, both given)",
+    schema: {
+      properties: {
+        glb_path: { type: "string" },
+        glb_base64: { type: "string" },
+      },
+      oneOf: [{ required: ["glb_path"] }, { required: ["glb_base64"] }],
+    },
+    args: { glb_path: "/models/a.glb", glb_base64: "Z2xURg==" },
+    message: "Exactly one of /glb_path, /glb_base64 is required.",
+    recovery: "Pass exactly one of /glb_path, /glb_base64.",
+    context: {
+      keyword: "oneOf",
+      fields: ["/glb_path", "/glb_base64"],
+      violationCount: 1,
+    },
+  },
+  {
+    keyword: "not",
+    schema: {
+      properties: {
+        pair: { type: "object", not: { required: ["p", "q"] } },
+      },
+    },
+    args: { pair: { p: 1, q: 2 } },
+    message: "Argument /pair combines arguments that exclude each other.",
+    recovery: "Remove one of the conflicting arguments in /pair.",
+    context: {
+      field: "/pair",
+      keyword: "not",
+      fields: ["/pair"],
+      violationCount: 1,
+    },
+  },
+];
+
+for (const item of INVALID_INPUT_CASES) {
+  Deno.test(`SchemaValidator - INVALID_INPUT for ${item.keyword}`, () => {
+    const compiled = new SchemaValidator().compileSchema({
+      type: "object",
+      ...item.schema,
+    });
+
+    const error = thrownToolError(() =>
+      compiled.validateOrThrow("tool", item.args)
+    );
+
+    assertEquals(error.code, "INVALID_INPUT");
+    assertEquals(error.message, item.message);
+    assertEquals(error.recovery, item.recovery);
+    assertEquals(error.context, item.context);
+    assertEquals(error.retryable, RESERVED_TOOL_ERRORS.INVALID_INPUT.retryable);
+    assertEquals(error.effects, "none");
+    // The recovery is the reserved template applied to the context.
+    assertEquals(
+      error.recovery,
+      RESERVED_TOOL_ERRORS.INVALID_INPUT.recovery(error.context),
+    );
+  });
+}
+
+Deno.test("SchemaValidator - exclusiveMinimum names a non-empty field", () => {
+  // Regression: the prose error was "must be > 0", with no property at all.
+  const compiled = new SchemaValidator().compileSchema({
+    type: "object",
+    properties: { scale: { type: "number", exclusiveMinimum: 0 } },
+  });
+
+  const error = thrownToolError(() =>
+    compiled.validateOrThrow("tool", { scale: -1 })
+  );
+  assertEquals(error.context.field, "/scale");
+  assertEquals(error.message, "Argument /scale must be > 0.");
+
+  const result = compiled.validate({ scale: -1 });
+  assertEquals(result.errors[0].path, "/scale");
+  assertEquals(result.errors[0].message, "Property /scale must be > 0");
+  // ajv runs with verbose: true, so the failing value is reported too.
+  assertEquals(result.errors[0].value, -1);
+});
+
+Deno.test("SchemaValidator - INVALID_INPUT gives the documented result for render_still", () => {
+  const compiled = new SchemaValidator().compileSchema({
+    type: "object",
+    properties: { width: { type: "integer", maximum: 3840 } },
+  });
+
+  const error = thrownToolError(() =>
+    compiled.validateOrThrow("render_still", { width: 99999 })
+  );
+
+  assertEquals(toolErrorResult("render_still", error), {
+    isError: true,
+    content: [{
+      type: "text",
+      text:
+        "[render_still] INVALID_INPUT: Argument /width must be <= 3840. Recovery: Set /width to a value <= 3840 and call again.",
+    }],
+    structuredContent: {
+      error: {
+        schemaVersion: "mcpview.tool-error/1",
+        tool: "render_still",
+        code: "INVALID_INPUT",
+        message: "Argument /width must be <= 3840.",
+        context: {
+          field: "/width",
+          keyword: "maximum",
+          limit: 3840,
+          observed: 99999,
+          fields: ["/width"],
+          violationCount: 1,
+        },
+        recovery: "Set /width to a value <= 3840 and call again.",
+        retryable: false,
+        effects: "none",
+      },
+    },
+  });
+});
+
+Deno.test("SchemaValidator - INVALID_INPUT lists every violation in validator order", () => {
+  const compiled = new SchemaValidator().compileSchema({
+    type: "object",
+    properties: {
+      width: { type: "integer", maximum: 3840 },
+      count: { type: "number" },
+    },
+    required: ["name"],
+  });
+
+  const error = thrownToolError(() =>
+    compiled.validateOrThrow("tool", { width: 99999, count: "seven" })
+  );
+  assertEquals(error.context.field, "/name");
+  assertEquals(error.context.fields, ["/name", "/width", "/count"]);
+  assertEquals(error.context.violationCount, 3);
+});
+
+Deno.test("SchemaValidator - INVALID_INPUT never carries a long string value", () => {
+  const compiled = new SchemaValidator().compileSchema({
+    type: "object",
+    properties: { glb_base64: { type: "string", maxLength: 16 } },
+  });
+  const payloadValue = "SENTINEL_BASE64_".repeat(4096);
+
+  const error = thrownToolError(() =>
+    compiled.validateOrThrow("tool", { glb_base64: payloadValue })
+  );
+  assertEquals(error.context.observed, payloadValue.length);
+  const serialized = JSON.stringify(toolErrorPayload("tool", error));
+  assertEquals(serialized.includes("SENTINEL_BASE64_"), false);
+});
+
+Deno.test("SchemaValidator - an invalid call leaks nothing into the next one", () => {
+  // ajv keeps the errors of the last call on the compiled function, and the
+  // next call overwrites them. Each call must read its own errors.
+  const compiled = new SchemaValidator().compileSchema({
+    type: "object",
+    properties: {
+      width: { type: "integer", maximum: 3840 },
+      count: { type: "number" },
+    },
+    additionalProperties: false,
+  });
+
+  const first = thrownToolError(() =>
+    compiled.validateOrThrow("tool", {
+      first_only_sentinel: true,
+      width: 77777,
+    })
+  );
+  assertEquals(first.context.fields, ["/first_only_sentinel", "/width"]);
+
+  const second = thrownToolError(() =>
+    compiled.validateOrThrow("tool", { count: "seven" })
+  );
+  const serialized = JSON.stringify(toolErrorPayload("tool", second));
+  assertEquals(serialized.includes("first_only_sentinel"), false);
+  assertEquals(serialized.includes("77777"), false);
+  assertEquals(second.context.fields, ["/count"]);
+  assertEquals(second.context.violationCount, 1);
+
+  const secondResult = compiled.validate({ count: "seven" });
+  assertEquals(secondResult.errors.length, 1);
+  assertEquals(secondResult.errors[0].path, "/count");
+
+  compiled.validateOrThrow("tool", { width: 10, count: 1 });
+  assertEquals(compiled.validate({ width: 10, count: 1 }), {
+    valid: true,
+    errors: [],
+  });
+});
+
+Deno.test("SchemaValidator - the same invalid call gives the same error", () => {
+  const compiled = new SchemaValidator().compileSchema({
+    type: "object",
+    properties: { width: { type: "integer", maximum: 3840 } },
+    required: ["height"],
+  });
+  const args = { width: 99999 };
+
+  const once = toolErrorPayload(
+    "tool",
+    thrownToolError(() => compiled.validateOrThrow("tool", args)),
+  );
+  for (let index = 0; index < 20; index++) {
+    const again = toolErrorPayload(
+      "tool",
+      thrownToolError(() => compiled.validateOrThrow("tool", args)),
+    );
+    assertEquals(again, once);
+  }
+});
+
+// ── validate(): formatted errors for the remaining keywords ─────────────────
+//
+// validate() keeps its prose API. These keywords used to fall through to
+// ajv's default message, which does not name the property.
+
+Deno.test("SchemaValidator - validate formats exclusiveMinimum and exclusiveMaximum", () => {
+  const compiled = new SchemaValidator().compileSchema({
+    type: "object",
+    properties: {
+      scale: { type: "number", exclusiveMinimum: 0 },
+      ratio: { type: "number", exclusiveMaximum: 1 },
+    },
+  });
+
+  const result = compiled.validate({ scale: 0, ratio: 1 });
+  assertEquals(result.valid, false);
+  assertEquals(
+    result.errors.map(({ message, path, expected }) => ({
+      message,
+      path,
+      expected,
+    })),
+    [
+      {
+        message: "Property /scale must be > 0",
+        path: "/scale",
+        expected: "> 0",
+      },
+      {
+        message: "Property /ratio must be < 1",
+        path: "/ratio",
+        expected: "< 1",
+      },
+    ],
+  );
+});
+
+Deno.test("SchemaValidator - validate formats const", () => {
+  const compiled = new SchemaValidator().compileSchema({
+    type: "object",
+    properties: { mode: { const: "fast" }, level: { const: 2 } },
+  });
+
+  const result = compiled.validate({ mode: "slow", level: 3 });
+  assertEquals(
+    result.errors.map(({ message, path, expected }) => ({
+      message,
+      path,
+      expected,
+    })),
+    [
+      {
+        message: 'Property /mode must be equal to "fast"',
+        path: "/mode",
+        expected: '"fast"',
+      },
+      {
+        message: "Property /level must be equal to 2",
+        path: "/level",
+        expected: "2",
+      },
+    ],
+  );
+});
+
+Deno.test("SchemaValidator - validate formats oneOf at the root and below it", () => {
+  const compiled = new SchemaValidator().compileSchema({
+    type: "object",
+    properties: {
+      glb_path: { type: "string" },
+      glb_base64: { type: "string" },
+      size: { oneOf: [{ type: "integer" }, { type: "number", minimum: 0 }] },
+    },
+    oneOf: [{ required: ["glb_path"] }, { required: ["glb_base64"] }],
+  });
+
+  const none = compiled.validate({}).errors.find((error) =>
+    error.message.includes("oneOf")
+  );
+  assertEquals(none?.path, "/");
+  assertEquals(
+    none?.message,
+    "Property / must match exactly one oneOf schema, but matches none",
+  );
+  assertEquals(none?.expected, "exactly one oneOf schema");
+
+  const both = compiled.validate({ glb_path: "a", glb_base64: "b" });
+  assertEquals(both.errors.length, 1);
+  assertEquals(
+    both.errors[0].message,
+    "Property / must match exactly one oneOf schema, but matches schemas 0, 1",
+  );
+
+  const nested = compiled.validate({ glb_path: "a", size: 3 });
+  assertEquals(nested.errors.length, 1);
+  assertEquals(nested.errors[0].path, "/size");
+  assertEquals(
+    nested.errors[0].message,
+    "Property /size must match exactly one oneOf schema, but matches schemas 0, 1",
+  );
+});
+
+Deno.test("SchemaValidator - validate formats not", () => {
+  const compiled = new SchemaValidator().compileSchema({
+    type: "object",
+    properties: {
+      pair: { type: "object", not: { required: ["p", "q"] } },
+    },
+    not: { required: ["a", "b"] },
+  });
+
+  // ajv checks the root `not` before `properties`.
+  const result = compiled.validate({ a: 1, b: 2, pair: { p: 1, q: 2 } });
+  assertEquals(
+    result.errors.map(({ message, path, expected }) => ({
+      message,
+      path,
+      expected,
+    })),
+    [
+      {
+        message: "Property / must not match the schema under not",
+        path: "/",
+        expected: "not the schema under not",
+      },
+      {
+        message: "Property /pair must not match the schema under not",
+        path: "/pair",
+        expected: "not the schema under not",
+      },
+    ],
+  );
+});
+
+Deno.test("SchemaValidator - validate names the property for every keyword", () => {
+  // multipleOf and dependentRequired have no dedicated message. Their ajv
+  // message is kept, after the property.
+  const compiled = new SchemaValidator().compileSchema({
+    type: "object",
+    properties: { step: { type: "integer", multipleOf: 5 } },
+    dependentRequired: { width: ["height"] },
+  });
+
+  const result = compiled.validate({ step: 7, width: 1 });
+  assertEquals(result.errors.length, 2);
+  for (const error of result.errors) {
+    assert(error.path.length > 0, `empty path in ${JSON.stringify(error)}`);
+    assert(
+      error.message.startsWith(`Property ${error.path} `),
+      `message does not name ${error.path}: ${error.message}`,
+    );
+  }
+  assertEquals(
+    result.errors[0].message,
+    "Property /step must be multiple of 5",
   );
 });

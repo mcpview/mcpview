@@ -7,6 +7,64 @@
  * @module lib/server/rate-limiter
  */
 
+import {
+  defineToolErrorCatalog,
+  RESERVED_TOOL_ERRORS,
+  type ToolError,
+} from "@mcpview/contracts";
+
+/** The reserved code this module emits, with the reserved spec itself. */
+const RATE_LIMIT_ERRORS = defineToolErrorCatalog({
+  RATE_LIMITED: RESERVED_TOOL_ERRORS.RATE_LIMITED,
+});
+
+/**
+ * Closed list of `RATE_LIMITED` reasons:
+ * - `limit_exceeded`: the call was refused at once (`onLimitExceeded: "reject"`);
+ * - `wait_timeout`: no slot opened within the wait of {@linkcode RateLimiter.waitForSlot}.
+ */
+export type RateLimitedReason = "limit_exceeded" | "wait_timeout";
+
+/** Facts of one refused call. The limiter key is not one of them. */
+export interface RateLimitedFacts {
+  /** Why the call was refused. */
+  readonly reason: RateLimitedReason;
+  /** Milliseconds until the next slot opens, from `getTimeUntilSlot`. */
+  readonly retryAfterMs: number;
+  /** Requests allowed per window. Becomes `context.limit`. */
+  readonly maxRequests: number;
+  /** Window length in milliseconds, also the wait of `waitForSlot`. Used in the message only. */
+  readonly windowMs: number;
+}
+
+/**
+ * `RATE_LIMITED` for a refused call. The context is
+ * `{ reason, retryAfterMs, limit: maxRequests, unit: "requests" }`. Recovery,
+ * `retryable: true` and `effects: "none"` come from the reserved spec.
+ *
+ * The limiter key (a client identifier) never enters the error. `retryAfterMs`
+ * is at least 1: the call was refused, so the next slot was not open when the
+ * limiter checked, and a clock tick between that check and the read of the
+ * remaining time can give 0. A non-finite `retryAfterMs` (a limiter with
+ * `maxRequests: 0`) throws a `TypeError` from the `ToolError` constructor.
+ */
+export function rateLimitedError(
+  facts: RateLimitedFacts,
+): ToolError<"RATE_LIMITED"> {
+  const { reason, maxRequests, windowMs } = facts;
+  const noun = maxRequests === 1 ? "request" : "requests";
+  const rate = `${maxRequests} ${noun} per ${windowMs} ms`;
+  const message = reason === "limit_exceeded"
+    ? `The rate limit of ${rate} is exceeded.`
+    : `No free slot opened within ${windowMs} ms under the rate limit of ${rate}.`;
+  return RATE_LIMIT_ERRORS.create("RATE_LIMITED", message, {
+    reason,
+    retryAfterMs: Math.max(1, facts.retryAfterMs),
+    limit: maxRequests,
+    unit: "requests",
+  });
+}
+
 /**
  * Sliding window rate limiter
  *
@@ -100,7 +158,8 @@ export class RateLimiter {
    * Wait until request slot is available (with exponential backoff)
    *
    * @param key - Identifier (client ID, IP, etc.)
-   * @throws Error if max wait time exceeded (defaults to windowMs)
+   * @throws {ToolError} `RATE_LIMITED` (`reason: "wait_timeout"`) when no slot
+   *   opened within `windowMs`. The error does not contain `key`.
    */
   async waitForSlot(key: string): Promise<void> {
     let retries = 0;
@@ -110,9 +169,12 @@ export class RateLimiter {
 
     while (!this.checkLimit(key)) {
       if (Date.now() - startTime >= maxWaitMs) {
-        throw new Error(
-          `Rate limit wait timeout: waited ${maxWaitMs}ms for key "${key}"`,
-        );
+        throw rateLimitedError({
+          reason: "wait_timeout",
+          retryAfterMs: this.getTimeUntilSlot(key),
+          maxRequests: this.maxRequests,
+          windowMs: this.windowMs,
+        });
       }
       // Exponential backoff: 100ms, 200ms, 400ms, 800ms, cap at 1000ms
       const delay = Math.min(baseDelay * Math.pow(2, retries), 1000);

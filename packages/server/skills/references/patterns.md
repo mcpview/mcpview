@@ -328,7 +328,10 @@ export const handlers: Handlers = {
 
 ## 9. Error handling with toolErrorMapper
 
-Convert known errors to `isError: true` MCP results instead of JSON-RPC errors:
+Convert known errors to `isError: true` MCP results instead of JSON-RPC errors.
+Prefer throwing a `ToolError` from `@mcpview/contracts` in new code: the server
+sends it as a structured tool error without a mapper. A mapper string gives a
+text-only result; a `ToolError` or its fields give a structured one.
 
 ```typescript
 import { McpApp, type ToolErrorMapper } from "@mcpview/server";
@@ -348,7 +351,7 @@ const errorMapper: ToolErrorMapper = (error, toolName) => {
   if (error instanceof ValidationError) {
     return `Validation failed: ${error.message}`;
   }
-  // Return null to rethrow as JSON-RPC error (unexpected errors)
+  // Return null for a defect: JSON-RPC -32603 "Internal error", text in the log
   return null;
 };
 

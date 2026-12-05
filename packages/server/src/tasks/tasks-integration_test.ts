@@ -610,10 +610,11 @@ Deno.test("round2 - a formatter failure fails the task instead of completing it 
   // A BigInt cannot be JSON-serialised, so the result formatter throws. Unguarded
   // that produced a task marked `completed` with NO result — the one state a
   // polling client cannot interpret — plus an unhandled rejection.
+  const logs: string[] = [];
   const server = new McpApp({
     name: "tasks-format-fail",
     version: "1.0.0",
-    logger: () => {},
+    logger: (message) => logs.push(message),
     transport: "stateless",
     extensions: { [TASKS_ID]: {} },
   });
@@ -637,8 +638,12 @@ Deno.test("round2 - a formatter failure fails the task instead of completing it 
 
     const got = await (await post(url, "tasks/get", { taskId })).json();
     // Honest terminal state: the work finished, the result cannot be represented.
+    // A defect, as in a synchronous call: the serializer's text is in the log.
     assertEquals(got.result.status, "failed");
-    assertStringIncludes(got.result.error.message, "could not be serialised");
+    assertEquals(got.result.error.code, -32603);
+    assertEquals(got.result.error.message, "Internal error");
+    assertEquals(got.result.error.data.problem, "internal_error");
+    assertStringIncludes(logs.join("\n"), "BigInt");
   } finally {
     await http.shutdown();
   }
@@ -648,10 +653,11 @@ Deno.test("tasks - a preformatted unserialisable result fails before tasks/get",
   // Preformatted proxy results bypass the plain-value JSON.stringify path. A
   // BigInt hidden in structuredContent used to let the task become completed,
   // then made a later tasks/get fail while serialising the stored result.
+  const logs: string[] = [];
   const server = new McpApp({
     name: "tasks-preformatted-format-fail",
     version: "1.0.0",
-    logger: () => {},
+    logger: (message) => logs.push(message),
     transport: "stateless",
     extensions: { [TASKS_ID]: {} },
   });
@@ -680,7 +686,9 @@ Deno.test("tasks - a preformatted unserialisable result fails before tasks/get",
 
     const got = await (await post(url, "tasks/get", { taskId })).json();
     assertEquals(got.result.status, "failed");
-    assertStringIncludes(got.result.error.message, "could not be serialised");
+    assertEquals(got.result.error.message, "Internal error");
+    assertEquals(got.result.error.data.problem, "internal_error");
+    assertStringIncludes(logs.join("\n"), "BigInt");
   } finally {
     await http.shutdown();
   }
@@ -990,14 +998,15 @@ Deno.test("round4 - a restarted server accepts tasks again", async () => {
   }
 });
 
-Deno.test("round5 - a handler failing during task setup reports its own error", async () => {
+Deno.test("round5 - a handler failing during task setup is a defect, not a shutdown", async () => {
   // The catch around spawn() was a blanket one, so a legitimate throw from the
   // handler's task setup was reported as "server is shutting down" on a perfectly
   // healthy server — a diagnosis that sends the reader to the wrong place.
+  const logs: string[] = [];
   const server = new McpApp({
     name: "tasks-setup-throw",
     version: "1.0.0",
-    logger: () => {},
+    logger: (message) => logs.push(message),
     transport: "stateless",
     extensions: { [TASKS_ID]: {} },
   });
@@ -1022,10 +1031,11 @@ Deno.test("round5 - a handler failing during task setup reports its own error", 
   try {
     const res = await post(url, "tools/call", { name: "boom", arguments: {} });
     const data = await res.json();
-    // The real cause, not a fictional shutdown.
+    // A handler defect, not a fictional shutdown. Its text is in the log only.
     assertEquals(data.error.code, -32603);
-    assertStringIncludes(data.error.message, "setup exploded");
-    assertEquals(data.error.data?.problem, undefined);
+    assertEquals(data.error.message, "Internal error");
+    assertEquals(data.error.data?.problem, "internal_error");
+    assertStringIncludes(logs.join("\n"), "setup exploded");
   } finally {
     await http.shutdown();
   }

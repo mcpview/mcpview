@@ -982,3 +982,51 @@ Deno.test("round9 - a null inputRequests map is classified, not thrown on", asyn
     await http.shutdown();
   }
 });
+
+Deno.test("mrtr - a key import failure keeps its text in the log, not in the reply", async () => {
+  // The import error is server-side text (WebCrypto, a key store). The reply
+  // names the problem and the recovery; the text goes to the log, as the
+  // replay store failure does.
+  const logs: string[] = [];
+  const server = new McpApp({
+    name: "mrtr-key-failure",
+    version: "1.0.0",
+    logger: (line) => logs.push(line),
+    transport: "stateless",
+    mrtr: { signingKey: KEY },
+  });
+  server.registerTool(
+    { name: "ask", description: "Asks for input", inputSchema: {} },
+    () => ({
+      resultType: "input_required",
+      inputRequests: {
+        login: {
+          method: "elicitation/create",
+          params: {
+            mode: "form",
+            message: "Login?",
+            requestedSchema: { type: "object", properties: {} },
+          },
+        },
+      },
+    }),
+  );
+  const subtle = crypto.subtle as unknown as Record<string, unknown>;
+  const importKey = subtle.importKey;
+  subtle.importKey = () => Promise.reject(new Error("SENTINEL key store"));
+  const { http, url } = await start(server);
+  try {
+    const response = await call(url, "ask");
+    const body = await response.text();
+    const data = JSON.parse(body);
+    assertEquals(response.status, 500);
+    assertEquals(data.error.code, -32603);
+    assertEquals(data.error.data.problem, "mrtr_key_unavailable");
+    assertEquals(data.error.data.detail, undefined);
+    assertEquals(body.includes("SENTINEL"), false);
+    assertStringIncludes(logs.join("\n"), "SENTINEL key store");
+  } finally {
+    subtle.importKey = importKey;
+    await http.shutdown();
+  }
+});

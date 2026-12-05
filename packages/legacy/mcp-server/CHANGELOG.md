@@ -7,6 +7,15 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.32.0] - 2026-12-05
+
+### Changed
+
+- Updated `@mcpview/server` dependency to `^0.32.0` (breaking: tool failures follow the
+  `mcpview.tool-error/1` contract, schema validation gives `INVALID_INPUT`, the `reject` strategy
+  gives `BUSY`, the tool rate limit gives `RATE_LIMITED`, and a defect, also in a task, gives
+  `-32603` without its text; see `packages/server/CHANGELOG.md`).
+
 ## [0.31.0] - 2026-12-05
 
 ### Changed
