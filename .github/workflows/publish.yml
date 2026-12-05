@@ -53,7 +53,7 @@ jobs:
         run: |
           current_ver="$(npm --version)"
           if ! node -e 'const [maj,min,pat]=process.argv[1].split(".").map(Number); process.exit(maj>11||(maj===11&&(min>5||(min===5&&pat>=1)))?0:1)' "$current_ver"; then
-            npm install -g npm@latest
+            npm install -g npm@11
           fi
           npm --version
       - name: Build and publish @mcpview/server to npm (OIDC)
@@ -117,7 +117,7 @@ jobs:
         run: |
           current_ver="$(npm --version)"
           if ! node -e 'const [maj,min,pat]=process.argv[1].split(".").map(Number); process.exit(maj>11||(maj===11&&(min>5||(min===5&&pat>=1)))?0:1)' "$current_ver"; then
-            npm install -g npm@latest
+            npm install -g npm@11
           fi
           npm --version
       - name: Build and publish @mcpview/compose to npm (OIDC)
@@ -159,7 +159,7 @@ jobs:
         run: |
           current_ver="$(npm --version)"
           if ! node -e 'const [maj,min,pat]=process.argv[1].split(".").map(Number); process.exit(maj>11||(maj===11&&(min>5||(min===5&&pat>=1)))?0:1)' "$current_ver"; then
-            npm install -g npm@latest
+            npm install -g npm@11
           fi
           npm --version
       - name: Build and publish @mcpview/bridge to npm (OIDC)
@@ -193,7 +193,7 @@ jobs:
         run: |
           current_ver="$(npm --version)"
           if ! node -e 'const [maj,min,pat]=process.argv[1].split(".").map(Number); process.exit(maj>11||(maj===11&&(min>5||(min===5&&pat>=1)))?0:1)' "$current_ver"; then
-            npm install -g npm@latest
+            npm install -g npm@11
           fi
           npm --version
       - name: Build and publish @mcpview/create to npm (OIDC)
@@ -259,7 +259,7 @@ jobs:
         run: |
           current_ver="$(npm --version)"
           if ! node -e 'const [maj,min,pat]=process.argv[1].split(".").map(Number); process.exit(maj>11||(maj===11&&(min>5||(min===5&&pat>=1)))?0:1)' "$current_ver"; then
-            npm install -g npm@latest
+            npm install -g npm@11
           fi
           npm --version
       - name: Build, verify, and publish the @casys/${{ matrix.alias }} alias to npm (OIDC)
@@ -300,7 +300,7 @@ jobs:
         run: |
           current_ver="$(npm --version)"
           if ! node -e 'const [maj,min,pat]=process.argv[1].split(".").map(Number); process.exit(maj>11||(maj===11&&(min>5||(min===5&&pat>=1)))?0:1)' "$current_ver"; then
-            npm install -g npm@latest
+            npm install -g npm@11
           fi
           npm --version
       - name: Build, verify, and publish the view package family (OIDC)
