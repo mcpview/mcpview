@@ -21,8 +21,8 @@
 
 import {
   isRecord,
+  observed,
   parseWidgetLayout,
-  received,
   type WidgetLayout,
   WidgetLayoutError,
   widgetLayoutWidths,
@@ -85,7 +85,7 @@ function parseView(view: unknown, index: number): DeclaredWidgetView {
       index,
       "A declared view must be an object.",
       "Declare each view as an object.",
-      { expected: "object", ...received(view) },
+      { expected: "object", ...observed(view) },
     );
   }
   const { name, resourceUri, title, layout, supportedWidths } = view;
@@ -94,7 +94,7 @@ function parseView(view: unknown, index: number): DeclaredWidgetView {
       index,
       "A declared view name is invalid.",
       "Use 1 to 64 characters from a-z, 0-9 and -, starting with a letter or a digit.",
-      { field: "name", ...received(name) },
+      { field: "name", ...observed(name) },
     );
   }
   if (typeof resourceUri !== "string" || !UI_URI.test(resourceUri)) {
@@ -102,7 +102,7 @@ function parseView(view: unknown, index: number): DeclaredWidgetView {
       index,
       "A declared view resourceUri is not a ui:// URI.",
       "Set resourceUri to the ui:// URI of the MCP App resource that renders the view.",
-      { field: "resourceUri", name, ...received(resourceUri) },
+      { field: "resourceUri", name, ...observed(resourceUri) },
     );
   }
   if (title !== undefined && (typeof title !== "string" || title.length > MAX_TITLE_LENGTH)) {
@@ -110,7 +110,7 @@ function parseView(view: unknown, index: number): DeclaredWidgetView {
       index,
       "A declared view title is not a string of at most 120 characters.",
       "Shorten the title to 120 characters or omit it.",
-      { field: "title", name, max: MAX_TITLE_LENGTH, ...received(title) },
+      { field: "title", name, limit: MAX_TITLE_LENGTH, ...observed(title) },
     );
   }
   let parsedLayout: WidgetLayout | undefined;
@@ -143,7 +143,7 @@ function parseView(view: unknown, index: number): DeclaredWidgetView {
         "WIDGET_VIEW_WIDTHS_MISMATCH",
         "A declared view supportedWidths differs from the widths of its layout.",
         `Remove supportedWidths, or set it to [${expected.join(", ")}].`,
-        { index, name, expected, received: [...supportedWidths] },
+        { index, name, expected, observed: [...supportedWidths] },
       );
     }
   }
@@ -164,7 +164,7 @@ function parseViews(views: unknown, field: string): readonly DeclaredWidgetView[
       "WIDGET_VIEW_INVALID",
       "Declared views must be an array.",
       "Pass an array of views.",
-      { field, expected: "array", ...received(views) },
+      { field, expected: "array", ...observed(views) },
     );
   }
   if (views.length > MAX_DECLARED_WIDGET_VIEWS) {
@@ -172,7 +172,7 @@ function parseViews(views: unknown, field: string): readonly DeclaredWidgetView[
       "WIDGET_VIEWS_TOO_MANY",
       `More than ${MAX_DECLARED_WIDGET_VIEWS} views are declared.`,
       `Declare at most ${MAX_DECLARED_WIDGET_VIEWS} views.`,
-      { max: MAX_DECLARED_WIDGET_VIEWS, received: views.length },
+      { limit: MAX_DECLARED_WIDGET_VIEWS, observed: views.length },
     );
   }
   const names = new Set<string>();
@@ -227,7 +227,7 @@ export function withDeclaredWidgetViews<T extends object>(
       "WIDGET_VIEW_INVALID",
       "The tool must be an object.",
       "Pass the tool definition or result object.",
-      { field: "tool", expected: "object", ...received(tool) },
+      { field: "tool", expected: "object", ...observed(tool) },
     );
   }
   if (tool._meta !== undefined && !isRecord(tool._meta)) {
@@ -235,7 +235,7 @@ export function withDeclaredWidgetViews<T extends object>(
       "WIDGET_VIEW_INVALID",
       "The tool _meta must be an object.",
       "Set _meta to an object or omit it.",
-      { field: "_meta", expected: "object", ...received(tool._meta) },
+      { field: "_meta", expected: "object", ...observed(tool._meta) },
     );
   }
   const declared = defineDeclaredWidgetViews(views);

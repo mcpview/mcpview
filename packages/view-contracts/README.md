@@ -132,7 +132,7 @@ on `error.code`, read the facts in `error.context`, and apply `error.recovery`.
 | `WIDGET_LAYOUT_EMPTY_SIZES`         | `sizes` is empty                                                                   |
 | `WIDGET_LAYOUT_DUPLICATE_SIZE`      | a size appears twice (`context.size`)                                              |
 | `WIDGET_SIZE_CONTEXT_INVALID`       | the host size context is malformed or differs from the preset (`context.expected`) |
-| `WIDGET_VIEWS_TOO_MANY`             | more than 16 views are declared (`context.max`)                                    |
+| `WIDGET_VIEWS_TOO_MANY`             | more than 16 views are declared (`context.limit`)                                  |
 | `WIDGET_VIEW_INVALID`               | a declared view is malformed (`context.index`, and `context.field` when known)     |
 | `WIDGET_VIEW_DUPLICATE_NAME`        | two declared views share a name (`context.name`)                                   |
 | `WIDGET_VIEW_WIDTHS_MISMATCH`       | `supportedWidths` differs from the layout widths (`context.expected`)              |

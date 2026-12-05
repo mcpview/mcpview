@@ -179,7 +179,7 @@ Deno.test("sizes is required and cannot be empty", () => {
   assertEquals(missing.context, {
     field: "sizes",
     expected: "array",
-    receivedType: "undefined",
+    observedType: "undefined",
   });
 });
 
@@ -197,14 +197,14 @@ Deno.test("an unknown kind lists the allowed kinds", () => {
     "WIDGET_LAYOUT_UNKNOWN_KIND",
   );
   assertEquals(error.context, {
-    received: "media",
+    observed: "media",
     allowed: ["stat", "table", "chart", "diagram"],
   });
   const nonString = expectError(
     () => parseWidgetLayout({ version: 1, kind: { name: "chart" }, sizes: ["small"] }),
     "WIDGET_LAYOUT_UNKNOWN_KIND",
   );
-  assertEquals(nonString.context.receivedType, "object");
+  assertEquals(nonString.context.observedType, "object");
 });
 
 Deno.test("an unknown size names its index and lists the allowed sizes", () => {
@@ -214,7 +214,7 @@ Deno.test("an unknown size names its index and lists the allowed sizes", () => {
   );
   assertEquals(error.context, {
     index: 1,
-    received: "xl",
+    observed: "xl",
     allowed: ["small", "medium", "large"],
   });
   // A hole in a sparse array is read as undefined, not skipped.
@@ -225,7 +225,7 @@ Deno.test("an unknown size names its index and lists the allowed sizes", () => {
     "WIDGET_LAYOUT_UNKNOWN_SIZE",
   );
   assertEquals(hole.context.index, 0);
-  assertEquals(hole.context.receivedType, "undefined");
+  assertEquals(hole.context.observedType, "undefined");
 });
 
 Deno.test("only version 1 is accepted", () => {
@@ -233,12 +233,12 @@ Deno.test("only version 1 is accepted", () => {
     () => parseWidgetLayout({ version: 2, kind: "chart", sizes: ["small"] }),
     "WIDGET_LAYOUT_UNSUPPORTED_VERSION",
   );
-  assertEquals(error.context, { received: 2, supported: [1] });
+  assertEquals(error.context, { observed: 2, supported: [1] });
   const missing = expectError(
     () => parseWidgetLayout({ kind: "chart", sizes: ["small"] }),
     "WIDGET_LAYOUT_UNSUPPORTED_VERSION",
   );
-  assertEquals(missing.context, { receivedType: "undefined", supported: [1] });
+  assertEquals(missing.context, { observedType: "undefined", supported: [1] });
   expectError(
     () => parseWidgetLayout({ version: "1", kind: "chart", sizes: ["small"] }),
     "WIDGET_LAYOUT_UNSUPPORTED_VERSION",
@@ -265,7 +265,7 @@ Deno.test("a non-object input or an unknown field is an invalid shape", () => {
     () => parseWidgetLayout({ version: 1, kind: "chart", sizes: "small" }),
     "WIDGET_LAYOUT_INVALID_SHAPE",
   );
-  assertEquals(sizes.context, { field: "sizes", expected: "array", received: "small" });
+  assertEquals(sizes.context, { field: "sizes", expected: "array", observed: "small" });
 });
 
 Deno.test("WidgetLayoutError is a TypeError whose JSON exposes code, context and recovery", () => {
@@ -372,7 +372,7 @@ Deno.test("a width that differs from the preset reports the expected width and h
   assertEquals(full.context, {
     key: WIDGET_SIZE_CONTEXT_KEY,
     field: "width",
-    received: 640,
+    observed: 640,
     expected: { width: 380, maxHeight: 330 },
   });
   const height = expectError(
@@ -415,7 +415,7 @@ Deno.test("an unknown version, kind, size, field or a non-object value is invali
     () => readWidgetSizeContext({ [WIDGET_SIZE_CONTEXT_KEY]: { ...valid, version: 2 } }),
     "WIDGET_SIZE_CONTEXT_INVALID",
   );
-  assertEquals(version.context.received, 2);
+  assertEquals(version.context.observed, 2);
   assertEquals(version.context.supported, [1]);
 });
 

@@ -114,7 +114,7 @@ export interface WidgetLayoutErrorFields {
   readonly code: WidgetLayoutErrorCode;
   /** Code, detail and recovery in one line, for logs. */
   readonly message: string;
-  /** Facts about the refused input, such as `field`, `received`, `allowed` or `expected`. */
+  /** Facts about the refused input, such as `field`, `observed`, `allowed` or `expected`. */
   readonly context: Readonly<Record<string, unknown>>;
   /** One corrective action. */
   readonly recovery: string;
@@ -129,7 +129,7 @@ export class WidgetLayoutError extends TypeError {
   override readonly name: "WidgetLayoutError" = "WidgetLayoutError";
   /** Stable error code. Match on it, not on the message. */
   readonly code: WidgetLayoutErrorCode;
-  /** Frozen facts about the refused input, such as `field`, `received`, `allowed` or `expected`. */
+  /** Frozen facts about the refused input, such as `field`, `observed`, `allowed` or `expected`. */
   readonly context: Readonly<Record<string, unknown>>;
   /** One corrective action. */
   readonly recovery: string;
@@ -173,14 +173,14 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /** @internal JSON-safe description of an untrusted value for an error context. */
-export function received(value: unknown): Record<string, unknown> {
+export function observed(value: unknown): Record<string, unknown> {
   if (
     value === null || typeof value === "string" || typeof value === "boolean" ||
     (typeof value === "number" && Number.isFinite(value))
   ) {
-    return { received: value };
+    return { observed: value };
   }
-  return { receivedType: Array.isArray(value) ? "array" : typeof value };
+  return { observedType: Array.isArray(value) ? "array" : typeof value };
 }
 
 function isWidgetKind(value: unknown): value is WidgetKind {
@@ -197,7 +197,7 @@ function assertKind(kind: unknown): asserts kind is WidgetKind {
       "WIDGET_LAYOUT_UNKNOWN_KIND",
       "The widget kind is not one of the known kinds.",
       `Use one of: ${WIDGET_KINDS.join(", ")}.`,
-      { ...received(kind), allowed: WIDGET_KINDS },
+      { ...observed(kind), allowed: WIDGET_KINDS },
     );
   }
 }
@@ -208,7 +208,7 @@ function assertSize(size: unknown, index?: number): asserts size is WidgetSize {
       "WIDGET_LAYOUT_UNKNOWN_SIZE",
       "The widget size is not one of the known sizes.",
       `Use one of: ${WIDGET_SIZES.join(", ")}.`,
-      { ...(index === undefined ? {} : { index }), ...received(size), allowed: WIDGET_SIZES },
+      { ...(index === undefined ? {} : { index }), ...observed(size), allowed: WIDGET_SIZES },
     );
   }
 }
@@ -247,7 +247,7 @@ function buildLayout(kind: unknown, sizes: unknown): WidgetLayout {
       "WIDGET_LAYOUT_INVALID_SHAPE",
       "The layout sizes must be an array.",
       `Pass sizes as an array of ${WIDGET_SIZES.join(", ")}.`,
-      { field: "sizes", expected: "array", ...received(sizes) },
+      { field: "sizes", expected: "array", ...observed(sizes) },
     );
   }
   if (sizes.length === 0) {
@@ -296,7 +296,7 @@ export function defineWidgetLayout(input: WidgetLayoutInput): WidgetLayout {
       "WIDGET_LAYOUT_INVALID_SHAPE",
       "The layout input must be an object.",
       "Pass an object with kind and sizes.",
-      { field: "input", expected: "object", ...received(input) },
+      { field: "input", expected: "object", ...observed(input) },
     );
   }
   return buildLayout(input.kind, input.sizes);
@@ -312,7 +312,7 @@ export function parseWidgetLayout(value: unknown): WidgetLayout {
       "WIDGET_LAYOUT_INVALID_SHAPE",
       "The layout must be an object.",
       "Send an object with version, kind, and sizes.",
-      { field: "layout", expected: "object", ...received(value) },
+      { field: "layout", expected: "object", ...observed(value) },
     );
   }
   if (value.version !== 1) {
@@ -320,7 +320,7 @@ export function parseWidgetLayout(value: unknown): WidgetLayout {
       "WIDGET_LAYOUT_UNSUPPORTED_VERSION",
       "The layout version is not supported.",
       "Send version 1.",
-      { ...received(value.version), supported: [1] },
+      { ...observed(value.version), supported: [1] },
     );
   }
   for (const field of Object.keys(value)) {
@@ -405,21 +405,21 @@ export function readWidgetSizeContext(hostContext: unknown): WidgetSizeContext |
     throw invalidSizeContext(
       "The widget size context must be an object.",
       "Send an object built with defineWidgetSizeContext(kind, size), or omit the key.",
-      { field: "value", expected: "object", ...received(value) },
+      { field: "value", expected: "object", ...observed(value) },
     );
   }
   if (!isWidgetKind(value.kind)) {
     throw invalidSizeContext(
       "The widget size context has an unknown kind.",
       `Use one of: ${WIDGET_KINDS.join(", ")}.`,
-      { field: "kind", ...received(value.kind), allowed: WIDGET_KINDS },
+      { field: "kind", ...observed(value.kind), allowed: WIDGET_KINDS },
     );
   }
   if (!isWidgetSize(value.size)) {
     throw invalidSizeContext(
       "The widget size context has an unknown size.",
       `Use one of: ${WIDGET_SIZES.join(", ")}.`,
-      { field: "size", ...received(value.size), allowed: WIDGET_SIZES },
+      { field: "size", ...observed(value.size), allowed: WIDGET_SIZES },
     );
   }
   const expected = defineWidgetSizeContext(value.kind, value.size);
@@ -428,7 +428,7 @@ export function readWidgetSizeContext(hostContext: unknown): WidgetSizeContext |
   if (value.version !== 1) {
     throw invalidSizeContext("The widget size context version is not supported.", fix, {
       field: "version",
-      ...received(value.version),
+      ...observed(value.version),
       supported: [1],
       ...facts,
     });
@@ -438,7 +438,7 @@ export function readWidgetSizeContext(hostContext: unknown): WidgetSizeContext |
       throw invalidSizeContext(
         `The widget size context ${field} differs from the ${value.kind} ${value.size} preset.`,
         fix,
-        { field, ...received(value[field]), ...facts },
+        { field, ...observed(value[field]), ...facts },
       );
     }
   }

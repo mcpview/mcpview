@@ -130,7 +130,7 @@ Deno.test("an absent _meta or an absent key reads as an empty list", () => {
 Deno.test("17 views exceed the maximum of 16", () => {
   const views = Array.from({ length: 17 }, (_, index) => view(index));
   const error = expectError(() => defineDeclaredWidgetViews(views), "WIDGET_VIEWS_TOO_MANY");
-  assertEquals(error.context, { max: 16, received: 17 });
+  assertEquals(error.context, { limit: 16, observed: 17 });
   assertEquals(defineDeclaredWidgetViews(views.slice(0, 16)).length, 16);
   expectError(
     () => readDeclaredWidgetViews({ [DECLARED_WIDGET_VIEWS_META_KEY]: views }),
@@ -158,7 +158,7 @@ Deno.test("a resourceUri without ui:// is refused with the field name", () => {
     index: 0,
     field: "resourceUri",
     name: "web",
-    received: "https://example.com/view",
+    observed: "https://example.com/view",
   });
 });
 
@@ -171,7 +171,7 @@ Deno.test("a layout whose widths differ from supportedWidths is a mismatch", () 
     index: 0,
     name: "studio-still",
     expected: [380, 640, 960],
-    received: [380, 580, 820],
+    observed: [380, 580, 820],
   });
   assert(error.recovery.includes("[380, 640, 960]"));
   // Same values in another order are still a mismatch: the expected list is ascending.
@@ -234,13 +234,13 @@ Deno.test("a non-array list, a non-object view or a non-object _meta is refused"
   assertEquals(list.context, {
     field: DECLARED_WIDGET_VIEWS_META_KEY,
     expected: "array",
-    receivedType: "object",
+    observedType: "object",
   });
   const item = expectError(
     () => defineDeclaredWidgetViews([null as never]),
     "WIDGET_VIEW_INVALID",
   );
-  assertEquals(item.context, { index: 0, expected: "object", received: null });
+  assertEquals(item.context, { index: 0, expected: "object", observed: null });
   const meta = expectError(
     () => withDeclaredWidgetViews({ _meta: "x" } as never, []),
     "WIDGET_VIEW_INVALID",
