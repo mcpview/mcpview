@@ -8,6 +8,45 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-05
+
+### Added
+
+- `ViewComponentError` and `isViewComponentError` (package root and `/layout`): a `TypeError` with a
+  stable `code`, a frozen `context` and a `recovery` sentence, serialized by `toJSON()`, with the
+  same shape as `WidgetLayoutError` in `@mcpview/contracts`. Context keys follow the reserved keys
+  of the tool error contract (`field`, `observed`, `expected`, `limit`, `unit`, `allowed`,
+  `reason`). `VIEW_COMPONENT_ERROR_CODES` is the closed list of the codes thrown in this version and
+  `VIEW_COMPONENT_ERROR_RECOVERY` holds one recovery template per code. A domain whose span is
+  negligible next to its magnitude has its own code, `SCALE_DOMAIN_PRECISION`. The existing prose
+  `TypeError` and `RangeError` messages are unchanged.
+- Axis scales on the package root: `niceScale` (round steps 1, 2, 2.5 or 5 times a power of ten, 2.5
+  only for integer steps, at most `maxTicks` ticks, required `bounds: "data" | "nice"`, exact
+  decimal ticks, documented widening of a single-value domain), `tickFormatter` (decimals of the
+  step, comma grouping, U+2212 minus, optional unit and SI prefix), `thinLabels`, `placeLabels`,
+  `logTicks`, `symlog` and `symlogInverse`. Their tests replay a fixture taken once from the
+  reference mock-up code (`src/fixtures/scale-oracle.json`).
+- Widget size on the `/layout` entry: `resolveWidgetSize` (host size key first, then the nearest
+  preset width with ties to the wider one, `width-ambiguous` for stat at 640 px without the key, the
+  largest layout size by default), `bySize` and `widgetBoundsStyle`. `WIDGET_SIZE_UNSUPPORTED`
+  reports a host size the layout does not declare, with `context.allowed`, and
+  `WIDGET_KIND_MISMATCH` a host size key of another kind.
+- `useWidgetSize(layout, hostContext)` (`/layout` and `/preact`) and `WidgetFrame` (`/preact` and
+  `/preact/components`), which bounds a widget on its preset and sets `data-widget-kind`,
+  `data-widget-size`, `data-widget-source` and `data-widget-fill`.
+- `chrome: "frame" | "none"` option of `startSurfaceApp`, `startPreactSurfaceApp` and
+  `mountComponentSurface`. `none` drops the surface border, radius and brand rule for an App shown
+  in a host tile that already draws a frame. The mounted surface carries `data-surface-chrome`.
+- Theme styles for `.mcp-view-widget*` and `.mcp-view-surface[data-surface-chrome="none"]`.
+
+### Changed
+
+- Depends on `@mcpview/contracts@^0.3.0` (was `^0.2.1`) for the widget presets, layouts and host
+  size key.
+- The JSDoc of `useViewerLayout` and `resolveViewerLayout` now points widgets to `useWidgetSize`;
+  both stay for full-screen viewers, unchanged.
+- Generated viewer projects pin `@mcpview/components` 0.18.0.
+
 ## [0.17.0] - 2026-12-05
 
 ### Added

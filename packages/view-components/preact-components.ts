@@ -114,6 +114,9 @@ export type {
   StackedDistributionSegment,
 } from "./src/preact/stacked-distribution-bar.tsx";
 
+export { WidgetFrame } from "./src/preact/widget-frame.tsx";
+export type { WidgetFrameProps } from "./src/preact/widget-frame.tsx";
+
 export { RangeScrubber } from "./src/preact/range-scrubber.tsx";
 export type {
   RangeScrubberAction,

@@ -5,6 +5,7 @@ import {
   componentCatalogCapabilities,
   defineComponentRegistry,
   defineViewComponent,
+  ViewComponentError,
 } from "./components.ts";
 import { createTranslator } from "./i18n.ts";
 import { startSurfaceApp, SurfaceAppError, type SurfaceAppOptions } from "./surface-app.ts";
@@ -221,6 +222,38 @@ Deno.test({
       assertEquals(statusOf(root).kind, "empty");
       assertEquals(mounts.mounted, []);
     }),
+});
+
+Deno.test({
+  name: "chrome: none reaches the mounted surface, so a host tile frames it once",
+  permissions: PERMISSIONS,
+  fn: () =>
+    withDocument(async (root) => {
+      const mounts: Mounts = { mounted: [], cleaned: [] };
+      const fake = fakeApp(root);
+      await startSurfaceApp(options(root, registry(mounts), { chrome: "none" }), fake.runtime);
+      await fake.toolResult({ content: [], structuredContent: { title: "Boiler" } });
+      await until(() => mounts.mounted.length === 1, "the first mount");
+      const surface = root.querySelector(".mcp-view-surface") as HTMLElement;
+      assertEquals(surface.dataset.surfaceChrome, "none");
+    }),
+});
+
+Deno.test("an unknown chrome is refused before the App starts", async () => {
+  const error = await assertRejects(
+    () =>
+      startSurfaceApp<Data>({
+        root: {} as HTMLElement,
+        info: { name: "Surface test", version: "1.0.0" },
+        registry: registry({ mounted: [], cleaned: [] }),
+        renderStatus,
+        theme: false,
+        chrome: "card" as "none",
+      }),
+    ViewComponentError,
+  );
+  assertEquals(error.code, "SURFACE_CHROME_INVALID");
+  assertEquals(error.context.observed, "card");
 });
 
 Deno.test("fromToolResult and validate are two projections, so the App refuses both at once", async () => {

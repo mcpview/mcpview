@@ -6,6 +6,7 @@
 
 import type { RefObject } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import type { WidgetLayout } from "@mcpview/contracts";
 import {
   layoutFromSearch,
   type LayoutHostHints,
@@ -16,6 +17,7 @@ import {
   viewerBoundsStyle,
   type ViewerLayout,
 } from "./viewer-layout.ts";
+import { type ResolvedWidgetSize, resolveWidgetSize } from "./widget-size.ts";
 
 /**
  * The observed width of one container, to choose a layout.
@@ -136,6 +138,10 @@ export interface ViewerLayoutState<T extends HTMLElement> {
 /**
  * One layout decision for one viewer root: the host's word first, the
  * browser's measure as fallback, an explicit override on top.
+ *
+ * For full-screen viewers. A widget placed on a board at one of three sizes
+ * uses {@linkcode useWidgetSize} instead, which follows the host size key and
+ * the widget presets.
  */
 export function useViewerLayout<T extends HTMLElement>(
   hints: LayoutHostHints | undefined,
@@ -155,4 +161,42 @@ export function useViewerLayout<T extends HTMLElement>(
     forced,
   });
   return { ref, width, layout, boundsStyle: viewerBoundsStyle(hints?.containerDimensions) };
+}
+
+/** The resolved widget size plus the ref of the measured element. */
+export interface WidgetSizeState<T extends HTMLElement> extends ResolvedWidgetSize {
+  /** Attach to the widget root: its content width is the measured width. */
+  readonly ref: RefObject<T>;
+  /**
+   * The width given to `resolveWidgetSize`: the host's declared
+   * `containerDimensions.width` (then `maxWidth`), else the measured width,
+   * else `null`.
+   */
+  readonly width: number | null;
+}
+
+/**
+ * The size one widget renders at, for a widget placed on a board.
+ *
+ * Calls `resolveWidgetSize` with the layout, the host context and the width
+ * judged the same way as `useViewerLayout`: the host's declared width first,
+ * the measured content width of `ref` otherwise. The host size key, when
+ * present, wins over both. The host context is a parameter, so the hook loads
+ * no MCP Apps runtime.
+ *
+ * Throws what `resolveWidgetSize` throws: `WidgetLayoutError` for an invalid
+ * layout or host size key, `ViewComponentError` `WIDGET_SIZE_UNSUPPORTED`
+ * when the host names a size the layout does not declare.
+ */
+export function useWidgetSize<T extends HTMLElement>(
+  layout: WidgetLayout,
+  hostContext: unknown,
+): WidgetSizeState<T> {
+  const [ref, measured] = useContainerWidth<T>();
+  const hints = typeof hostContext === "object" && hostContext !== null
+    ? hostContext as LayoutHostHints
+    : undefined;
+  const width = layoutWidth(hints, measured);
+  const resolved = resolveWidgetSize({ layout, hostContext, containerWidth: width });
+  return { ref, width, ...resolved };
 }

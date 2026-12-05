@@ -11,6 +11,8 @@ import {
   type McpViewHostContext,
   mountComponentSurface,
   readSurfaceContext,
+  type SurfaceChrome,
+  ViewComponentError,
 } from "./components.ts";
 
 function registry(cleanups: string[] = []) {
@@ -295,4 +297,52 @@ Deno.test("component-only runtime requires a host-selected surface", async () =>
     TypeError,
     "host-selected surface",
   );
+});
+
+Deno.test({
+  name: "a surface draws its frame by default and none with chrome: none",
+  permissions: { read: true, env: true, run: true },
+  async fn() {
+    const documentModule = await import("npm:linkedom@0.18.12");
+    const dom = documentModule.parseHTML("<html><body><div id=root></div></body></html>");
+    const previousDocument = globalThis.document;
+    Object.defineProperty(globalThis, "document", { configurable: true, value: dom.document });
+    try {
+      const root = dom.document.getElementById("root") as unknown as HTMLElement;
+      const chromeOf = async (chrome?: SurfaceChrome) => {
+        const mounted = await mountComponentSurface({
+          root,
+          registry: registry(),
+          data: { status: "succeeded" },
+          appContext: {},
+          hostContext: {},
+          ...(chrome === undefined ? {} : { chrome }),
+        });
+        const value = (root.firstElementChild as HTMLElement).dataset.surfaceChrome;
+        await mounted.dispose();
+        return value;
+      };
+      assertEquals(await chromeOf(), "frame");
+      assertEquals(await chromeOf("frame"), "frame");
+      assertEquals(await chromeOf("none"), "none");
+      root.textContent = "preserved";
+      const error = await assertRejects(
+        () => chromeOf("frameless" as SurfaceChrome),
+        ViewComponentError,
+      );
+      assertEquals(error.code, "SURFACE_CHROME_INVALID");
+      assertEquals(error.context, {
+        field: "/options/chrome",
+        observed: "frameless",
+        allowed: ["frame", "none"],
+      });
+      assertEquals(error.recovery, "Pass chrome as one of: frame, none.");
+      assertEquals(root.textContent, "preserved");
+    } finally {
+      Object.defineProperty(globalThis, "document", {
+        configurable: true,
+        value: previousDocument,
+      });
+    }
+  },
 });

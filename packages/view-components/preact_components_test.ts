@@ -16,6 +16,7 @@ import {
   Row,
   SemanticElement,
   StackedDistributionBar,
+  WidgetFrame,
 } from "./preact-components.ts";
 
 Deno.test("Preact components entry exposes presentation without an MCP Apps runtime", () => {
@@ -34,6 +35,7 @@ Deno.test("Preact components entry exposes presentation without an MCP Apps runt
   assertEquals(typeof LimitGauge, "function");
   assertEquals(typeof SemanticElement, "function");
   assertEquals(typeof StackedDistributionBar, "function");
+  assertEquals(typeof WidgetFrame, "function");
   assertEquals(typeof InlineCode, "function");
 });
 

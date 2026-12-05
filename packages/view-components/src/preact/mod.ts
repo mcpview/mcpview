@@ -55,7 +55,10 @@ export {
   Toolbar,
   TreeList,
   TypeBadge,
+  WidgetFrame,
 } from "../../preact-components.ts";
+export { useWidgetSize } from "../layout/hooks.ts";
+export type { WidgetSizeState } from "../layout/hooks.ts";
 export type {
   PreactComponentRenderer,
   PreactSurfaceAppOptions,
@@ -65,6 +68,7 @@ export type {
   SurfaceAppErrorCode,
   SurfaceAppHandle,
   SurfaceAppRuntime,
+  SurfaceChrome,
   SurfaceDisplayState,
   SurfaceHostAccess,
   SurfaceLabel,
@@ -153,4 +157,5 @@ export type {
   TreeListProps,
   TypeBadgeProps,
   ViewKind,
+  WidgetFrameProps,
 } from "../../preact-components.ts";

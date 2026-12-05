@@ -110,6 +110,65 @@ Deno.test({
   },
 });
 
+Deno.test({
+  name: "the /layout entry carries the widget size and the coded errors, still without App runtime",
+  permissions: { read: true, run: true, env: true },
+  async fn() {
+    const layout = await runtimeModules(new URL("./layout.ts", import.meta.url));
+    for (
+      const expected of ["/src/layout/widget-size.ts", "/src/errors.ts", "/view-contracts/mod.ts"]
+    ) {
+      assert(
+        layout.some((specifier) => specifier.endsWith(expected)),
+        `the /layout entry must reach ${expected}, got ${layout.join("\n")}`,
+      );
+    }
+    for (const forbidden of ["/src/scale.ts", "/src/theme.ts", "/src/fonts-data.ts"]) {
+      assertFalse(
+        layout.some((specifier) => specifier.endsWith(forbidden)),
+        `the /layout entry must not load ${forbidden}`,
+      );
+    }
+    const entry = await import("./layout.ts") as Record<string, unknown>;
+    for (
+      const name of [
+        "resolveWidgetSize",
+        "bySize",
+        "widgetBoundsStyle",
+        "useWidgetSize",
+        "useViewerLayout",
+        "resolveViewerLayout",
+        "ViewComponentError",
+        "isViewComponentError",
+      ]
+    ) {
+      assertEquals(typeof entry[name], "function", `/layout must export ${name}`);
+    }
+  },
+});
+
+Deno.test({
+  name: "the scale and error modules load neither Preact nor the App runtime",
+  permissions: { read: true, run: true, env: true },
+  async fn() {
+    const errors = await runtimeModules(new URL("./src/errors.ts", import.meta.url));
+    assertEquals(errors.length, 1, `errors.ts imports nothing, got ${errors.join("\n")}`);
+    const scale = await runtimeModules(new URL("./src/scale.ts", import.meta.url));
+    assertEquals(
+      scale.map((specifier) => specifier.slice(specifier.lastIndexOf("/src/"))).toSorted(),
+      ["/src/errors.ts", "/src/scale.ts"],
+    );
+    const root = await import("./mod.ts") as Record<string, unknown>;
+    for (const name of ["niceScale", "tickFormatter", "thinLabels", "placeLabels", "logTicks"]) {
+      assertEquals(typeof root[name], "function", `the root must export ${name}`);
+    }
+    assertEquals(typeof root.ViewComponentError, "function");
+    const preact = await import("./preact.ts") as Record<string, unknown>;
+    assertEquals(typeof preact.WidgetFrame, "function");
+    assertEquals(typeof preact.useWidgetSize, "function");
+  },
+});
+
 Deno.test("the root and the /surface entry split the registry from the App lifecycle", async () => {
   const root = await import("./mod.ts") as Record<string, unknown>;
   const surface = await import("./surface.ts") as Record<string, unknown>;

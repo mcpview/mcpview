@@ -343,6 +343,49 @@ ${MCP_VIEW_INTERACTION_CSS}
   pointer-events: none;
 }
 
+/*
+ * A surface placed in a host tile that already draws a frame (chrome "none")
+ * draws no border, radius, background or brand rule of its own.
+ */
+.mcp-view-surface[data-surface-chrome="none"] {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.mcp-view-surface[data-surface-chrome="none"]::before {
+  display: none;
+}
+
+/*
+ * A widget root fills the preset of its size: elastic content takes the whole
+ * maximum height (inline height), intrinsic content stops where it ends
+ * (inline max-height). The board tile draws the border.
+ */
+.mcp-view-widget {
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  container-type: inline-size;
+}
+
+.mcp-view-widget-header,
+.mcp-view-widget-footer {
+  flex: 0 0 auto;
+  min-width: 0;
+}
+
+.mcp-view-widget-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+}
+
 .mcp-view-surface-stack > .mcp-view-component + .mcp-view-component {
   border-top: 1px solid var(--mcp-view-border);
 }
