@@ -12,8 +12,10 @@ import {
   InlineCode,
   LimitGauge,
   PathBar,
+  RangeScrubber,
   Row,
   SemanticElement,
+  StackedDistributionBar,
 } from "./preact-components.ts";
 
 Deno.test("Preact components entry exposes presentation without an MCP Apps runtime", () => {
@@ -27,9 +29,11 @@ Deno.test("Preact components entry exposes presentation without an MCP Apps runt
   assertEquals(typeof ElementLimit, "function");
   assertEquals(typeof ElementSection, "function");
   assertEquals(typeof PathBar, "function");
+  assertEquals(typeof RangeScrubber, "function");
   assertEquals(typeof Row, "function");
   assertEquals(typeof LimitGauge, "function");
   assertEquals(typeof SemanticElement, "function");
+  assertEquals(typeof StackedDistributionBar, "function");
   assertEquals(typeof InlineCode, "function");
 });
 

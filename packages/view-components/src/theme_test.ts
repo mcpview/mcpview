@@ -52,6 +52,8 @@ Deno.test("shared theme exposes the MCP View v2 component vocabulary", () => {
       ".mcp-view-sparkline",
       ".mcp-view-series-chart",
       ".mcp-view-interval-plot",
+      ".mcp-view-stacked-bar",
+      ".mcp-view-scrubber",
       ".mcp-view-skeleton",
       ".mcp-view-path-bar-collapsed",
       ".mcp-view-notice-group",
@@ -132,6 +134,10 @@ Deno.test("shared theme exposes offline heading body and mono typography roles",
     ".mcp-view-artifact-row-uri",
     ".mcp-view-artifact-row-fingerprint",
     ".mcp-view-artifact-row-fingerprint code",
+    ".mcp-view-stacked-bar-row-label",
+    ".mcp-view-stacked-bar-segment",
+    ".mcp-view-scrubber-heading",
+    ".mcp-view-scrubber-bounds",
   ]);
   const roleLayer = MCP_VIEW_THEME_CSS.slice(MCP_VIEW_THEME_CSS.indexOf("Type is role-based"));
   assertStringIncludes(roleLayer, ".mcp-view-key-value dd,\n");
