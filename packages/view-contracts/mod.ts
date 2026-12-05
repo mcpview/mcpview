@@ -57,3 +57,39 @@ export type {
   ViewComponentDescriptor,
   ViewComponentEventPorts,
 } from "./src/composition-contracts.ts";
+
+export {
+  defineWidgetLayout,
+  defineWidgetSizeContext,
+  parseWidgetLayout,
+  readWidgetSizeContext,
+  WIDGET_GUTTER_PX,
+  WIDGET_KINDS,
+  WIDGET_LAYOUT_ERROR_CODES,
+  WIDGET_SIZE_CONTEXT_KEY,
+  WIDGET_SIZE_PRESETS,
+  WIDGET_SIZES,
+  WidgetLayoutError,
+  widgetLayoutPresets,
+  widgetLayoutWidths,
+  widgetSizePreset,
+} from "./src/widget-layout.ts";
+export type {
+  WidgetKind,
+  WidgetLayout,
+  WidgetLayoutErrorCode,
+  WidgetLayoutErrorFields,
+  WidgetLayoutInput,
+  WidgetSize,
+  WidgetSizeContext,
+  WidgetSizePreset,
+} from "./src/widget-layout.ts";
+
+export {
+  DECLARED_WIDGET_VIEWS_META_KEY,
+  defineDeclaredWidgetViews,
+  MAX_DECLARED_WIDGET_VIEWS,
+  readDeclaredWidgetViews,
+  withDeclaredWidgetViews,
+} from "./src/declared-widget-views.ts";
+export type { DeclaredWidgetView } from "./src/declared-widget-views.ts";

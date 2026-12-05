@@ -75,6 +75,8 @@ try {
         "if (contracts.VIEWER_SESSION_APPLY_ACTION !== 'viewer.session.apply') throw new Error('session action missing');",
         "if (typeof contracts.defineViewAppManifest !== 'function') throw new Error('manifest validator missing');",
         "if (typeof contracts.readDeclaredViewUri !== 'function') throw new Error('declared view contract missing');",
+        "if (contracts.widgetLayoutWidths(contracts.defineWidgetLayout({ kind: 'stat', sizes: ['small', 'medium', 'large'] })).join() !== '380,640') throw new Error('widget layout contract missing');",
+        "if (contracts.DECLARED_WIDGET_VIEWS_META_KEY !== 'io.mcpview/views') throw new Error('declared widget views contract missing');",
       ].join("\n"),
     ],
   }).output();

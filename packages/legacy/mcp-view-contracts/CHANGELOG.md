@@ -7,6 +7,16 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-05
+
+### Changed
+
+- Follows `@mcpview/contracts` 0.3.0: both the JSR and npm publications now depend on
+  `@mcpview/contracts@^0.3.0`. Still a deprecated alias that re-exports the new package unchanged;
+  see `packages/view-contracts/CHANGELOG.md` for what 0.3.0 adds (widget size presets, widget
+  layouts, the `io.mcpview.widget-size/v1` host context key and the `io.mcpview/views` declared
+  views).
+
 ## [0.2.0] - 2026-10-17
 
 ### Changed

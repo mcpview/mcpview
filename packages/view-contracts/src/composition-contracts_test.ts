@@ -12,6 +12,8 @@ Deno.test("contracts entry is reusable without the iframe runtime", async () => 
       `${import.meta.dirname}/../mod.ts`,
       `${import.meta.dirname}/app-manifest.ts`,
       `${import.meta.dirname}/composition-contracts.ts`,
+      `${import.meta.dirname}/widget-layout.ts`,
+      `${import.meta.dirname}/declared-widget-views.ts`,
     ]
   ) {
     const source = await Deno.readTextFile(path);
