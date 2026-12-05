@@ -461,7 +461,8 @@ new row. When the viewer shrinks, its neighbor returns beside it with the templa
 soon as both fit. Release to apply the width or press Escape to cancel. The left and right arrow
 keys step between available widths when the corner has focus. The template supplies the initial
 layout unless the host restores a saved layout. Each iframe stays mounted and reports its own
-content height as its width changes.
+content height as its width changes. A viewer with a widget layout steps between its presets instead
+of widths: see [Preset rendering](#preset-rendering).
 
 A Code Mode host can store panel order, requested widths and relative placements with a snippet.
 Give each panel a stable `data-compose-panel-id` across runs, including when two panels use the same
@@ -501,29 +502,59 @@ shape unless a board metadata key overlaps, in which case its selection also app
 
 To associate edits with the correct execution, the server can use `BoardLayoutRuns` from
 `@mcpview/compose/code-mode/layout-runs`. Register the scoped execution with `open`, passing a map
-from stable panel IDs to their declared widths. `stage` acknowledges a snapshot and revision from
-the app. On an explicit save or update, `selected` supplies the acknowledged geometry to the snippet
-catalog. Call `saved` only after a successful save. Updates accept names bound by saving or
-replaying this dashboard. Repeating a stage request with the same revision and geometry is safe if
-the response was lost. A user-initiated retry in the App stages the current layout with a new
-revision.
+from stable panel IDs to their declared widths or their widget layout. `stage` acknowledges a
+snapshot and revision from the app. On an explicit save or update, `selected` supplies the
+acknowledged geometry to the snippet catalog. Call `saved` only after a successful save. Updates
+accept names bound by saving or replaying this dashboard. Repeating a stage request with the same
+revision and geometry is safe if the response was lost. A user-initiated retry in the App stages the
+current layout with a new revision.
+
+Declare a panel whose viewer has a widget layout with that layout, not with its widths. Since 0.19.0
+the board saves a size for such a panel, and `stage` refuses a size for a panel declared with
+widths. A server written for 0.18.0 that passes `resolveSupportedWidths(child)` for every panel must
+pass `child.layout` instead when it is set:
+
+```ts
+// One entry per panel, keyed by the panel's data-compose-panel-id.
+const panels = new Map(
+  children.map((child) => {
+    const declared = child.layout ?? resolveSupportedWidths(child) ?? [];
+    return [stablePanelId(child), declared];
+  }),
+);
+runs.open(scope, runId, panels, replayedName, savedLayout);
+```
+
+`open` checks the declarations before anything else, also without a saved layout. A panel ID that is
+blank, longer than 256 characters or contains a control character throws `INVALID_BOARD_PANELS`
+(`reason: "invalid_id"`, `limit: 256`, `unit: "chars"`). A width that is not a positive safe integer
+throws `INVALID_SUPPORTED_WIDTHS` with `field` as `/<panel ID>/<index>`: the map is read as an
+object keyed by panel ID, and the ID is escaped as a JSON Pointer token. `stage` throws a refused
+snapshot as a `ComposeError` with the code, context and recovery of `validatePanelLayoutRestore`,
+for example `SNAPSHOT_UNSUPPORTED_SIZE` with `reason: "no_widget_layout"` for a size on a panel
+declared with widths. An invalid revision still throws
+`Error("Invalid layout for this dashboard execution.")`.
 
 On a fresh board, `restorePanelLayout(board, snapshot)` applies the saved preference once the
-controls are installed. It returns false if the panel IDs or supported widths have changed
-incompatibly. On narrow screens the controls apply a width that fits and retain the requested width
-for a larger screen.
+controls are installed. It returns false and changes nothing if `validatePanelLayoutRestore` refuses
+the snapshot for the board's panels, for example when a panel ID, a width or a size is no longer
+declared. On narrow screens the controls apply a width or size that fits and retain the requested
+one for a larger screen.
 
-`@mcpview/compose/code-mode/layout` exports the `PanelLayoutSnapshot` type and the DOM-independent
-`isPanelLayoutSnapshot` validator. The board entry point (`@mcpview/compose/code-mode/board`) also
-exports these and the browser capture and restore functions.
+`@mcpview/compose/code-mode/layout` exports the snapshot types and the DOM-independent
+`isPanelLayoutSnapshot` and `validatePanelLayoutRestore` functions (see
+[Layout snapshots](#layout-snapshots)). The board entry point (`@mcpview/compose/code-mode/board`)
+also exports these and the browser capture and restore functions.
 
 For a Code Mode board with local renderers, `@mcpview/compose/code-mode/board` exports
 `getPanelControlsCss()`, `installPanelMovement(board, signal?)` and
 `installPanelResizing(board, signal?)`. Mark the grid with `data-compose-board` and its direct panel
 elements with `data-compose-panel` and `data-panel-label`. Set `data-compose-widths` to the
 space-separated widths of each resizable local viewer, for example
-`resolveSupportedWidths(child)?.join(" ")`. Place a `button[data-compose-grip]` inside each panel.
-Named layouts identify each panel's grid area with `data-area`. The
+`resolveSupportedWidths(child)?.join(" ")`. For a viewer with a widget layout, also set
+`data-compose-kind` to `layout.kind` and `data-compose-sizes` to
+`JSON.stringify(widgetLayoutPresets(layout))`. Place a `button[data-compose-grip]` inside each
+panel. Named layouts identify each panel's grid area with `data-area`. The
 [CAD and print estimate board](./examples/multi-mcp-snippets/ui/main.ts) shows the full setup.
 
 ## Declared widget layouts
@@ -554,9 +585,9 @@ result:
 | Code Mode views declared under `io.mcpview/views` | `layout` on each view                         |
 | Local Code Mode view adapter (`resolveView`)      | `layout` on the returned `SnippetPanelView`   |
 
-The layout reaches `CollectedUiResource.layout` in canonical form, and the renderer sets
-`data-compose-widths` to the distinct widths of its presets. In this release a layout changes only
-those widths. Resize stops and height ceilings per preset are not applied yet.
+The layout reaches `CollectedUiResource.layout` in canonical form. The renderer sets
+`data-compose-widths` to the distinct widths of its presets, and renders the presets as described in
+[Preset rendering](#preset-rendering).
 
 `supportedWidths` alone stays accepted and behaves as before, including widths outside the preset
 grid such as `[380, 580, 820]`. Compose does not deprecate it. A viewer can declare both fields only
@@ -576,6 +607,94 @@ grid keeps `supportedWidths` alone.
 
 For MCP Apps hosts other than Compose, `uiMeta({ resourceUri, layout })` writes the layout to the
 tool's `_meta.ui.layout`.
+
+### Preset rendering
+
+Since 0.19.0 the board renders the presets of a widget layout. This applies to the `split`, `grid`,
+`stack` and named area layouts. In `tabs`, a viewer with a layout behaves as one without.
+
+- **Panel attributes.** Each panel gets `data-compose-kind` (the layout kind) and
+  `data-compose-sizes`, the JSON of `widgetLayoutPresets(layout)`, for example
+  `[{"size":"small","width":380,"maxHeight":330},{"size":"large","width":960,"maxHeight":500}]`. The
+  renderer never chooses a size.
+- **Resize stops.** Every stop of the bottom-right handle is a preset. The arrow keys step through
+  the presets in size order, Home and End go to the first and last one, and there is no return to
+  the template width. A pointer stop sits at the preset width and, vertically, at its maximum
+  height: pulling the corner down moves a stat from `medium` to `large` at a constant 640 px. The
+  skeleton shows the preset width and maximum height. A layout with one size has no handle.
+- **Applied size.** The controls write the applied size to `data-compose-size` and dispatch
+  `compose-panel-size-change` on the board when an applied size changes. On a board too narrow for
+  the chosen size, the controls apply the largest smaller size that fits, and remove the attribute
+  when none fits. The chosen size comes back when the board widens.
+- **Height ceiling.** A viewer's reported height is capped at the `maxHeight` of its preset instead
+  of 2400 px. The first report above the ceiling, per viewer and size, logs
+  `{ code: "VIEWER_CEILING_REACHED", field: "/children/<i>/layout", observed, limit, unit: "px" }`
+  with `console.warn`. When the size changes, the last reported height is applied again under the
+  new ceiling.
+- **Size context.** `hostContext` in the `ui/initialize` response, and each
+  `ui/notifications/host-context-changed`, carry `containerDimensions: { width, maxHeight }` with
+  the preset `maxHeight`, and the key `io.mcpview.widget-size/v1` (`WIDGET_SIZE_CONTEXT_KEY`) with
+  `{ version: 1, kind, size, width, maxHeight }`, as built by `defineWidgetSizeContext`. Before the
+  user chooses a size, the size is the preset nearest the viewer width: the wider one on a tie, the
+  smaller size when two presets share a width (stat 640 px is `medium`).
+- **Invalid heights.** A `ui/notifications/size-changed` height that is not a positive finite number
+  is ignored. For a viewer with a layout, Compose logs
+  `{ code: "VIEWER_HEIGHT_INVALID", field: "/children/<i>", reason, observed? }` once per viewer and
+  reason (`not_a_number`, `not_finite` or `not_positive`). A reloaded viewer is logged again.
+- **Invalid attributes.** A `data-compose-sizes` value that is not a list of presets with distinct
+  sizes, or a missing or unknown `data-compose-kind`, logs
+  `{ code: "PANEL_SIZES_INVALID", field, reason }` and the panel keeps its `data-compose-widths`.
+  `field` is `/children/<i>/layout`, with `/kind` or `/sizes/<j>` appended when the kind or the
+  preset at index `<j>` of the attribute is refused.
+- **Widget gap.** The `widget` gap token of an area layout sets a 10 px gap and padding, the widget
+  gutter (`WIDGET_GUTTER_PX`). It is opt-in: the default gap stays `normal` (8 px).
+
+Each `field` is a JSON Pointer into the descriptor given to `renderComposite`: `<i>` is the index of
+the viewer in `descriptor.children`. For the resize controls it is the panel's position among the
+board's panels in document order, which is the same index when the panels are written in descriptor
+order. A viewer without a layout keeps the 0.18 behaviour: a 2400 px ceiling, the
+`VIEWER_HEIGHT_CAPPED` log, no size key and no preset attributes.
+
+### Layout snapshots
+
+`capturePanelLayout` writes a version 2 snapshot. `choices` holds one entry per resized panel, in
+the order the user first resized them: `{ panel, width }` for a panel that declares widths and
+`{ panel, size }` for a panel that declares a widget layout. The order matters: when two grown
+panels need the same space, the earlier choice keeps it, so a restored board places them as before.
+A snapshot holds the requested width or size, not the one applied on a narrow board.
+
+```json
+{
+  "version": 2,
+  "order": ["kpi", "trend", "table"],
+  "choices": [{ "panel": "kpi", "size": "large" }, { "panel": "table", "width": 580 }],
+  "placements": [{ "panel": "trend", "beside": "kpi", "side": "right" }]
+}
+```
+
+`validatePanelLayoutRestore(snapshot, panels)` checks a saved snapshot against the panels of a board
+(`{ id, layout?, supportedWidths? }`) and returns `{ ok: true, snapshot }` with a frozen version 2
+snapshot, or `{ ok: false, code, context, recovery }`. It never applies a fallback: for a value that
+is no longer declared, `context.expected` names the nearest one and the caller decides.
+
+| Code                           | When                                         | Context                                                                          |
+| ------------------------------ | -------------------------------------------- | -------------------------------------------------------------------------------- |
+| `SNAPSHOT_INVALID`             | Not a valid snapshot of version 1 or 2       | `field`, `reason`, `observed` for a short scalar                                 |
+| `SNAPSHOT_VERSION_UNSUPPORTED` | `version` is neither 1 nor 2                 | `field: "/version"`, `observed`, `expected: 2` (the version written)             |
+| `SNAPSHOT_UNKNOWN_PANEL`       | The panel IDs differ from the board          | `field`, `reason`, `observed` (`not_on_board`) or `expected` (`not_in_snapshot`) |
+| `SNAPSHOT_UNSUPPORTED_SIZE`    | A width or size the panel no longer declares | `field`, `observed`, `expected`, `allowed` (sizes), `reason`                     |
+
+`PANEL_LAYOUT_RESTORE_CODES` lists the codes. A panel ID longer than 64 characters is left out of
+`observed` and `expected`; `field` still points to it. A snapshot whose panels differ from the board
+is not applied at all: its `order` places every panel of the board. For a panel with a widget
+layout, `expected` is a size and `allowed` lists the layout sizes, also when the snapshot holds a
+width.
+
+A version 1 snapshot is migrated deterministically: `widths` becomes `choices` in the same order,
+and a width saved for a panel that now declares a layout becomes the size whose preset has that
+width, the smaller size when two presets share it. Invalid `panels` are a caller error and throw a
+`ComposeError` (`INVALID_BOARD_PANELS`, or the size codes above). `BoardLayoutRuns` and
+`restorePanelLayout` use the same function, so a server and a board accept the same snapshots.
 
 ## Sync Rules
 
@@ -893,6 +1012,11 @@ acknowledgement; notifications without an `id` receive no response. This follows
 | `EMPTY_RESOURCES`               | No resources provided to composer                              |
 | `WIDGET_LAYOUT_WIDTHS_MISMATCH` | `supportedWidths` differs from the widths of the widget layout |
 | `INVALID_SUPPORTED_WIDTHS`      | `supportedWidths` is not an array of positive safe integers    |
+| `INVALID_BOARD_PANELS`          | Invalid panels given to `validatePanelLayoutRestore` or `open` |
+| `SNAPSHOT_INVALID`              | `BoardLayoutRuns.stage` got a value that is not a snapshot     |
+| `SNAPSHOT_VERSION_UNSUPPORTED`  | `BoardLayoutRuns.stage` got a snapshot version other than 1, 2 |
+| `SNAPSHOT_UNKNOWN_PANEL`        | `BoardLayoutRuns.stage` got panel IDs other than the board's   |
+| `SNAPSHOT_UNSUPPORTED_SIZE`     | `BoardLayoutRuns.stage` got a width or size a panel lacks      |
 
 The collector, `resolveSupportedWidths`, `renderComposite` and `composeSnippetBoard` throw size
 errors as `ComposeError` instances (a `TypeError`) with `code`, `detail`, `context` and `recovery`.

@@ -86,7 +86,7 @@ Deno.test("only the latest committed gesture becomes ready after out-of-order st
   ]);
   assertEquals(h.shown, ["pending", "pending", "ready"]);
   const { layout } = h.staged[1].arguments;
-  assertEquals(layout, { version: 1, order: ["margin"], widths: [], placements: [] });
+  assertEquals(layout, { version: 2, order: ["margin"], choices: [], placements: [] });
   assertEquals(h.staged[1].name, "stage_engineering_board");
   h.lifetime.abort();
   await h.commit();

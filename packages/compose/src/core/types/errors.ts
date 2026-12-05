@@ -42,6 +42,30 @@ export enum ErrorCode {
    * refused value is a JSON string, number, boolean or `null`.
    */
   INVALID_SUPPORTED_WIDTHS = "INVALID_SUPPORTED_WIDTHS",
+  /**
+   * The board panels given to `validatePanelLayoutRestore` or `BoardLayoutRuns.open` are refused:
+   * not a list of objects, or an `id` that is blank, longer than 256 characters or contains a
+   * control character, or used twice. Context: `reason` (`not_a_list`, `not_an_object`,
+   * `invalid_id` or `duplicate_id`), `field` (JSON Pointer into the panel list; absent when the
+   * list itself is refused, and for an ID passed to `open`, which is a map key), and for
+   * `invalid_id` `limit: 256`, `unit: "chars"` and `observed` when the ID has at most 64
+   * characters.
+   */
+  INVALID_BOARD_PANELS = "INVALID_BOARD_PANELS",
+  /**
+   * `BoardLayoutRuns.stage` got a value that is not a layout snapshot of version 1 or 2. The
+   * context and recovery are those of the `validatePanelLayoutRestore` failure with this code.
+   */
+  SNAPSHOT_INVALID = "SNAPSHOT_INVALID",
+  /** `BoardLayoutRuns.stage` got a snapshot whose `version` is neither 1 nor 2. */
+  SNAPSHOT_VERSION_UNSUPPORTED = "SNAPSHOT_VERSION_UNSUPPORTED",
+  /** `BoardLayoutRuns.stage` got a snapshot whose panel IDs differ from the registered panels. */
+  SNAPSHOT_UNKNOWN_PANEL = "SNAPSHOT_UNKNOWN_PANEL",
+  /**
+   * `BoardLayoutRuns.stage` got a snapshot with a width or size a panel does not declare, for
+   * example a size for a panel registered with widths instead of its widget layout.
+   */
+  SNAPSHOT_UNSUPPORTED_SIZE = "SNAPSHOT_UNSUPPORTED_SIZE",
 }
 
 /** Plain fields of a {@linkcode ComposeError}, as returned by `toJSON()`. */

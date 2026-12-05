@@ -4,6 +4,7 @@
  * @module renderer/html-generator
  */
 
+import { widgetLayoutPresets } from "@mcpview/contracts";
 import type { CompositeUiDescriptor } from "../../core/types/descriptor.ts";
 import { type CollectedUiResource, resolveSupportedWidthsAt } from "../../core/types/resources.ts";
 import { isLayoutAreas } from "../../core/types/layout.ts";
@@ -121,9 +122,15 @@ function generateBodyContent(
     // A widget layout gives its preset widths; otherwise the declared supportedWidths.
     const declared = widths[index];
     const widthsAttr = declared?.length ? ` data-compose-widths="${declared.join(" ")}"` : "";
+    // The resize controls make each preset a stop. The renderer never chooses a size.
+    const sizesAttr = child.layout
+      ? ` data-compose-kind="${escapeAttr(child.layout.kind)}" data-compose-sizes="${
+        escapeAttr(JSON.stringify(widgetLayoutPresets(child.layout)))
+      }"`
+      : "";
     return `<section class="compose-viewer" data-compose-panel data-compose-panel-id="${
       escapeAttr(id)
-    }" data-panel-label="${escapeAttr(id)}"${area}${widthsAttr}>
+    }" data-panel-label="${escapeAttr(id)}"${area}${widthsAttr}${sizesAttr}>
       ${descriptor.children.length > 1 ? grip(child) : ""}
       ${generateIframe(child, slots.get(child.slot))}
     </section>`;

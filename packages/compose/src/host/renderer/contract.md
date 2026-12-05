@@ -26,9 +26,14 @@ descriptor.
 - The event bus ignores malformed messages and rejects an incoming message whose `WindowProxy` or
   configured origin does not match the slot.
 - User-controlled values and inline script data are safely encoded.
-- A viewer's reported height never exceeds `MAX_VIEWER_HEIGHT`, whatever the viewer reports.
+- A viewer's reported height never exceeds `MAX_VIEWER_HEIGHT`, whatever the viewer reports. A
+  viewer with a widget layout never exceeds the `maxHeight` of its current preset.
+- A viewer without a widget layout renders as in 0.18: no preset attributes, a 2400 px ceiling, no
+  `io.mcpview.widget-size/v1` key.
+- The renderer never chooses a widget size. Only the resize controls write `data-compose-size`.
 
 ## Dependency constraints
 
-- Imports only core descriptor/types and local CSS/JS helpers.
+- Imports only core descriptor/types, local CSS/JS helpers, and the widget layout helpers of
+  `@mcpview/contracts`.
 - Has no dependency on collector, runtime transport, deployment, or an MCP client.

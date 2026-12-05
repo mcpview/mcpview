@@ -36,7 +36,23 @@ export {
   type SnippetLayoutStatus,
 } from "./layout-publisher.ts";
 export { getPanelControlsCss } from "../host/renderer/css/panel-controls.ts";
-export { isPanelLayoutSnapshot, type PanelLayoutSnapshot } from "./layout.ts";
+export {
+  isPanelLayoutSnapshot,
+  PANEL_LAYOUT_RESTORE_CODES,
+  PANEL_LAYOUT_SNAPSHOT_VERSION,
+  type PanelChoice,
+  type PanelLayoutRestoreCode,
+  type PanelLayoutRestoreFailure,
+  type PanelLayoutRestoreResult,
+  type PanelLayoutSnapshot,
+  type PanelLayoutSnapshotV1,
+  type PanelLayoutSnapshotV2,
+  type PanelPlacement,
+  type PanelRestoreTarget,
+  type PanelSizeChoice,
+  type PanelWidthChoice,
+  validatePanelLayoutRestore,
+} from "./layout.ts";
 export {
   capturePanelLayout,
   installPanelMovement,

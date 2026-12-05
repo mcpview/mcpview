@@ -9,14 +9,16 @@
 
 import type { UiLayout, UiLayoutAreas, UiLayoutGap } from "../../../core/types/layout.ts";
 import { isLayoutAreas } from "../../../core/types/layout.ts";
+import { WIDGET_GUTTER_PX } from "@mcpview/contracts";
 
-/** Map gap tokens to CSS values. */
-const GAP_MAP: Record<UiLayoutGap, string> = {
+/** Map gap tokens to CSS values. `widget` is the widget gutter of `@mcpview/contracts`. */
+const GAP_MAP: Readonly<Record<UiLayoutGap, string>> = Object.freeze({
   none: "0",
   compact: "4px",
   normal: "8px",
   spacious: "16px",
-};
+  widget: `${WIDGET_GUTTER_PX}px`,
+});
 
 /**
  * Generate CSS for a layout configuration.

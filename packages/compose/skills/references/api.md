@@ -148,7 +148,7 @@ interface UiLayoutAreas {
   areas: string[][];
   columns?: number[];
   rows?: number[];
-  gap?: "none" | "compact" | "normal" | "spacious";
+  gap?: "none" | "compact" | "normal" | "spacious" | "widget";
 }
 
 // MCP tool result meta shapes

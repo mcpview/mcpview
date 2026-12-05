@@ -1,4 +1,4 @@
-import { isPanelLayoutSnapshot } from "../../code-mode/layout.ts";
+import { isPanelLayoutSnapshot, validatePanelLayoutRestore } from "../../code-mode/layout.ts";
 
 const slotState = Symbol.for("@mcpview/compose/panel-layout-controls/v1");
 
@@ -21,9 +21,9 @@ function panelSlots(board) {
   return { panels, slots, named, byId: new Map(panels.map((p) => [p.dataset.composePanelId, p])) };
 }
 
-/** Read only the last committed layout preferences.
+/** Read only the last committed layout preferences, as a version 2 snapshot.
  * @param {HTMLElement} board
- * @returns {import("../../code-mode/layout.ts").PanelLayoutSnapshot | undefined}
+ * @returns {import("../../code-mode/layout.ts").PanelLayoutSnapshotV2 | undefined}
  */
 export function capturePanelLayout(board) {
   if (board.hasAttribute("data-compose-dragging")) return;
@@ -35,35 +35,54 @@ export function capturePanelLayout(board) {
     panel.dataset.composePanelId,
   ]));
   const controls = Reflect.get(board, slotState);
-  const geometry = controls?.read() ?? { widths: [], placements: [] };
-  const snapshot = { version: 1, order: slots.map((slot) => occupants.get(slot)), ...geometry };
-  return isPanelLayoutSnapshot(snapshot) ? snapshot : undefined;
+  const geometry = controls?.read() ?? { choices: [], placements: [] };
+  const snapshot = {
+    version: 2,
+    order: slots.map((slot) => occupants.get(slot)),
+    choices: geometry.choices,
+    placements: geometry.placements,
+  };
+  return isPanelLayoutSnapshot(snapshot)
+    ? /** @type {import("../../code-mode/layout.ts").PanelLayoutSnapshotV2} */ (snapshot)
+    : undefined;
 }
 
-/** Apply a saved preference only to matching panels and current viewer width declarations.
+/** Apply a saved snapshot of version 1 or 2 only when it fits the panels and their current size
+ * declarations (see `validatePanelLayoutRestore`). Returns `false` and changes nothing otherwise.
  * @param {HTMLElement} board
  * @param {unknown} snapshot
  */
 export function restorePanelLayout(board, snapshot) {
-  if (!isPanelLayoutSnapshot(snapshot) || board.hasAttribute("data-compose-dragging")) return false;
+  if (board.hasAttribute("data-compose-dragging")) return false;
   const table = panelSlots(board);
-  if (
-    !table || snapshot.order.length !== table.panels.length ||
-    !snapshot.order.every((id) => table.byId.has(id))
-  ) return false;
+  if (!table) return false;
   const controls = Reflect.get(board, slotState);
-  if ((snapshot.widths.length || snapshot.placements.length) && !controls) return false;
-  if (
-    !snapshot.widths.every(({ panel, width }) => controls?.supports(table.byId.get(panel), width))
-  ) return false;
-  snapshot.order.forEach((id, index) => {
+  const targets = table.panels.map((node) => {
+    const id = /** @type {string} */ (node.dataset.composePanelId);
+    const layout = controls?.layout?.(node);
+    return layout ? { id, layout } : { id, supportedWidths: controls?.widths?.(node) };
+  });
+  let result;
+  try {
+    result = validatePanelLayoutRestore(snapshot, targets);
+  } catch {
+    return false;
+  }
+  if (!result.ok) return false;
+  const value = result.snapshot;
+  if ((value.choices.length || value.placements.length) && !controls) return false;
+  value.order.forEach((id, index) => {
     const panel = /** @type {HTMLElement} */ (table.byId.get(id));
     if (table.named) panel.dataset.area = table.slots[index];
     else panel.style.order = table.slots[index];
   });
+  // The choices keep their order: it decides which grown panel keeps contested space.
   controls?.restore(
-    snapshot.widths.map(({ panel, width }) => [table.byId.get(panel), width]),
-    snapshot.placements.map(({ panel, beside, side }) => [
+    value.choices.map((choice) => [
+      table.byId.get(choice.panel),
+      "size" in choice ? { size: choice.size } : { width: choice.width },
+    ]),
+    value.placements.map(({ panel, beside, side }) => [
       table.byId.get(panel),
       { beside: table.byId.get(beside), side },
     ]),

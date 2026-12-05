@@ -24,8 +24,10 @@ export type UiLayoutPreset = "split" | "tabs" | "grid" | "stack";
  * - `"compact"` — 4px
  * - `"normal"` — 8px
  * - `"spacious"` — 16px
+ * - `"widget"` — 10px, the widget gutter (`WIDGET_GUTTER_PX` of `@mcpview/contracts`). Opt-in,
+ *   for boards of widget panels. Added in 0.19.0.
  */
-export type UiLayoutGap = "none" | "compact" | "normal" | "spacious";
+export type UiLayoutGap = "none" | "compact" | "normal" | "spacious" | "widget";
 
 /**
  * Agent-composed area grid layout.
